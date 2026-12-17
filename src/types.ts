@@ -1,0 +1,83 @@
+export type ProjectKind = "landing" | "mobile" | "slide";
+export type Device = "desktop" | "tablet" | "mobile";
+export type PaletteKey = "blue" | "green" | "ink" | "sky";
+export type ExportFmt = "html" | "png" | "pdf";
+export type CanvasMode = "preview" | "code";
+export type AgentChannel = "claude" | "codebuddy";
+
+export interface Project {
+  id: string;
+  name: string;
+  kind: ProjectKind;
+  generated: boolean;
+  device: Device;
+  /** 最后更新时间（毫秒时间戳），展示时再换算为相对时间 */
+  updatedAt: number;
+  draft?: boolean;
+}
+
+/** 一次工具调用的展示信息（仅实时展示，暂不入库） */
+export interface ToolCall {
+  id: string;
+  name: string;
+  /** 输入的简短摘要，例如文件路径或命令 */
+  summary: string;
+  /** 展开详情中的完整输入（格式化 JSON） */
+  input: string;
+  /** 工具输出，运行中时为 undefined */
+  output?: string;
+  status: "running" | "done" | "error";
+}
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  text: string;
+  /** 存在时此消息渲染为工具行，而不是文字气泡 */
+  tool?: ToolCall;
+}
+
+export interface HistoryItem {
+  id: string;
+  kind: ProjectKind;
+  prompt: string;
+  time: string;
+  current?: boolean;
+}
+
+export type Chats = Record<string, ChatMessage[]>;
+export type Histories = Record<string, HistoryItem[]>;
+
+export interface KindMeta {
+  label: string;
+  glyph: "layout" | "phone" | "slide";
+  summary: string;
+  url: string;
+}
+
+/** 某个供应商下的模型与推理强度；`default` 表示不指定，交给 CLI 决定 */
+export interface AgentSelection {
+  model: string;
+  effort: string;
+}
+
+/** 供应商可选项（模型 / 推理强度共用的形状） */
+export interface AgentOption {
+  id: string;
+  label: string;
+}
+
+/** daemon `agent_catalog` 返回的目录（Rust `AgentCatalog` 的镜像） */
+export interface AgentCatalog {
+  models: AgentOption[];
+  efforts: AgentOption[];
+  /** 是否从本机 CLI 实时读取到了列表 */
+  live: boolean;
+}
+
+export interface Prefs {
+  agent: AgentChannel;
+  palette: PaletteKey;
+  exportFormat: ExportFmt;
+  /** 每个供应商各自记住自己的模型与推理强度 */
+  agentSelections: Record<AgentChannel, AgentSelection>;
+}

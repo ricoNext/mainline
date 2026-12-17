@@ -1,0 +1,219 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { chat as requestChat, listMessages, stopChat } from "../daemon/api";
+import type { DaemonEvent } from "../daemon/events";
+import { formatToolInput, summarizeToolInput } from "../toolSummary";
+import type { AgentChannel, ChatMessage, Chats, ToolCall } from "../types";
+
+interface UseChatOptions {
+  /** 当前激活的项目 id，没有则为 null */
+  activeProjectId: string | null;
+  /** 对话渠道：claude（默认）| codebuddy */
+  agent?: AgentChannel;
+  /** 已解析为目录内的模型 ID（`default` 表示不指定） */
+  model?: string;
+  /** 已解析为目录内的推理强度（`default` 表示不指定） */
+  effort?: string;
+  /** 请求失败时的回调（由上层决定如何提示用户） */
+  onError?: (error: unknown) => void;
+}
+
+/** 对话状态：按项目维度保存消息，并负责发送与流式接收（输入框内容由组件自己管理） */
+export function useChat({ activeProjectId, agent = "claude", model, effort, onError }: UseChatOptions) {
+  const [chats, setChats] = useState<Chats>({});
+  const [busy, setBusy] = useState(false);
+  const [thinking, setThinking] = useState(false);
+  // 已从数据库读取过历史的项目：同一次应用运行中只读一次，之后以内存状态为准
+  const loadedRef = useRef<Set<string>>(new Set());
+
+  const append = useCallback((projectId: string, message: ChatMessage) => {
+    setChats((prev) => ({
+      ...prev,
+      [projectId]: [...(prev[projectId] ?? []), message],
+    }));
+  }, []);
+
+  /** 按 tool_use_id 写入工具输出并更新状态；找不到时忽略 */
+  const finishTool = useCallback(
+    (projectId: string, toolId: string, status: ToolCall["status"], output: string) => {
+      setChats((prev) => {
+        const list = prev[projectId] ?? [];
+        const index = list.findIndex((m) => m.tool?.id === toolId);
+        const tool = index >= 0 ? list[index].tool : undefined;
+        if (!tool) return prev;
+        const next = [...list];
+        next[index] = { ...list[index], tool: { ...tool, status, output } };
+        return { ...prev, [projectId]: next };
+      });
+    },
+    [],
+  );
+
+  // 激活项目时从本地数据库恢复历史消息
+  useEffect(() => {
+    if (!activeProjectId || loadedRef.current.has(activeProjectId)) return;
+    const pid = activeProjectId;
+    loadedRef.current.add(pid);
+    listMessages(pid)
+      .then((messages) => {
+        // 若加载期间已经发送过新消息，保留内存中的状态，不用数据库结果覆盖
+        setChats((prev) => (prev[pid] ? prev : { ...prev, [pid]: messages }));
+      })
+      .catch((err) => {
+        loadedRef.current.delete(pid); // 失败后允许下次切换时重试
+        console.error("[chat] 读取历史消息失败：", err);
+      });
+  }, [activeProjectId]);
+
+  /**
+   * 发送已去除首尾空白的文本；生成中或没有激活项目时忽略。
+   * 返回本轮是否成功完成（未出现 error 事件、请求未抛错），供上层决定是否把草稿转为已生成。
+   */
+  const send = useCallback(
+    async (text: string): Promise<boolean> => {
+      if (!text || busy || !activeProjectId) return false;
+      const pid = activeProjectId;
+
+      setBusy(true);
+      append(pid, { role: "user", text });
+      setThinking(true);
+
+      // 助手气泡：第一条 text_delta 到达时才创建，之后所有增量都追加到同一条消息上
+      let assistantStarted = false;
+      let sawAnyEvent = false;
+      let sawError = false;
+      let cancelled = false;
+
+      const appendDelta = (delta: string) => {
+        if (!assistantStarted) {
+          assistantStarted = true;
+          append(pid, { role: "assistant", text: delta });
+          return;
+        }
+        setChats((prev) => {
+          const list = prev[pid] ?? [];
+          const last = list[list.length - 1];
+          if (!last || last.role !== "assistant" || last.tool) return prev;
+          return {
+            ...prev,
+            [pid]: [...list.slice(0, -1), { ...last, text: last.text + delta }],
+          };
+        });
+      };
+
+      const appendNote = (message: string) => {
+        if (!assistantStarted) {
+          assistantStarted = true;
+          append(pid, { role: "assistant", text: message });
+          return;
+        }
+        setChats((prev) => {
+          const list = prev[pid] ?? [];
+          const last = list[list.length - 1];
+          if (!last || last.role !== "assistant" || last.tool) return prev;
+          return {
+            ...prev,
+            [pid]: [...list.slice(0, -1), { ...last, text: `${last.text}\n\n${message}` }],
+          };
+        });
+      };
+
+      const handleEvent = (event: DaemonEvent) => {
+        sawAnyEvent = true;
+        switch (event.event) {
+          case "start":
+            console.log("[chat] start", event.data);
+            break;
+          case "agent": {
+            const ev = event.data;
+            switch (ev.type) {
+              case "text_delta":
+                setThinking(false);
+                appendDelta(ev.delta);
+                break;
+              case "thinking_delta":
+                // 思考过程暂不展示
+                break;
+              case "tool_use":
+                // 工具行是独立的一条消息：之后的文字需要另起气泡，不能接在工具行后面
+                assistantStarted = false;
+                append(pid, {
+                  role: "assistant",
+                  text: "",
+                  tool: {
+                    id: ev.id,
+                    name: ev.name,
+                    summary: summarizeToolInput(ev.input),
+                    input: formatToolInput(ev.input),
+                    status: "running",
+                  },
+                });
+                break;
+              case "tool_result":
+                finishTool(pid, ev.toolUseId, ev.isError ? "error" : "done", ev.content);
+                break;
+              case "result":
+                console.log("[chat] result", ev);
+                break;
+              case "status":
+                break;
+            }
+            break;
+          }
+          case "error":
+            sawError = true;
+            console.error("[chat] daemon error:", event.data.message);
+            setThinking(false);
+            appendNote(`请求 daemon 失败：${event.data.message}`);
+            break;
+          case "end":
+            setThinking(false);
+            console.log("[chat] end · artifactPaths:", event.data.artifactPaths, event.data);
+            if (event.data.status === "cancelled") {
+              cancelled = true;
+              appendNote("（已停止生成）");
+            }
+            break;
+        }
+      };
+
+      let succeeded = false;
+      try {
+        const res = await requestChat(text, { projectId: pid, agent, model, effort }, handleEvent);
+        console.log("[chat] agent 返回：", res);
+        // 兜底：完全没有收到任何事件时，用 invoke 的最终返回值补一条回复
+        if (!assistantStarted && !sawAnyEvent && res.content) {
+          assistantStarted = true;
+          append(pid, { role: "assistant", text: res.content });
+        }
+        // 被停止的一轮不算成功，草稿项目不会因此转为已生成
+        succeeded = !sawError && !cancelled && res.status !== "cancelled";
+      } catch (err) {
+        // 事件流已经在跑时，错误由 error 事件写入气泡；这里只处理命令在发事件前就失败的场景
+        if (!sawError) {
+          const message = err instanceof Error ? err.message : String(err);
+          console.error("[chat] 请求 daemon 失败：", err);
+          appendNote(`请求 daemon 失败：${message}`);
+          onError?.(err);
+        }
+      } finally {
+        setThinking(false);
+        setBusy(false);
+      }
+      return succeeded;
+    },
+    [busy, activeProjectId, agent, model, effort, append, onError],
+  );
+
+  /** 停止当前项目正在运行的 agent；已生成的部分内容会保留并标注为已停止 */
+  const stop = useCallback(() => {
+    if (!activeProjectId) return;
+    stopChat(activeProjectId).catch((err) => {
+      console.error("[chat] 停止失败：", err);
+      onError?.(err);
+    });
+  }, [activeProjectId, onError]);
+
+  const messages = activeProjectId ? (chats[activeProjectId] ?? []) : [];
+
+  return { messages, thinking, busy, send, stop };
+}

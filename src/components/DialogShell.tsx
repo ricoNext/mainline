@@ -1,0 +1,67 @@
+import { useEffect, useRef, type ReactNode } from "react";
+
+/** 弹窗通用样式（设置 / 导出弹窗共用） */
+export const dlgHead = "flex items-center gap-2 px-5 pb-2 pt-4";
+export const dlgTitle = "m-0 min-w-0 flex-1 text-lg font-semibold";
+export const dlgClose =
+  "inline-flex h-7 w-7 flex-none items-center justify-center rounded-md border-0 bg-transparent text-muted transition-[background-color,color] duration-[180ms] ease-out hover:bg-surface-warm hover:text-fg";
+export const dlgBody = "flex max-h-[60vh] flex-col gap-4 overflow-y-auto px-5";
+export const dlgFoot = "flex items-center justify-end gap-2 px-5 pb-5 pt-4";
+export const fieldCls = "flex flex-col gap-[5px]";
+export const labelCls = "text-sm font-semibold text-fg";
+export const hintCls = "m-0 text-sm text-muted";
+export const selectCls =
+  "min-h-9 w-full rounded-md border border-border bg-white px-2.5 py-2 text-md text-fg focus:border-accent focus:shadow-[0_0_0_3px_rgba(26,115,232,.22)] focus:outline-none";
+export const btnCls =
+  "inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-border bg-white px-4 text-md font-medium text-fg transition-[background-color,border-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm";
+export const btnPrimary =
+  "border-accent bg-accent font-semibold text-white hover:border-accent-hover hover:bg-accent-hover active:bg-accent-press";
+
+interface DialogShellProps {
+  open: boolean;
+  onClose: () => void;
+  labelledBy: string;
+  children: ReactNode;
+}
+
+/** 原生 <dialog> 的封装：根据 open 打开 / 关闭，并把关闭事件回传给调用方 */
+export function DialogShell({ open, onClose, labelledBy, children }: DialogShellProps) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const d = ref.current;
+    if (!d) return;
+    const handleClose = () => onCloseRef.current();
+    d.addEventListener("close", handleClose);
+    return () => d.removeEventListener("close", handleClose);
+  }, []);
+
+  useEffect(() => {
+    const d = ref.current;
+    if (!d) return;
+    if (open) {
+      if (!d.open) {
+        if (typeof d.showModal === "function") d.showModal();
+        else d.setAttribute("open", "");
+      }
+    } else if (d.open) {
+      if (typeof d.close === "function") d.close();
+      else d.removeAttribute("open");
+    }
+  }, [open]);
+
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby={labelledBy}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCloseRef.current();
+      }}
+      className="m-auto max-h-[min(720px,calc(100vh-32px))] w-[min(460px,calc(100vw-32px))] overflow-hidden rounded-[14px] border border-border bg-white p-0 text-fg shadow-deep backdrop:bg-[rgba(16,24,40,0.36)]"
+    >
+      {children}
+    </dialog>
+  );
+}

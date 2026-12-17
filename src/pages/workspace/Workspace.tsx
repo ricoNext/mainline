@@ -1,0 +1,134 @@
+import { useRef } from "react";
+import { Toast } from "../../components/Toast";
+import { detectKind, makeProjectName } from "../../data";
+import type { AgentControl } from "../../components/AgentPicker";
+import { useAgentCatalog, resolveSelection } from "../../hooks/useAgentCatalog";
+import { useChat } from "../../hooks/useChat";
+import { usePreferences } from "../../hooks/usePreferences";
+import { useProjects } from "../../hooks/useProjects";
+import { useToast } from "../../hooks/useToast";
+import type { Prefs } from "../../types";
+import { CanvasPanel } from "./canvas/CanvasPanel";
+import { ChatPane } from "./chat/ChatPane";
+import { AccountEntry } from "./preferences/AccountEntry";
+import { ProjectSidebar } from "./projects/ProjectSidebar";
+
+/**
+ * 工作区页面：唯一的状态汇聚点，只持有被多个功能共享的数据：
+ * - 项目（侧栏 / 对话 / 画布都要用）
+ * - 生成状态 busy（对话与侧栏的切换策略要用）
+ * - 偏好（设置弹窗 / 导出 / 全局配色要用）
+ * - Toast（多处触发）
+ * 其余状态（搜索词、输入内容、弹窗开关、视图模式等）都留在各自组件里。
+ */
+export function Workspace() {
+  const toast = useToast();
+  const projects = useProjects({ onError: () => toast.show("项目保存失败，请检查本地数据库") });
+  const { prefs, savePrefs } = usePreferences();
+
+  // 供应商控件：当前渠道的目录与选择（选择先对齐到目录，失效值回退为「默认」）
+  const { catalog, status: catalogStatus } = useAgentCatalog(prefs.agent);
+  const selection = resolveSelection(catalog, prefs.agentSelections[prefs.agent]);
+
+  const chat = useChat({
+    activeProjectId: projects.current?.id ?? null,
+    agent: prefs.agent,
+    model: selection.model,
+    effort: selection.effort,
+    onError: () => toast.show("请求 daemon 失败"),
+  });
+
+  const agentControl: AgentControl = {
+    agent: prefs.agent,
+    selection,
+    catalog,
+    catalogStatus,
+    onAgentChange: (agent) => savePrefs({ ...prefs, agent }),
+    onSelectionChange: (patch) =>
+      savePrefs({
+        ...prefs,
+        agentSelections: {
+          ...prefs.agentSelections,
+          [prefs.agent]: { ...selection, ...patch },
+        },
+      }),
+  };
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+
+  // 新建草稿且尚无消息：对话栏展示欢迎区（与原型 homeView 一致）
+  const current = projects.current;
+  const freshDraft = !!current && !!current.draft && !current.generated && chat.messages.length === 0;
+
+  // 策略：生成中禁止切换 / 新建项目
+  const handleSelect = (id: string) => {
+    if (chat.busy) return;
+    projects.select(id);
+  };
+
+  const handleCreate = async () => {
+    if (chat.busy) return;
+    try {
+      await projects.create();
+      toast.show("已新建项目，开始描述你的需求吧");
+    } catch (err) {
+      console.error("[projects] 新建项目失败：", err);
+      toast.show("新建项目失败");
+    }
+  };
+
+  // 发送：首轮成功后，草稿项目按内容命名并转为已生成（与原型一致）
+  const handleSend = async (text: string) => {
+    const id = current?.id;
+    if (!id) return;
+    const wasDraft = !!current?.draft;
+    const kind = detectKind(text);
+    const name = makeProjectName(text, kind);
+    const ok = await chat.send(text);
+    if (!ok) return;
+    projects.finishGeneration(id, { kind, name });
+    if (wasDraft) toast.show(`已生成：${name}`);
+  };
+
+  const handleSaveSettings = (next: Prefs) => {
+    savePrefs(next);
+    toast.show("已保存偏好设置");
+  };
+
+  return (
+    <div
+      role="application"
+      aria-label="Mainline：AI 设计工作台"
+      className="flex h-full w-full flex-col overflow-hidden bg-white"
+    >
+      <div className="flex min-h-0 flex-[1_1_0px] max-[760px]:flex-col">
+        <ProjectSidebar
+          projects={projects.projects}
+          activeId={projects.activeId}
+          onSelect={handleSelect}
+          onCreate={handleCreate}
+          footer={<AccountEntry prefs={prefs} onSave={handleSaveSettings} />}
+        />
+        <ChatPane
+          projectId={current?.id ?? null}
+          messages={chat.messages}
+          thinking={chat.thinking}
+          fresh={freshDraft}
+          canSend={!chat.busy && current !== null}
+          busy={chat.busy}
+          textareaRef={promptRef}
+          onSend={handleSend}
+          onStop={chat.stop}
+          notify={toast.show}
+          agentControl={agentControl}
+        />
+        <CanvasPanel
+          project={projects.current}
+          prefs={prefs}
+          onSelectDevice={projects.setDevice}
+          notify={toast.show}
+        />
+      </div>
+      <Toast message={toast.message} visible={toast.visible} />
+    </div>
+  );
+}

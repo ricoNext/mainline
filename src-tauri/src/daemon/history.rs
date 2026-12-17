@@ -1,0 +1,312 @@
+//! 对话消息记录与跨 agent 历史补全。
+//!
+//! - 每条消息在所属对话内有递增的 `seq`，存在 `messages` 表中。
+//! - 每个 `(对话, agent)` 的游标 `last_seq` 存在 `agent_sessions` 中，表示该 agent 已经看到的最后一条消息。
+//! - 发送时只补上游标之后的消息，因此切换 agent 不会丢失中间轮次，
+//!   同一 agent 连续对话时补全的内容很少，原生续传照常生效。
+//! - 只有本轮成功时才推进游标；失败时用户消息保留在库里，下一轮会补给这个 agent。
+
+use rusqlite::{Connection, Row, params};
+use serde::Serialize;
+
+use super::events::StoredEvent;
+use super::sessions::{self, StoredSession};
+
+/// 从数据库读出的一条消息（同时作为 `list_messages` 返回给前端的结构）
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HistoryMessage {
+    pub role: String,
+    pub agent: Option<String>,
+    pub content: String,
+    /// 助手消息中按顺序排列的事件；只有包含工具调用的回复才有
+    pub events: Option<Vec<StoredEvent>>,
+}
+
+/// 写入一条消息，返回它在对话内分配到的序号。
+pub fn insert_message(
+    conn: &Connection,
+    conversation_id: &str,
+    role: &str,
+    agent: Option<&str>,
+    content: &str,
+    now: i64,
+) -> rusqlite::Result<i64> {
+    insert_row(conn, conversation_id, role, agent, content, None, now)
+}
+
+fn insert_row(
+    conn: &Connection,
+    conversation_id: &str,
+    role: &str,
+    agent: Option<&str>,
+    content: &str,
+    events_json: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "INSERT INTO messages (id, conversation_id, seq, role, agent, content, events_json, created_at)
+         VALUES (?1, ?2,
+                 (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conversation_id = ?2),
+                 ?3, ?4, ?5, ?6, ?7)
+         RETURNING seq",
+        params![
+            uuid::Uuid::new_v4().to_string(),
+            conversation_id,
+            role,
+            agent,
+            content,
+            events_json,
+            now
+        ],
+        |row| row.get(0),
+    )
+}
+
+/// 把一行查询结果转成 `HistoryMessage`。事件 JSON 损坏时只记录日志，降级为纯文字消息。
+fn from_row(row: &Row<'_>) -> rusqlite::Result<HistoryMessage> {
+    let events_json: Option<String> = row.get(3)?;
+    let events = events_json.and_then(|json| match serde_json::from_str::<Vec<StoredEvent>>(&json) {
+        Ok(events) => Some(events),
+        Err(err) => {
+            eprintln!("[mainline-daemon] 无法解析消息事件：{err}");
+            None
+        }
+    });
+    Ok(HistoryMessage {
+        role: row.get(0)?,
+        agent: row.get(1)?,
+        content: row.get(2)?,
+        events,
+    })
+}
+
+/// 读取序号严格位于 `(after, before)` 之间的消息，按序号升序。
+pub fn load_between(
+    conn: &Connection,
+    conversation_id: &str,
+    after: i64,
+    before: i64,
+) -> rusqlite::Result<Vec<HistoryMessage>> {
+    let mut stmt = conn.prepare(
+        "SELECT role, agent, content, events_json FROM messages
+         WHERE conversation_id = ?1 AND seq > ?2 AND seq < ?3
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![conversation_id, after, before], from_row)?;
+    rows.collect()
+}
+
+/// 读取对话内的全部消息，按序号升序（用于启动或切换项目时恢复界面）。
+pub fn load_all(conn: &Connection, conversation_id: &str) -> rusqlite::Result<Vec<HistoryMessage>> {
+    let mut stmt = conn.prepare(
+        "SELECT role, agent, content, events_json FROM messages
+         WHERE conversation_id = ?1
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![conversation_id], from_row)?;
+    rows.collect()
+}
+
+/// 把补全的历史与本轮用户消息拼成提示词。没有需要补全的历史时原样返回消息。
+pub fn build_prompt(history: &[HistoryMessage], message: &str) -> String {
+    if history.is_empty() {
+        return message.to_string();
+    }
+    let mut prompt = String::from(
+        "以下是本对话中你尚未看到的历史消息（按时间顺序）。请把它们当作上下文，再回应最后的用户消息。\n\n",
+    );
+    for item in history {
+        match (item.role.as_str(), item.agent.as_deref()) {
+            ("assistant", Some(agent)) => prompt.push_str(&format!("## assistant（{agent}）\n")),
+            (role, _) => prompt.push_str(&format!("## {role}\n")),
+        }
+        prompt.push_str(item.content.trim());
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str("## user（当前消息）\n");
+    prompt.push_str(message);
+    prompt
+}
+
+/// 成功一轮后原子地写入：assistant 回复（含可选的事件 JSON）+ 会话记录（同时推进游标到该回复的序号）。
+pub fn record_reply(
+    conn: &mut Connection,
+    conversation_id: &str,
+    agent: &str,
+    content: &str,
+    events_json: Option<&str>,
+    mut session: StoredSession,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    session.last_seq = insert_row(
+        &tx,
+        conversation_id,
+        "assistant",
+        Some(agent),
+        content,
+        events_json,
+        now,
+    )?;
+    sessions::save_session(&tx, conversation_id, agent, &session, now)?;
+    tx.commit()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::sessions::load_session;
+    use crate::storage::Database;
+
+    fn session(id: &str) -> StoredSession {
+        StoredSession {
+            cli_session_id: id.into(),
+            model: "default".into(),
+            cwd: "/ws/p1".into(),
+            last_seq: 0,
+        }
+    }
+
+    #[test]
+    fn seq_increments_within_a_conversation() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        crate::projects::seed_conversation_for_test(&conn, "p1");
+        crate::projects::seed_conversation_for_test(&conn, "p2");
+
+        assert_eq!(insert_message(&conn, "p1", "user", None, "a", 1).unwrap(), 1);
+        assert_eq!(insert_message(&conn, "p1", "assistant", Some("claude"), "b", 2).unwrap(), 2);
+        // 另一个对话从 1 重新计数
+        assert_eq!(insert_message(&conn, "p2", "user", None, "c", 3).unwrap(), 1);
+    }
+
+    #[test]
+    fn load_between_is_exclusive_and_ordered() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        crate::projects::seed_conversation_for_test(&conn, "p1");
+        insert_message(&conn, "p1", "user", None, "u1", 1).unwrap();
+        insert_message(&conn, "p1", "assistant", Some("claude"), "a1", 2).unwrap();
+        insert_message(&conn, "p1", "user", None, "u2", 3).unwrap();
+        insert_message(&conn, "p1", "assistant", Some("codebuddy"), "a2", 4).unwrap();
+        insert_message(&conn, "p1", "user", None, "u3", 5).unwrap();
+
+        // 游标 1（不含）到 5（不含）之间：a1、u2、a2
+        let got = load_between(&conn, "p1", 1, 5).unwrap();
+        let contents: Vec<&str> = got.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(contents, vec!["a1", "u2", "a2"]);
+        assert_eq!(got[0].agent.as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn load_all_returns_whole_conversation_in_order() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        crate::projects::seed_conversation_for_test(&conn, "p1");
+        crate::projects::seed_conversation_for_test(&conn, "p2");
+        insert_message(&conn, "p1", "user", None, "u1", 1).unwrap();
+        insert_message(&conn, "p2", "user", None, "other", 1).unwrap();
+        insert_message(&conn, "p1", "assistant", Some("codebuddy"), "a1", 2).unwrap();
+
+        let all = load_all(&conn, "p1").unwrap();
+        assert_eq!(
+            all,
+            vec![
+                HistoryMessage { role: "user".into(), agent: None, content: "u1".into(), events: None },
+                HistoryMessage {
+                    role: "assistant".into(),
+                    agent: Some("codebuddy".into()),
+                    content: "a1".into(),
+                    events: None,
+                },
+            ]
+        );
+        assert!(load_all(&conn, "missing").unwrap().is_empty());
+    }
+
+    #[test]
+    fn build_prompt_passes_message_through_without_history() {
+        assert_eq!(build_prompt(&[], "你好"), "你好");
+    }
+
+    #[test]
+    fn build_prompt_marks_history_roles_and_agents() {
+        let history = vec![
+            HistoryMessage { role: "user".into(), agent: None, content: "第一问".into(), events: None },
+            HistoryMessage {
+                role: "assistant".into(),
+                agent: Some("codebuddy".into()),
+                content: "第一答\n".into(),
+                events: None,
+            },
+        ];
+        let prompt = build_prompt(&history, "第二问");
+        assert!(prompt.contains("## user\n第一问\n\n"));
+        assert!(prompt.contains("## assistant（codebuddy）\n第一答\n\n"));
+        assert!(prompt.ends_with("## user（当前消息）\n第二问"));
+    }
+
+    #[test]
+    fn record_reply_advances_cursor_to_reply_seq() {
+        let db = Database::open_in_memory();
+        let mut conn = db.connection();
+        crate::projects::seed_conversation_for_test(&conn, "p1");
+        insert_message(&conn, "p1", "user", None, "hi", 1).unwrap();
+
+        record_reply(&mut conn, "p1", "claude", "hello", None, session("s1"), 2).unwrap();
+
+        let stored = load_session(&conn, "p1", "claude").unwrap().unwrap();
+        assert_eq!(stored.last_seq, 2);
+        assert_eq!(stored.cli_session_id, "s1");
+        let all = load_between(&conn, "p1", 0, 3).unwrap();
+        assert_eq!(all.last().unwrap().content, "hello");
+    }
+
+    #[test]
+    fn reply_events_round_trip_in_order() {
+        let db = Database::open_in_memory();
+        let mut conn = db.connection();
+        crate::projects::seed_conversation_for_test(&conn, "p1");
+        insert_message(&conn, "p1", "user", None, "hi", 1).unwrap();
+
+        let events = vec![
+            StoredEvent::Text { text: "先看看".into() },
+            StoredEvent::ToolUse {
+                id: "t1".into(),
+                name: "Bash".into(),
+                input: serde_json::json!({ "command": "ls" }),
+            },
+            StoredEvent::ToolResult {
+                tool_use_id: "t1".into(),
+                is_error: false,
+                content: "a.txt".into(),
+            },
+            StoredEvent::Text { text: "完成".into() },
+        ];
+        let json = serde_json::to_string(&events).unwrap();
+        record_reply(&mut conn, "p1", "claude", "先看看完成", Some(&json), session("s1"), 2).unwrap();
+
+        let all = load_all(&conn, "p1").unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].events, None);
+        assert_eq!(all[1].content, "先看看完成");
+        assert_eq!(all[1].events.as_ref(), Some(&events));
+    }
+
+    #[test]
+    fn corrupt_events_json_degrades_to_plain_message() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        crate::projects::seed_conversation_for_test(&conn, "p1");
+        conn.execute(
+            "INSERT INTO messages (id, conversation_id, seq, role, agent, content, events_json, created_at)
+             VALUES ('m1', 'p1', 1, 'assistant', 'claude', 'x', '{not json', 1)",
+            [],
+        )
+        .unwrap();
+
+        let all = load_all(&conn, "p1").unwrap();
+        assert_eq!(all[0].content, "x");
+        assert_eq!(all[0].events, None);
+    }
+}

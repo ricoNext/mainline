@@ -1,0 +1,250 @@
+//! 本地 SQLite 存储接入。
+//!
+//! 数据库文件位于应用数据目录（`app_data_dir/app.sqlite`），跟着应用走，不依赖服务端，
+//! 与 OpenDesign 的 `app.sqlite` 做法一致。
+//!
+//! 本模块只负责：打开连接、设置 pragma、按版本号执行迁移。
+//! 表结构见 `MIGRATIONS`。
+
+use std::error::Error;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use rusqlite::Connection;
+use tauri::{App, Manager};
+
+/// 数据库文件名
+pub const DB_FILE_NAME: &str = "app.sqlite";
+
+/// 迁移脚本，按数组顺序依次执行；执行完第 `i` 个后 `user_version` 为 `i + 1`。
+/// 禁止修改已发布的脚本，只能在末尾追加新的。
+const MIGRATIONS: &[&str] = &[
+    // 001：对话与 agent 会话（续传用）
+    r#"
+    CREATE TABLE conversations (
+        id          TEXT PRIMARY KEY,
+        project_id  TEXT NOT NULL,
+        title       TEXT,
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+    );
+    CREATE INDEX idx_conversations_project
+        ON conversations (project_id, updated_at DESC);
+
+    CREATE TABLE agent_sessions (
+        conversation_id  TEXT NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+        agent            TEXT NOT NULL,
+        model            TEXT NOT NULL,
+        cwd              TEXT NOT NULL,
+        cli_session_id   TEXT NOT NULL,
+        updated_at       INTEGER NOT NULL,
+        PRIMARY KEY (conversation_id, agent)
+    );
+    "#,
+    // 002：对话消息记录，以及每个 agent 已同步到的消息序号（游标）
+    r#"
+    CREATE TABLE messages (
+        id               TEXT PRIMARY KEY,
+        conversation_id  TEXT NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+        seq              INTEGER NOT NULL,
+        role             TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+        agent            TEXT,
+        content          TEXT NOT NULL,
+        created_at       INTEGER NOT NULL,
+        UNIQUE (conversation_id, seq)
+    );
+
+    ALTER TABLE agent_sessions ADD COLUMN last_seq INTEGER NOT NULL DEFAULT 0;
+    "#,
+    // 003：项目表；对话增加指向项目的外键（SQLite 不支持给已有列加外键，只能重建表）
+    r#"
+    CREATE TABLE projects (
+        id          TEXT PRIMARY KEY,
+        name        TEXT NOT NULL,
+        kind        TEXT NOT NULL CHECK (kind IN ('landing', 'mobile', 'slide')),
+        status      TEXT NOT NULL CHECK (status IN ('draft', 'generated')),
+        device      TEXT NOT NULL CHECK (device IN ('desktop', 'tablet', 'mobile')),
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+    );
+    CREATE INDEX idx_projects_created ON projects (created_at DESC);
+
+    -- 升级前的对话可能属于不存在的项目（开发期的示例项目）：为它们补建占位项目，避免丢失历史消息
+    INSERT INTO projects (id, name, kind, status, device, created_at, updated_at)
+    SELECT project_id, '历史项目', 'landing', 'generated', 'desktop', MIN(created_at), MAX(updated_at)
+    FROM conversations
+    WHERE project_id NOT IN (SELECT id FROM projects)
+    GROUP BY project_id;
+
+    CREATE TABLE conversations_new (
+        id          TEXT PRIMARY KEY,
+        project_id  TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+        title       TEXT,
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+    );
+    INSERT INTO conversations_new (id, project_id, title, created_at, updated_at)
+    SELECT id, project_id, title, created_at, updated_at FROM conversations;
+    DROP TABLE conversations;
+    ALTER TABLE conversations_new RENAME TO conversations;
+    CREATE INDEX idx_conversations_project ON conversations (project_id, updated_at DESC);
+    "#,
+    // 004：助手消息的有序事件（文字片段、工具调用与结果），用于重启后还原工具行；纯文字消息为 NULL
+    r#"
+    ALTER TABLE messages ADD COLUMN events_json TEXT;
+    "#,
+];
+
+/// 应用级数据库句柄，以 Tauri managed state 的形式注入。
+///
+/// `Connection` 不是 `Sync`，因此用 `Mutex` 串行访问。
+pub struct Database {
+    conn: Mutex<Connection>,
+}
+
+impl Database {
+    /// 打开（不存在则创建）`dir/app.sqlite`，设置 pragma 并执行迁移。
+    pub fn open(dir: &Path) -> Result<Self, Box<dyn Error>> {
+        std::fs::create_dir_all(dir)?;
+        let mut conn = Connection::open(dir.join(DB_FILE_NAME))?;
+        configure(&conn)?;
+        migrate(&mut conn)?;
+        Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    /// 获取连接的独占访问权。锁被毒化时仍返回内部连接，避免因一次 panic 永久不可用。
+    ///
+    /// 注意：持有返回的 guard 期间不要跨 `.await`，也不要执行长时间运行的操作。
+    pub fn connection(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 测试用：内存数据库，同样经过 pragma 设置与迁移。
+    #[cfg(test)]
+    pub fn open_in_memory() -> Self {
+        let mut conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        configure(&conn).expect("configure");
+        migrate(&mut conn).expect("migrate");
+        Self { conn: Mutex::new(conn) }
+    }
+}
+
+/// 启动时调用：在 `setup` 中打开数据库，并注册为 managed state。
+pub fn init(app: &App) -> Result<(), Box<dyn Error>> {
+    let dir = app.path().app_data_dir()?;
+    let db = Database::open(&dir)?;
+    app.manage(db);
+    Ok(())
+}
+
+/// 连接级 pragma：WAL 提升并发读写，外键约束默认关闭需要显式打开。
+fn configure(conn: &Connection) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(())
+}
+
+/// 依据 `user_version` 执行尚未应用的迁移，每个迁移在独立事务中完成。
+///
+/// 迁移可能重建被其他表外键引用的表。SQLite 要求此时先关闭外键检查，否则 `DROP TABLE`
+/// 会级联删除子表数据。`PRAGMA foreign_keys` 在事务内无效，所以在事务外设置。
+fn migrate(conn: &mut Connection) -> Result<(), Box<dyn Error>> {
+    let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+        let result = apply_migration(conn, index, sql);
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        result?;
+    }
+    Ok(())
+}
+
+fn apply_migration(conn: &mut Connection, index: usize, sql: &str) -> Result<(), Box<dyn Error>> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(sql)?;
+    let has_violation = {
+        let mut stmt = tx.prepare("PRAGMA foreign_key_check")?;
+        stmt.exists([])?
+    };
+    if has_violation {
+        return Err(format!("迁移 {:03} 之后存在外键违规，已回滚", index + 1).into());
+    }
+    tx.pragma_update(None, "user_version", (index + 1) as i64)?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("mainline-storage-{tag}-{}-{nanos}", std::process::id()))
+    }
+
+    #[test]
+    fn opens_database_with_wal_and_foreign_keys() {
+        let dir = temp_dir("pragmas");
+        let db = Database::open(&dir).unwrap();
+        {
+            let conn = db.connection();
+            let journal: String =
+                conn.pragma_query_value(None, "journal_mode", |row| row.get(0)).unwrap();
+            let fk: i64 = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0)).unwrap();
+            assert_eq!(journal.to_lowercase(), "wal");
+            assert_eq!(fk, 1);
+        }
+        assert!(dir.join(DB_FILE_NAME).exists());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrating_legacy_conversations_keeps_messages_and_sessions() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // 模拟升级前的数据库：只执行到 002，且里面已有对话、消息和会话记录
+        for sql in &MIGRATIONS[..2] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        conn.execute_batch(
+            "INSERT INTO conversations (id, project_id, created_at, updated_at) VALUES ('p1', 'p1', 1, 2);
+             INSERT INTO messages (id, conversation_id, seq, role, agent, content, created_at)
+                VALUES ('m1', 'p1', 1, 'user', NULL, 'hi', 1);
+             INSERT INTO agent_sessions (conversation_id, agent, model, cwd, cli_session_id, updated_at)
+                VALUES ('p1', 'claude', 'default', '/ws', 's1', 1);",
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM messages"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM agent_sessions"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM conversations"), 1);
+        // 对话引用的旧项目被补建为占位项目
+        assert_eq!(count("SELECT COUNT(*) FROM projects WHERE id = 'p1' AND name = '历史项目'"), 1);
+        assert_eq!(count("SELECT user_version FROM pragma_user_version"), MIGRATIONS.len() as i64);
+        assert_eq!(count("SELECT foreign_keys FROM pragma_foreign_keys"), 1);
+        assert!(!conn.prepare("PRAGMA foreign_key_check").unwrap().exists([]).unwrap());
+    }
+
+    #[test]
+    fn reopening_is_idempotent() {
+        let dir = temp_dir("reopen");
+        drop(Database::open(&dir).unwrap());
+        let db = Database::open(&dir).unwrap();
+        let version: i64 = db
+            .connection()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

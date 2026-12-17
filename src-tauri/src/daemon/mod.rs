@@ -1,0 +1,347 @@
+//! Mainline daemon —— 运行在 Tauri 进程内的 Rust 后端。
+//!
+//! 与前端通过 Tauri 命令（`invoke`）+ `Channel` 通信，不单独起 HTTP 服务、不占端口。
+//!
+//! 当前命令：
+//! - `health` —— 健康检查
+//! - `chat(project_id, message, agent?, model?, effort?, channel)` —— 拉起本机 coding agent CLI；
+//!   同一项目、同一 agent 的会话会被续传（见 `sessions` 模块）；
+//!   切换 agent 时补全它缺失的历史消息（见 `history` 模块）。
+//!   事件通过 `Channel<DaemonEvent>` 实时推送：start → agent* → (error) → end
+//!   `agent`：`claude`（默认，Claude Code）| `codebuddy`（CodeBuddy Code）
+
+mod catalog;
+mod claude;
+mod codebuddy;
+mod events;
+mod history;
+mod sessions;
+
+pub use sessions::RunningSessions;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tauri::Manager;
+use tauri::ipc::Channel;
+use tokio_util::sync::CancellationToken;
+
+use crate::storage;
+use events::{DaemonEvent, RunResult, StoredEvent, new_run_id};
+use sessions::{SessionPlan, StoredSession};
+use std::sync::Mutex;
+
+pub fn health_payload() -> Value {
+    json!({
+        "ok": true,
+        "service": "mainline-daemon",
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+#[tauri::command]
+pub fn health() -> Value {
+    health_payload()
+}
+
+/// 渠道归一化：claude（默认）| codebuddy（含短别名 cbc）
+fn resolve_agent_id(agent: Option<String>) -> Result<&'static str, String> {
+    let agent_name = agent.unwrap_or_default().trim().to_ascii_lowercase();
+    match agent_name.as_str() {
+        "" | "claude" => Ok("claude"),
+        "codebuddy" | "cbc" => Ok("codebuddy"),
+        other => Err(format!("不支持的 agent 渠道：{other}（可选：claude、codebuddy）")),
+    }
+}
+
+/// 某个渠道可选的模型与推理强度（前端选择器的数据源）
+#[tauri::command]
+pub async fn agent_catalog(agent: Option<String>) -> Result<catalog::AgentCatalog, String> {
+    let agent_id = resolve_agent_id(agent)?;
+    Ok(catalog::load(agent_id).await)
+}
+
+/// 停止某个项目正在运行的 agent：取消令牌后，CLI 进程被终止，`chat` 以 `cancelled` 状态结束。
+/// 返回是否确实有正在运行的任务（没有时为 `false`，前端可忽略）。
+#[tauri::command]
+pub fn stop_chat(running: tauri::State<'_, RunningSessions>, project_id: String) -> Result<bool, String> {
+    let project_id = sessions::validate_id(project_id.trim())?;
+    Ok(running.cancel_conversation(project_id) > 0)
+}
+
+/// 读取某个项目对话的全部消息（按时间顺序），用于启动或切换项目时恢复界面。
+/// 当前每个项目只有一条对话，对话 ID 与项目 ID 相同（与 `chat` 命令保持一致）。
+#[tauri::command]
+pub fn list_messages(
+    db: tauri::State<'_, storage::Database>,
+    project_id: String,
+) -> Result<Vec<history::HistoryMessage>, String> {
+    let project_id = sessions::validate_id(project_id.trim())?;
+    let conn = db.connection();
+    history::load_all(&conn, project_id).map_err(|err| format!("读取消息失败：{err}"))
+}
+
+// Tauri 命令的参数由前端 invoke 决定，参数较多是协议本身的要求
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn chat(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, storage::Database>,
+    running: tauri::State<'_, RunningSessions>,
+    project_id: String,
+    message: String,
+    agent: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    channel: Channel<DaemonEvent>,
+) -> Result<Value, String> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err("message is required".to_string());
+    }
+    // 项目 ID 会参与工作目录路径拼接，先做校验
+    let project_id = sessions::validate_id(project_id.trim())?.to_string();
+
+    let agent_id = resolve_agent_id(agent)?;
+    // 模型 / 推理强度必须在该渠道的目录内，否则在启动 CLI 前拒绝
+    let extra_args = catalog::cli_args(agent_id, model.as_deref(), effort.as_deref()).await?;
+    // 会话身份里的模型：未指定时记为 "default"，与前端约定一致
+    let model_key = model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("default")
+        .to_string();
+
+    // 当前每个项目只有一条对话，对话 ID 临时等于项目 ID
+    let conversation_id = project_id.as_str();
+
+    // 按项目隔离的工作目录：同一项目的会话才能续传
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("无法定位应用数据目录：{err}"))?;
+    let workspace = data_dir.join("workspaces").join(&project_id);
+    std::fs::create_dir_all(&workspace)
+        .map_err(|err| format!("创建工作区失败（{}）：{err}", workspace.display()))?;
+    let cwd_key = workspace.display().to_string();
+    eprintln!("[mainline-daemon] chat workspace: {cwd_key} (agent={agent_id})");
+
+    // 同一 (对话, agent) 同时只允许一个进程运行，lease 在函数结束时释放
+    let lease = running
+        .try_acquire(conversation_id, agent_id)
+        .ok_or_else(|| "该项目的 agent 正在运行，请稍后再试".to_string())?;
+    // 用户点击停止时会取消这个令牌，CLI 进程随之终止
+    let cancel = lease.token();
+
+    // 读取会话记录。数据库失败不影响对话本身，降级为新会话并记录日志。
+    let now = sessions::now_ms();
+    let stored = {
+        let conn = db.connection();
+        if let Err(err) = sessions::ensure_conversation(&conn, conversation_id, &project_id, now) {
+            eprintln!("[mainline-daemon] ensure_conversation failed: {err}");
+        }
+        match sessions::load_session(&conn, conversation_id, agent_id) {
+            Ok(stored) => stored,
+            Err(err) => {
+                eprintln!("[mainline-daemon] load_session failed: {err}");
+                None
+            }
+        }
+    };
+    let mut plan = sessions::plan_session(
+        stored.as_ref(),
+        &model_key,
+        &cwd_key,
+        sessions::fresh_session_id(),
+    );
+    eprintln!(
+        "[mainline-daemon] session plan: {} ({})",
+        match &plan {
+            SessionPlan::Resume(_) => "resume",
+            SessionPlan::New(_) => "new",
+        },
+        plan.id()
+    );
+
+    // 先记录用户消息，再计算本 agent 需要补看的历史（不含本条消息）。
+    // 续传时从游标之后开始；新会话没有上下文，从头补全。
+    let user_seq = with_db(&db, |conn| {
+        history::insert_message(conn, conversation_id, "user", None, message, sessions::now_ms())
+    });
+    let mut base = history_base(&plan, stored.as_ref());
+    let mut prompt = build_prompt_for(&db, conversation_id, base, user_seq, message);
+
+    let run_id = new_run_id();
+    let _ = channel.send(DaemonEvent::Start {
+        run_id,
+        agent: agent_id.to_string(),
+        cwd: cwd_key.clone(),
+    });
+
+    let saw_text = AtomicBool::new(false);
+    let recorded = Mutex::new(Vec::<StoredEvent>::new());
+    let mut result = run_agent(
+        agent_id, &prompt, &workspace, &plan, &extra_args, &channel, &saw_text, &recorded, &cancel,
+    )
+    .await;
+
+    // 续传失败且没有任何文字输出：清除记录，用新会话重试一次（只重试一次）
+    if matches!(plan, SessionPlan::Resume(_)) && result.is_err() && !saw_text.load(Ordering::Relaxed) {
+        eprintln!("[mainline-daemon] resume failed, retrying with a new session");
+        with_db(&db, |conn| sessions::clear_session(conn, conversation_id, agent_id));
+        plan = SessionPlan::New(sessions::fresh_session_id());
+        // 新会话必须从头补全上下文，否则它只会看到游标之后的内容
+        base = 0;
+        prompt = build_prompt_for(&db, conversation_id, base, user_seq, message);
+        // 失败那次的事件已经在界面上显示过，这里只保留重试产生的事件
+        if let Ok(mut list) = recorded.lock() {
+            list.clear();
+        }
+        result = run_agent(
+            agent_id, &prompt, &workspace, &plan, &extra_args, &channel, &saw_text, &recorded, &cancel,
+        )
+        .await;
+    }
+    let collected = recorded.into_inner().unwrap_or_default();
+
+    match result {
+        Ok(out) => {
+            let status = if out.cancelled { "cancelled" } else { "succeeded" };
+            // 有内容（被停止时为已生成的部分内容）或有工具调用才写入历史并推进游标；
+            // 两者都没有时不推进，用户消息留在库里，下一轮会补给该 agent
+            if !out.content.trim().is_empty() || events::has_tool_events(&collected) {
+                // 含工具调用的回复保存有序事件，重启后才能还原工具行
+                let events_json = if events::has_tool_events(&collected) {
+                    serde_json::to_string(&collected).ok()
+                } else {
+                    None
+                };
+                // 优先使用 CLI 报告的会话 ID：它才是真正落盘的会话；缺失时回落到本轮计划中的 ID
+                let cli_session_id = out
+                    .session_id
+                    .clone()
+                    .unwrap_or_else(|| plan.id().to_string());
+                let record = StoredSession {
+                    cli_session_id,
+                    model: model_key,
+                    cwd: cwd_key,
+                    // 游标在 record_reply 中推进到本条回复的序号
+                    last_seq: 0,
+                };
+                with_db(&db, |conn| {
+                    history::record_reply(
+                        conn,
+                        conversation_id,
+                        agent_id,
+                        &out.content,
+                        events_json.as_deref(),
+                        record,
+                        sessions::now_ms(),
+                    )
+                });
+            }
+
+            let _ = channel.send(DaemonEvent::End {
+                status: status.to_string(),
+                code: out.code,
+                artifact_paths: out.artifact_paths.clone(),
+            });
+            Ok(json!({
+                "content": out.content,
+                "agent": agent_id,
+                "status": status,
+                "artifactPaths": out.artifact_paths,
+            }))
+        }
+        Err(message) => {
+            // 运行期失败：error + end 走事件流作为唯一事实来源；invoke 本身正常 resolve，
+            // 避免“事件还没到、invoke 先 reject”造成前端重复写错误气泡。
+            let _ = channel.send(DaemonEvent::Error { message });
+            let _ = channel.send(DaemonEvent::End {
+                status: "failed".to_string(),
+                code: None,
+                artifact_paths: Vec::new(),
+            });
+            Ok(json!({
+                "content": "",
+                "agent": agent_id,
+                "status": "failed",
+                "artifactPaths": [],
+            }))
+        }
+    }
+}
+
+/// 启动一次 CLI 调用，并把事件实时推给前端；同时记录是否已经输出过文字。
+// 参数较多是为了把一次运行所需的上下文直接传入，与 `chat` 的理由相同
+#[allow(clippy::too_many_arguments)]
+async fn run_agent(
+    agent_id: &str,
+    message: &str,
+    workspace: &Path,
+    plan: &SessionPlan,
+    extra_args: &[String],
+    channel: &Channel<DaemonEvent>,
+    saw_text: &AtomicBool,
+    recorded: &Mutex<Vec<StoredEvent>>,
+    cancel: &CancellationToken,
+) -> Result<RunResult, String> {
+    // 把解析出的每个 AgentEvent 包装成 Channel 事件实时推给前端，同时按顺序记录下来以便入库
+    let emit = |event: events::AgentEvent| {
+        if matches!(event, events::AgentEvent::TextDelta { .. }) {
+            saw_text.store(true, Ordering::Relaxed);
+        }
+        if let Ok(mut list) = recorded.lock() {
+            events::record_event(&mut list, &event);
+        }
+        let _ = channel.send(DaemonEvent::Agent(event));
+    };
+
+    match agent_id {
+        "codebuddy" => codebuddy::run_stream(message, workspace, plan, extra_args, &emit, cancel).await,
+        _ => claude::run_stream(&claude::claude_bin(), message, workspace, plan, extra_args, &emit, cancel).await,
+    }
+}
+
+/// 本轮补全历史的起点：续传从 agent 的游标开始，新会话从头补全。
+fn history_base(plan: &SessionPlan, stored: Option<&StoredSession>) -> i64 {
+    match (plan, stored) {
+        (SessionPlan::Resume(_), Some(s)) => s.last_seq,
+        _ => 0,
+    }
+}
+
+/// 拼装本轮提示词：补全 `(base, user_seq)` 之间的历史，再接上当前消息。
+/// 用户消息写入失败时没有序号，此时退化为只发送当前消息。
+fn build_prompt_for(
+    db: &storage::Database,
+    conversation_id: &str,
+    base: i64,
+    user_seq: Option<i64>,
+    message: &str,
+) -> String {
+    let Some(upto) = user_seq else {
+        return message.to_string();
+    };
+    let past = with_db(db, |conn| history::load_between(conn, conversation_id, base, upto)).unwrap_or_default();
+    history::build_prompt(&past, message)
+}
+
+/// 在数据库连接上执行一次操作；失败只记录日志，返回 `None`。
+/// 调用方应保证不在持有 guard 期间跨 `.await`。
+fn with_db<T>(
+    db: &storage::Database,
+    f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
+) -> Option<T> {
+    let mut conn = db.connection();
+    match f(&mut conn) {
+        Ok(value) => Some(value),
+        Err(err) => {
+            eprintln!("[mainline-daemon] sqlite: {err}");
+            None
+        }
+    }
+}

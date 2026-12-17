@@ -1,0 +1,208 @@
+# OpenDesign 对话能力对标与跟踪
+
+本文档记录 OpenDesign 对话能力与 Mainline 当前对话栏之间的差距，
+用于跟踪后续的补齐进度。每项能力都有唯一编号（如 `C-01`），
+完成后将复选框由 `[ ]` 改为 `[x]`。
+
+## 基本信息
+
+- 参照项目：`/Users/ricolee/Desktop/rico/open-design`
+- 参照版本：commit `a23b2a34d5`（2026-12-16）
+- 参照路径说明：文中 OpenDesign 的相对路径，`apps/daemon/` 与 `apps/web/src/`
+  前缀省略，以参照项目根目录为准
+- 对比对象：Mainline 对话栏
+  - 前端：`src/pages/workspace/chat/`、`src/hooks/useChat.ts`
+  - 后端：`src-tauri/src/daemon/`
+- 对比日期：2026-12-17
+
+## 当前总览
+
+Mainline 已具备单 agent 会话续接、跨 agent 历史补全，以及项目、对话和消息的
+本地 SQLite 持久化，应用重启后可恢复。每轮仍会启动一个 CLI 进程（续接时带
+`--resume`），生成中可以停止运行。尚未具备工具调用展示、Markdown 渲染、多对话管理与附件。
+OpenDesign 已经是完整的会话系统，包括运行生命周期管理、多 agent 接入以及
+丰富的消息渲染。
+
+## 已具备的能力
+
+- [x] 流式文本增量显示（`text_delta`）
+- [x] 模型与推理强度选择（`AgentPicker` + `agent_catalog`）
+- [x] 生成中互斥，避免重复发送（`busy` 状态）
+- [x] `Enter` 发送，`Shift+Enter` 换行（`⌘/Ctrl+Enter` 同样发送）
+- [x] 欢迎区与对话区切换
+
+## P0：会话基础
+
+- [x] `C-01` 多轮会话续接
+  - OpenDesign：`apps/daemon/src/agent-session-resume.ts`，`agent_sessions` 表
+  - Mainline 现状（已完成）：`claude.rs`、`codebuddy.rs` 使用 `--session-id`
+    新建会话、`--resume` 续接；会话按（对话，agent）存于 `agent_sessions`；
+    模型或工作目录变化时开新会话；续接失败且无输出时自动重试一次。
+    单 agent 续接已由用户实测通过。
+  - 切换 agent 的历史补全（已完成，待真实 CLI 验证）：`messages` 表保存每条消息，
+    `agent_sessions.last_seq` 记录各 agent 已同步到的序号，发送时补上它缺失的
+    全部消息（`daemon/history.rs`）。与 OpenDesign 的差异：OpenDesign 切换时只发送
+    最后一次其他 agent 回复之后的内容，Mainline 补全该 agent 缺失的全部消息。
+  - 目标：持久化 CLI 的 session_id，下一轮用 `--resume` 续接上下文
+
+- [x] `C-02` 对话与消息持久化
+  - OpenDesign：`db.ts` 中的 `conversations`、`messages` 表；
+    `routes/project/conversations.ts`
+  - Mainline 现状（已完成）：项目（`projects`）、对话（`conversations`）、消息
+    （`messages`）均保存在本地 `app.sqlite` 中（迁移 001–003）。启动时读取项目
+    列表，切换项目时读取该项目的消息。`INITIAL_CHATS`、`INITIAL_PROJECTS` 假数据
+    已删除。
+  - 剩余差异：每个项目只有一条对话，多对话管理归 `C-16`；消息只保存纯文本，
+    工具调用与产物未保存。
+  - 目标：对话与消息落库，应用重启后可恢复
+
+- [x] `C-03` 停止运行
+  - OpenDesign：`POST /api/runs/:id/cancel`（`routes/runs.ts`），
+    `useConversationChat` 中的 `onStop`
+  - Mainline 现状（已完成）：生成中输入区的发送按钮换成"停止"；后端 `stop_chat`
+    取消该项目正在运行的 agent，终止整个 CLI 进程组，已生成的部分内容保留并
+    标注"（已停止生成）"，结束状态为 `cancelled`（`daemon/claude.rs`、
+    `daemon/sessions.rs`）。
+  - 与 OpenDesign 的差异：部分内容会写入历史并推进游标，但 CLI 原生会话中不一定
+    包含这段被打断的回复。
+  - 目标：可中断正在运行的 CLI 进程，并给出已生成内容的结束状态
+
+- [x] `C-04` 按项目隔离工作目录
+  - OpenDesign：每个项目、会话各自独立的工作区
+  - Mainline 现状（已完成）：工作目录为 `app_data_dir/workspaces/<项目 ID>`，
+    项目 ID 经过字符校验，防止路径穿越（`daemon/mod.rs`）。目前是项目级隔离，
+    会话级隔离随 `C-16` 一起完成。
+  - 目标：每个项目使用独立目录，避免文件互相覆盖
+
+- [x] `C-05` 工具调用展示
+  - OpenDesign：`components/chat/primitives/ToolRow.tsx`，
+    `TerminalOutput.tsx`；入库方式为 `messages.events_json`（有序事件列表）
+  - Mainline 现状（已完成）：消息流中展示工具行，包含工具名、输入摘要
+    （`toolSummary.ts`）和执行状态（运行中 / 完成 / 失败），工具行与文字气泡
+    按时间顺序交错显示；点击工具行可展开完整输入与输出（输出最多保留 20000
+    字符），输出以深色终端样式展示，限高滚动，用户停在底部时自动贴底。助手消息
+    含工具调用时，按事件顺序写入 `messages.events_json`（迁移 004），重启后
+    还原工具行；纯文字回复不写入该列。
+  - 目标：在消息流中展示工具名、输入摘要与执行结果
+
+- [x] `C-06` Markdown 与代码高亮
+  - OpenDesign：`runtime/markdown`（手写渲染器，不依赖解析库），代码高亮使用 shiki
+  - Mainline 现状（已完成）：助手消息使用 `react-markdown` + `remark-gfm` 渲染
+    （`chat/Markdown.tsx`），默认不渲染原始 HTML；代码块用 shiki 高亮
+    （`chat/highlight.ts`，深色主题，按需加载，使用 `shiki/bundle/full`）。
+    用户消息保持纯文本。与 OpenDesign 的差异：解析使用第三方库而非手写渲染器；
+    图片不加载远程资源，只显示替代文字。
+  - 目标：渲染 Markdown 与代码块，并支持代码高亮
+
+- [ ] `C-07` 思考过程展示
+  - OpenDesign：`Foldable.tsx`，`ThinkingMarkdown.tsx`
+  - Mainline 现状：`thinking_delta` 被忽略
+  - 目标：可折叠展示思考过程，默认收起
+
+- [ ] `C-08` 错误卡片与重试
+  - OpenDesign：`RunErrorCard.tsx`，`retried-error-surface.ts`
+  - Mainline 现状：错误以文字追加到助手气泡末尾
+  - 目标：独立的错误卡片，提供重试按钮
+
+- [ ] `C-09` 断线重连
+  - OpenDesign：`components/chat/Reconnect.tsx`，`reconnect-state.ts`，
+    `/api/runs/:id/events` 支持回放
+  - Mainline 现状：事件流中断即结束，无法恢复
+  - 目标：断线后可重新订阅并回放已错过的事件
+
+## P1：输入体验与扩展性
+
+- [ ] `C-10` 附件
+  - OpenDesign：`ChatAttachment`，`runtime/chat/attachment.ts`，
+    `ComposerPlusMenu.tsx`
+  - Mainline 现状：`WelcomeHome.tsx` 的附件按钮只弹出"原型示意"提示
+  - 目标：支持选择文件、图片并随消息发送
+
+- [ ] `C-11` `@` 引用与选区引用
+  - OpenDesign：`composer/MentionNode.ts`，`quote-selection.ts`，`QuoteBar.tsx`
+  - Mainline 现状：无
+  - 目标：可引用项目文件或消息中的选中文本
+
+- [ ] `C-12` 排队发送
+  - OpenDesign：`QueuedSendStack.tsx`
+  - Mainline 现状：无，生成中无法输入下一条
+  - 目标：生成中可继续输入，消息按顺序排队发送
+
+- [ ] `C-13` 运行中追加指令（steer）
+  - OpenDesign：`POST /api/runs/:id/steer`（`routes/runs.ts`）
+  - Mainline 现状：无
+  - 目标：生成过程中可向 agent 补充指令，无需等待本轮结束
+
+- [ ] `C-14` 多 agent 运行时
+  - OpenDesign：`runtimes/defs/` 下约 25 个 CLI 定义，例如 Claude、Codex、
+    Copilot、Cursor Agent、OpenCode、Kimi 等
+  - Mainline 现状：仅 `claude` 与 `codebuddy` 两个渠道
+  - 目标：抽象 agent 适配层，便于接入更多 CLI
+
+- [ ] `C-15` 多协议接入
+  - OpenDesign：`agent-protocol/` 下有 `acp`、`codex-app-server`、
+    `pi-rpc`、`dsh-profile` 等协议实现
+  - Mainline 现状：仅使用 Claude Code 的 stream-json 协议
+  - 目标：按协议分层实现，至少支持 ACP
+
+## P2：会话管理与协作
+
+- [ ] `C-16` 会话列表与历史
+  - OpenDesign：`GET /api/projects/:id/conversations`
+  - Mainline 现状：`types.ts` 中的 `HistoryItem` 已定义，但未接入对话
+  - 目标：侧栏展示历史会话，可切换、改名、删除
+
+- [ ] `C-17` 编辑已发送的消息
+  - OpenDesign：`PUT /api/projects/:id/conversations/:cid/messages/:mid`
+  - Mainline 现状：无
+  - 目标：编辑历史消息并从该处重新生成
+
+- [ ] `C-18` 消息分叉（fork）
+  - OpenDesign：`fork-boundary.ts`，`conversation-fork-title.ts`
+  - Mainline 现状：无
+  - 目标：从某条消息分叉出新会话
+
+- [ ] `C-19` 复制整轮、反馈与导出日志
+  - OpenDesign：`copyable-turn.ts`，`POST /api/runs/:id/feedback`，
+    `ExportLogsAction.tsx`
+  - Mainline 现状：无
+  - 目标：支持复制整轮回复、点赞点踩、导出运行日志
+
+- [ ] `C-20` 对话内产物卡片
+  - OpenDesign：`routes/project/chat-artifacts.ts`，消息中的
+    `produced_files_json`
+  - Mainline 现状：`artifactPaths` 只写入日志，未展示
+  - 目标：每轮生成的文件在消息中以卡片形式展示，可直接打开
+
+- [ ] `C-21` 对话内评论
+  - OpenDesign：`routes/project/comments.ts`
+  - Mainline 现状：无
+  - 目标：对生成结果添加评论并与 agent 联动
+
+- [ ] `C-22` 交互式生成 UI（GenUI）
+  - OpenDesign：`routes/genui.ts`，支持用户回应 agent 生成的表单
+  - Mainline 现状：无
+  - 目标：agent 可生成表单类交互，用户提交后回传给 agent
+
+## 进度汇总
+
+| 优先级 | 总数 | 已完成 |
+| --- | --- | --- |
+| P0 | 9 | 6 |
+| P1 | 6 | 0 |
+| P2 | 7 | 0 |
+
+## 变更记录
+
+- 2026-12-17：初版创建，对比基准为 OpenDesign commit `a23b2a34d5`
+- 2026-12-17：`C-01`、`C-02`、`C-04` 标记为完成；「⌘ Enter 发送」更新为
+  `Enter` 发送；更新总览与各项现状描述
+- 2026-12-17：`C-03` 停止运行标记为完成
+- 2026-12-17：`C-06` Markdown 与代码高亮标记为完成：助手消息使用
+  react-markdown + remark-gfm，代码块使用 shiki 高亮
+- 2026-12-17：`C-05` 工具调用展示标记为完成：工具输出与展开详情、终端样式、工具事件入库（迁移 004，`messages.events_json`）
+
+## 维护说明
+
+- 每完成一项，将对应复选框改为 `[x]`，并同步更新上方的进度汇总。
+- OpenDesign 更新后，重新核对参照路径与实现，并在变更记录中注明新的 commit。

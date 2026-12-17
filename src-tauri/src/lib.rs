@@ -1,0 +1,35 @@
+// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+mod app_icon;
+mod daemon;
+mod projects;
+mod storage;
+
+#[tauri::command]
+fn greet(name: &str) -> String {
+    format!("Hello, {}! You've been greeted from Rust!", name)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .manage(daemon::RunningSessions::default())
+        .setup(|app| {
+            storage::init(app)?;
+            app_icon::apply(app)?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            daemon::health,
+            daemon::chat,
+            daemon::agent_catalog,
+            daemon::list_messages,
+            daemon::stop_chat,
+            projects::list_projects,
+            projects::create_project,
+            projects::update_project,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

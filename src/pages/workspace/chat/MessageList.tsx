@@ -1,0 +1,160 @@
+import { useEffect, useRef, useState } from "react";
+import { Icon } from "../../../icons";
+import { Markdown } from "./Markdown";
+import { TerminalOutput } from "./TerminalOutput";
+import type { ChatMessage, ToolCall } from "../../../types";
+
+const avatarBase =
+  "mt-0.5 flex h-7 w-7 flex-none items-center justify-center rounded-full text-xs font-semibold";
+const bubbleBase = "min-w-0 max-w-[84%] wrap-anywhere rounded-[10px] px-3.5 py-2.5 text-md leading-[1.62]";
+const assistantTone = "border border-border-soft bg-surface-warm text-fg";
+
+interface MessageListProps {
+  messages: ChatMessage[];
+  thinking: boolean;
+}
+
+/** 消息列表：自己负责滚动到底部，空态与思考中的占位也在这里 */
+export function MessageList({ messages, thinking }: MessageListProps) {
+  const logRef = useRef<HTMLDivElement>(null);
+
+  // 新消息 / 生成中 → 滚到底部
+  useEffect(() => {
+    requestAnimationFrame(() => {
+      const el = logRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  }, [messages, thinking]);
+
+  return (
+    <div
+      id="chatLog"
+      ref={logRef}
+      aria-live="polite"
+      className="flex min-h-0 flex-[1_1_0px] flex-col gap-4 overflow-y-auto overscroll-contain px-5 pb-4 pt-5"
+    >
+      {messages.length === 0 && !thinking && <EmptyHint />}
+      {messages.map((m, i) => (m.tool ? <ToolRow key={i} tool={m.tool} /> : <Bubble key={i} message={m} />))}
+      {thinking && <ThinkingHint />}
+    </div>
+  );
+}
+
+function Avatar({ role }: { role: ChatMessage["role"] }) {
+  if (role === "user") {
+    return (
+      <span aria-hidden="true" className={`${avatarBase} bg-fg text-white`}>
+        R
+      </span>
+    );
+  }
+  return (
+    <span aria-hidden="true" className={`${avatarBase} bg-accent text-white`}>
+      <Icon name="spark" size={13} />
+    </span>
+  );
+}
+
+function Bubble({ message }: { message: ChatMessage }) {
+  const isUser = message.role === "user";
+  return (
+    <div className={`flex max-w-full items-start gap-2 ${isUser ? "flex-row-reverse" : ""}`}>
+      <Avatar role={message.role} />
+      {isUser ? (
+        <div className={`${bubbleBase} whitespace-pre-line bg-accent text-white`}>{message.text}</div>
+      ) : (
+        <div className={`${bubbleBase} ${assistantTone}`}>
+          <Markdown source={message.text} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+const TOOL_STATUS: Record<ToolCall["status"], { label: string; tone: string }> = {
+  running: { label: "运行中", tone: "text-muted" },
+  done: { label: "完成", tone: "text-success" },
+  error: { label: "失败", tone: "text-danger" },
+};
+
+/** 工具调用行：工具名 + 输入摘要 + 执行状态，点击展开查看完整输入与输出 */
+function ToolRow({ tool }: { tool: ToolCall }) {
+  const [open, setOpen] = useState(false);
+  const status = TOOL_STATUS[tool.status];
+  const panelId = `tool-detail-${tool.id}`;
+  return (
+    <div className="ml-9 min-w-0 max-w-[84%] rounded-md border border-border-soft bg-white text-sm">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left"
+      >
+        <span className="flex-none font-mono font-semibold text-fg2">{tool.name}</span>
+        <span className="min-w-0 truncate font-mono text-muted">{tool.summary}</span>
+        <span className={`ml-auto flex-none whitespace-nowrap ${status.tone}`}>{status.label}</span>
+        <span aria-hidden="true" className="flex-none text-xs text-meta">
+          {open ? "▾" : "▸"}
+        </span>
+      </button>
+      {open && (
+        <div id={panelId} className="flex flex-col gap-2 border-t border-border-soft px-3 py-2">
+          <ToolDetailBlock label="输入" text={tool.input} placeholder="（无输入）" />
+          <div className="min-w-0">
+            <div className="mb-1 text-xs font-medium text-muted">输出</div>
+            <TerminalOutput
+              text={tool.output ?? ""}
+              placeholder={tool.status === "running" ? "运行中，暂无输出" : "（无输出）"}
+              failed={tool.status === "error"}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToolDetailBlock({ label, text, placeholder }: { label: string; text: string; placeholder: string }) {
+  return (
+    <div className="min-w-0">
+      <div className="mb-1 text-xs font-medium text-muted">{label}</div>
+      <pre className="m-0 max-h-[240px] overflow-auto whitespace-pre-wrap break-words rounded bg-surface-warm p-2 font-mono text-xs leading-[1.5] text-fg2">
+        {text || placeholder}
+      </pre>
+    </div>
+  );
+}
+
+function EmptyHint() {
+  return (
+    <div className="flex max-w-full items-start gap-2">
+      <Avatar role="assistant" />
+      <div className={`${bubbleBase} ${assistantTone}`}>
+        <span className="font-semibold">描述你想要的界面</span>
+        <br />
+        可以写类型、风格、配色或布局，比如「做一个蓝白配色的落地页」。
+      </div>
+    </div>
+  );
+}
+
+const THINKING_STEPS = ["正在理解需求", "生成界面草稿"];
+
+function ThinkingHint() {
+  return (
+    <div className="flex max-w-full items-start gap-2">
+      <Avatar role="assistant" />
+      <div className={`${bubbleBase} ${assistantTone}`}>
+        <div className="flex flex-col gap-1.5 p-0.5">
+          {THINKING_STEPS.map((label) => (
+            <div key={label} className="flex items-center gap-2 text-sm text-muted">
+              <span className="whitespace-nowrap">{label}</span>
+              <span className="relative h-1.5 flex-auto overflow-hidden rounded-full bg-border-soft after:absolute after:inset-0 after:origin-left after:animate-grow after:bg-accent-soft after:content-['']" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
