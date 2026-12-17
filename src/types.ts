@@ -36,6 +36,10 @@ export interface ChatMessage {
   tool?: ToolCall;
   /** 存在时此消息渲染为可折叠的思考过程（默认收起），text 为空 */
   thinking?: string;
+  /** 本消息开始出现的时刻（毫秒时间戳）；仅实时产生的消息有，历史消息没有 */
+  startedAt?: number;
+  /** 最近一次收到该消息相关事件的时刻（毫秒时间戳），用于计算执行过程的耗时 */
+  updatedAt?: number;
 }
 
 export interface HistoryItem {

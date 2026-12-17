@@ -43,12 +43,25 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
         const tool = index >= 0 ? list[index].tool : undefined;
         if (!tool) return prev;
         const next = [...list];
-        next[index] = { ...list[index], tool: { ...tool, status, output } };
+        next[index] = { ...list[index], tool: { ...tool, status, output }, updatedAt: Date.now() };
         return { ...prev, [projectId]: next };
       });
     },
     [],
   );
+
+  /** 收到思考事件（含空的保活帧）时，刷新最后一条执行过程消息的活动时刻 */
+  const touchProcess = useCallback((projectId: string) => {
+    setChats((prev) => {
+      const list = prev[projectId] ?? [];
+      const last = list[list.length - 1];
+      if (!last || !(last.tool || last.thinking !== undefined)) return prev;
+      return {
+        ...prev,
+        [projectId]: [...list.slice(0, -1), { ...last, updatedAt: Date.now() }],
+      };
+    });
+  }, []);
 
   // 激活项目时从本地数据库恢复历史消息
   useEffect(() => {
@@ -90,9 +103,10 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
 
       const appendThinking = (delta: string) => {
         assistantStarted = false;
+        const now = Date.now();
         if (!thinkingStarted) {
           thinkingStarted = true;
-          append(pid, { role: "assistant", text: "", thinking: delta });
+          append(pid, { role: "assistant", text: "", thinking: delta, startedAt: now, updatedAt: now });
           return;
         }
         setChats((prev) => {
@@ -101,7 +115,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
           if (!last || last.thinking === undefined) return prev;
           return {
             ...prev,
-            [pid]: [...list.slice(0, -1), { ...last, thinking: last.thinking + delta }],
+            [pid]: [...list.slice(0, -1), { ...last, thinking: last.thinking + delta, updatedAt: now }],
           };
         });
       };
@@ -158,13 +172,15 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
                 // 事件驱动：只要收到思考事件就显示"思考中"，即使内容为空（claude 的保活帧）
                 setThinking(false);
                 setReasoning(true);
-                // 空增量不生成空的思考块
+                // 空增量不生成空的思考块，但仍算一次活动（保活帧也代表还在想）
                 if (ev.delta) appendThinking(ev.delta);
+                else touchProcess(pid);
                 break;
-              case "tool_use":
+              case "tool_use": {
                 // 工具行是独立的一条消息：之后的文字需要另起气泡，不能接在工具行后面
                 assistantStarted = false;
                 thinkingStarted = false;
+                const now = Date.now();
                 append(pid, {
                   role: "assistant",
                   text: "",
@@ -175,8 +191,11 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
                     input: formatToolInput(ev.input),
                     status: "running",
                   },
+                  startedAt: now,
+                  updatedAt: now,
                 });
                 break;
+              }
               case "tool_result":
                 finishTool(pid, ev.toolUseId, ev.isError ? "error" : "done", ev.content);
                 break;
@@ -231,7 +250,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
       }
       return succeeded;
     },
-    [busy, activeProjectId, agent, model, effort, append, onError],
+    [busy, activeProjectId, agent, model, effort, append, finishTool, touchProcess, onError],
   );
 
   /** 停止当前项目正在运行的 agent；已生成的部分内容会保留并标注为已停止 */

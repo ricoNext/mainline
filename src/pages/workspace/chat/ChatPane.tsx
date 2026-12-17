@@ -57,7 +57,7 @@ export function ChatPane({
           />
         ) : (
           <>
-            <MessageList messages={messages} thinking={thinking} reasoning={reasoning} resetKey={projectId} />
+            <MessageList messages={messages} thinking={thinking} reasoning={reasoning} resetKey={projectId} busy={busy} />
             <PromptComposer
               canSend={canSend}
               busy={busy}
