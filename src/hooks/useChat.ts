@@ -63,6 +63,19 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
     });
   }, []);
 
+  /** 本轮结束：把最近一条用户消息的 updatedAt 记为结束时刻，供没有过程消息的回复显示「用时」 */
+  const stampTurnEnd = useCallback((projectId: string) => {
+    setChats((prev) => {
+      const list = prev[projectId] ?? [];
+      let index = list.length - 1;
+      while (index >= 0 && list[index].role !== "user") index -= 1;
+      if (index < 0) return prev;
+      const next = [...list];
+      next[index] = { ...list[index], updatedAt: Date.now() };
+      return { ...prev, [projectId]: next };
+    });
+  }, []);
+
   // 激活项目时从本地数据库恢复历史消息
   useEffect(() => {
     if (!activeProjectId || loadedRef.current.has(activeProjectId)) return;
@@ -89,7 +102,8 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
       const pid = activeProjectId;
 
       setBusy(true);
-      append(pid, { role: "user", text });
+      // 用户消息的发送时刻是本轮执行壳计时的起点（与 CLI 首个事件到达时刻无关）
+      append(pid, { role: "user", text, startedAt: Date.now() });
       setThinking(true);
 
       // 助手气泡：第一条 text_delta 到达时才创建，之后所有增量都追加到同一条消息上
@@ -247,10 +261,11 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
         setThinking(false);
         setReasoning(false);
         setBusy(false);
+        stampTurnEnd(pid);
       }
       return succeeded;
     },
-    [busy, activeProjectId, agent, model, effort, append, finishTool, touchProcess, onError],
+    [busy, activeProjectId, agent, model, effort, append, finishTool, touchProcess, stampTurnEnd, onError],
   );
 
   /** 停止当前项目正在运行的 agent；已生成的部分内容会保留并标注为已停止 */

@@ -35,21 +35,56 @@ function isProcess(message: ChatMessage): boolean {
   return message.tool !== undefined || message.thinking !== undefined;
 }
 
-/** 把消息列表切成：连续的执行过程段（执行壳）与普通消息（气泡） */
+/** 从 `from` 往后看，到下一条用户消息为止，是否已经出现过程消息 */
+function hasProcessBeforeNextUser(messages: ChatMessage[], from: number): boolean {
+  for (let j = from; j < messages.length && messages[j].role !== "user"; j += 1) {
+    if (isProcess(messages[j])) return true;
+  }
+  return false;
+}
+
+/**
+ * 把消息列表切成：连续的执行过程段（执行壳）与普通消息（气泡）。
+ * 带发送时刻的用户消息之后，即使还没有任何过程消息，也会先放一个执行壳（思考中 / 用时），
+ * 与 OpenDesign 一致：壳从这一轮开始就存在，不依赖 CLI 是否发出工具或非空思考。
+ */
 function renderRows(messages: ChatMessage[], busy: boolean) {
   const rows: ReactNode[] = [];
   let i = 0;
   while (i < messages.length) {
     if (!isProcess(messages[i])) {
-      rows.push(<Bubble key={i} message={messages[i]} />);
+      const message = messages[i];
+      rows.push(<Bubble key={i} message={message} />);
       i += 1;
+      if (message.role === "user" && message.startedAt !== undefined && !hasProcessBeforeNextUser(messages, i)) {
+        // 只有最新一条用户消息、且之后还没有任何回复时，这一轮才是进行中；出现文字即视为完成
+        rows.push(
+          <ExecutionShell
+            key={`shell-${i}`}
+            items={[]}
+            running={busy && i === messages.length}
+            startedAt={message.startedAt}
+            endedAt={message.updatedAt}
+          />,
+        );
+      }
       continue;
     }
     let end = i;
     while (end < messages.length && isProcess(messages[end])) end += 1;
     // 只有最后一段、并且本轮仍在生成时，这段执行过程才是进行中；之后出现文字即视为完成
     const running = busy && end === messages.length;
-    rows.push(<ExecutionShell key={`shell-${i}`} items={messages.slice(i, end)} running={running} />);
+    // 紧跟在用户消息后的第一段，计时从发送时刻算起，而不是从第一个工具或思考块算起
+    const previous = messages[i - 1];
+    const startedAt = previous?.role === "user" ? previous.startedAt : undefined;
+    rows.push(
+      <ExecutionShell
+        key={`shell-${i}`}
+        items={messages.slice(i, end)}
+        running={running}
+        startedAt={startedAt}
+      />,
+    );
     i = end;
   }
   return rows;
@@ -149,6 +184,10 @@ export function MessageList({ messages, thinking, reasoning, resetKey, busy }: M
     }
   };
 
+  // 本轮执行壳从发送时刻就显示「思考中」，此时底部的等待提示不再重复出现
+  const latestUser = [...messages].reverse().find((m) => m.role === "user");
+  const shellOwnsWait = busy && latestUser?.startedAt !== undefined;
+
   return (
     <div className="relative flex min-h-0 flex-[1_1_0px] flex-col">
       <div
@@ -161,8 +200,8 @@ export function MessageList({ messages, thinking, reasoning, resetKey, busy }: M
       >
         {messages.length === 0 && !thinking && <EmptyHint />}
         {renderRows(messages, busy)}
-        {thinking && <ThinkingHint />}
-        {reasoning && <ReasoningHint />}
+        {thinking && !shellOwnsWait && <ThinkingHint />}
+        {reasoning && !shellOwnsWait && <ReasoningHint />}
       </div>
       <button
         type="button"
@@ -232,7 +271,16 @@ function Bubble({ message }: { message: ChatMessage }) {
 }
 
 /** 执行壳：把一段连续的工具调用与思考过程收成一块。进行中展开，完成后自动收起 */
-function ExecutionShell({ items, running }: { items: ChatMessage[]; running: boolean }) {
+interface ExecutionShellProps {
+  items: ChatMessage[];
+  running: boolean;
+  /** 本轮的发送时刻：有则计时从这里算；没有则从第一条过程消息算 */
+  startedAt?: number;
+  /** 本轮结束的时刻（仅用于没有过程消息的回复，显示「用时」） */
+  endedAt?: number;
+}
+
+function ExecutionShell({ items, running, startedAt, endedAt }: ExecutionShellProps) {
   const now = useNow(running);
   const [open, setOpen] = useState(running);
   // 用户手动展开或收起过之后，就不再自动改变折叠状态
@@ -243,8 +291,13 @@ function ExecutionShell({ items, running }: { items: ChatMessage[]; running: boo
     if (!userToggled.current) setOpen(running);
   }, [running]);
 
-  const elapsed = shellElapsed(items, running, now);
+  const elapsed = shellElapsed(items, running, now, startedAt, endedAt);
   const toolCount = items.filter((m) => m.tool).length;
+  // 没有内容且已经结束（纯文字回复）：只剩一个「用时」，没有可展开的东西
+  const expandable = running || items.length > 0;
+  // 模型还在想：最后一项不是正在运行的工具时，在壳内补一格「思考中」
+  const last = items[items.length - 1];
+  const liveThinking = running && (last === undefined || (last.tool !== undefined && last.tool.status !== "running"));
 
   return (
     <div className="ml-9 min-w-0 max-w-[84%] rounded-md border border-border-soft bg-surface-canvas text-sm">
@@ -252,14 +305,15 @@ function ExecutionShell({ items, running }: { items: ChatMessage[]; running: boo
         type="button"
         aria-expanded={open}
         aria-controls={bodyId}
+        disabled={!expandable}
         onClick={() => {
           userToggled.current = true;
           setOpen((v) => !v);
         }}
-        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-muted"
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-muted disabled:cursor-default"
       >
         <span aria-hidden="true" className="flex-none text-xs text-meta">
-          {open ? "▾" : "▸"}
+          {expandable ? (open ? "▾" : "▸") : ""}
         </span>
         {running ? (
           <span className="flex flex-none items-center gap-1.5 font-medium text-fg">
@@ -281,8 +335,23 @@ function ExecutionShell({ items, running }: { items: ChatMessage[]; running: boo
               <ThinkingRow key={k} text={m.thinking ?? ""} nested />
             ),
           )}
+          {liveThinking && <LiveThinkingRow />}
         </div>
       )}
+    </div>
+  );
+}
+
+/** 执行壳里「模型还在想」的一格：没有 CLI 文字时也要让用户看到它在动 */
+function LiveThinkingRow() {
+  return (
+    <div className="flex min-w-0 items-center gap-2 py-0.5 text-muted">
+      <span className="whitespace-nowrap">思考中</span>
+      <span aria-hidden="true" className="flex gap-0.5">
+        <span className="size-1 animate-pulse rounded-full bg-muted" />
+        <span className="size-1 animate-pulse rounded-full bg-muted [animation-delay:150ms]" />
+        <span className="size-1 animate-pulse rounded-full bg-muted [animation-delay:300ms]" />
+      </span>
     </div>
   );
 }
@@ -303,10 +372,20 @@ function useNow(active: boolean): number {
  * 执行壳的耗时：从第一条消息出现，到最后一次活动为止；进行中则算到现在。
  * 历史消息没有时间戳，返回 null，界面只写「用时」不写数字。
  */
-function shellElapsed(items: ChatMessage[], running: boolean, now: number): number | null {
-  const start = items[0]?.startedAt;
+function shellElapsed(
+  items: ChatMessage[],
+  running: boolean,
+  now: number,
+  startedAt?: number,
+  endedAt?: number,
+): number | null {
+  const start = startedAt ?? items[0]?.startedAt;
   if (start == null) return null;
-  const end = running ? now : Math.max(...items.map((m) => m.updatedAt ?? m.startedAt ?? start));
+  if (running) return Math.max(0, now - start);
+  // 结束时刻：优先用本轮记录的结束时刻，其次用过程消息的最后活动时刻
+  const activity = items.map((m) => m.updatedAt ?? m.startedAt ?? start);
+  const end = endedAt ?? (activity.length > 0 ? Math.max(...activity) : null);
+  if (end == null) return null;
   return Math.max(0, end - start);
 }
 
