@@ -1,7 +1,16 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type WheelEvent } from "react";
 import { Icon } from "../../../icons";
 import { Markdown } from "./Markdown";
 import { TerminalOutput } from "./TerminalOutput";
+import {
+  distanceFromBottom,
+  nextFollowIntent,
+  sampleOf,
+  shouldShowJumpToLatest,
+  upwardGestureCanEscapeBottom,
+  type FollowIntent,
+  type ScrollSample,
+} from "./followScroll";
 import type { ChatMessage, ToolCall } from "../../../types";
 
 const avatarBase =
@@ -15,35 +24,134 @@ interface MessageListProps {
   thinking: boolean;
   /** 收到思考事件后显示"思考中…"，回复结束后消失 */
   reasoning: boolean;
+  /** 切换项目时变化，用来把跟随状态重置为"贴着底部" */
+  resetKey: string | null;
 }
 
-/** 消息列表：自己负责滚动到底部，空态与思考中的占位也在这里 */
-export function MessageList({ messages, thinking, reasoning }: MessageListProps) {
+export function MessageList({ messages, thinking, reasoning, resetKey }: MessageListProps) {
   const logRef = useRef<HTMLDivElement>(null);
+  const intentRef = useRef<FollowIntent>({ following: true, escaped: false });
+  const baselineRef = useRef<ScrollSample | null>(null);
+  const [showJump, setShowJump] = useState(false);
 
-  // 新消息 / 生成中 → 滚到底部
+  const pinToBottom = () => {
+    const el = logRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    // 自己写完 scrollTop 后立即记基线，否则后续用户滚动的方向会算反
+    baselineRef.current = sampleOf(el);
+  };
+
+  // 「回到最新」按钮是否显示。只读几何与跟随意图，不改意图
+  const syncJump = () => {
+    const el = logRef.current;
+    if (!el) return;
+    const sample = sampleOf(el);
+    setShowJump((prev) =>
+      shouldShowJumpToLatest({
+        distance: distanceFromBottom(sample),
+        clientHeight: sample.clientHeight,
+        scrollHeight: sample.scrollHeight,
+        shown: prev,
+        following: intentRef.current.following,
+      }),
+    );
+  };
+
+  // 切换项目：重新贴底
   useEffect(() => {
-    requestAnimationFrame(() => {
+    intentRef.current = { following: true, escaped: false };
+    setShowJump(false);
+    const frame = requestAnimationFrame(pinToBottom);
+    return () => cancelAnimationFrame(frame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetKey]);
+
+  // 用户发送了新消息：重新跟随
+  const lastRole = messages[messages.length - 1]?.role;
+  useEffect(() => {
+    if (lastRole === "user") intentRef.current = { following: true, escaped: false };
+  }, [messages.length, lastRole]);
+
+  // 内容变化：仅在仍处于跟随状态时贴底；无论是否跟随，都刷新基线与按钮
+  useEffect(() => {
+    let frame: number | undefined;
+    if (intentRef.current.following) {
+      frame = requestAnimationFrame(pinToBottom);
+    } else {
       const el = logRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
-    });
+      if (el) baselineRef.current = sampleOf(el);
+    }
+    syncJump();
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, thinking, reasoning]);
 
+  // 用户滚动：根据位置变化更新跟随意图与按钮
+  const handleScroll = () => {
+    const el = logRef.current;
+    if (!el) return;
+    const next = sampleOf(el);
+    const previous = baselineRef.current ?? next;
+    intentRef.current = nextFollowIntent(intentRef.current, previous, next);
+    baselineRef.current = next;
+    syncJump();
+  };
+
+  // 点击「回到最新」：平滑滚到底，并重新挂上跟随
+  const jumpToBottom = () => {
+    const el = logRef.current;
+    if (!el) return;
+    intentRef.current = { following: true, escaped: false };
+    setShowJump(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  };
+
+  // 往上滚轮：在位置真正变化之前先松开跟随，避免被同帧的写入吞掉
+  const handleWheel = (event: WheelEvent<HTMLDivElement>) => {
+    const el = logRef.current;
+    if (!el || event.deltaY >= 0) return;
+    if (upwardGestureCanEscapeBottom(sampleOf(el))) {
+      intentRef.current = { following: false, escaped: true };
+    }
+  };
+
   return (
-    <div
-      id="chatLog"
-      ref={logRef}
-      aria-live="polite"
-      className="flex min-h-0 flex-[1_1_0px] flex-col gap-4 overflow-y-auto overscroll-contain px-5 pb-4 pt-5"
-    >
-      {messages.length === 0 && !thinking && <EmptyHint />}
-      {messages.map((m, i) => {
-        if (m.tool) return <ToolRow key={i} tool={m.tool} />;
-        if (m.thinking !== undefined) return <ThinkingRow key={i} text={m.thinking} />;
-        return <Bubble key={i} message={m} />;
-      })}
-      {thinking && <ThinkingHint />}
-      {reasoning && <ReasoningHint />}
+    <div className="relative flex min-h-0 flex-[1_1_0px] flex-col">
+      <div
+        id="chatLog"
+        ref={logRef}
+        onScroll={handleScroll}
+        onWheel={handleWheel}
+        aria-live="polite"
+        className="flex min-h-0 flex-[1_1_0px] flex-col gap-4 overflow-y-auto overscroll-contain px-5 pb-4 pt-5"
+      >
+        {messages.length === 0 && !thinking && <EmptyHint />}
+        {messages.map((m, i) => {
+          if (m.tool) return <ToolRow key={i} tool={m.tool} />;
+          if (m.thinking !== undefined) return <ThinkingRow key={i} text={m.thinking} />;
+          return <Bubble key={i} message={m} />;
+        })}
+        {thinking && <ThinkingHint />}
+        {reasoning && <ReasoningHint />}
+      </div>
+      <button
+        type="button"
+        onClick={jumpToBottom}
+        title="滚动到最新"
+        aria-hidden={!showJump}
+        tabIndex={showJump ? 0 : -1}
+        className={`absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border-soft bg-white px-3 py-1.5 text-xs text-fg shadow-sm transition-[opacity,transform,visibility] duration-200 ease-out hover:bg-surface-warm ${
+          showJump
+            ? "visible translate-y-0 scale-100 opacity-100"
+            : "pointer-events-none invisible translate-y-2 scale-90 opacity-0"
+        }`}
+      >
+        <Icon name="chevron-down" size={14} />
+        <span>回到最新</span>
+      </button>
     </div>
   );
 }
