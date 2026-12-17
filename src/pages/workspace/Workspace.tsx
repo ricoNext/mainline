@@ -112,6 +112,7 @@ export function Workspace() {
           projectId={current?.id ?? null}
           messages={chat.messages}
           thinking={chat.thinking}
+          reasoning={chat.reasoning}
           fresh={freshDraft}
           canSend={!chat.busy && current !== null}
           busy={chat.busy}

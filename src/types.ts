@@ -34,6 +34,8 @@ export interface ChatMessage {
   text: string;
   /** 存在时此消息渲染为工具行，而不是文字气泡 */
   tool?: ToolCall;
+  /** 存在时此消息渲染为可折叠的思考过程（默认收起），text 为空 */
+  thinking?: string;
 }
 
 export interface HistoryItem {

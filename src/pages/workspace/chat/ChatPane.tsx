@@ -10,6 +10,8 @@ interface ChatPaneProps {
   projectId: string | null;
   messages: ChatMessage[];
   thinking: boolean;
+  /** 模型正在思考（收到思考事件后为真） */
+  reasoning: boolean;
   /** 新建草稿且尚无消息：展示欢迎区，而不是对话流 + 输入框 */
   fresh: boolean;
   /** 是否允许发送（无激活项目或生成中时为 false） */
@@ -29,6 +31,7 @@ export function ChatPane({
   projectId,
   messages,
   thinking,
+  reasoning,
   fresh,
   canSend,
   busy,
@@ -54,7 +57,7 @@ export function ChatPane({
           />
         ) : (
           <>
-            <MessageList messages={messages} thinking={thinking} />
+            <MessageList messages={messages} thinking={thinking} reasoning={reasoning} />
             <PromptComposer
               canSend={canSend}
               busy={busy}

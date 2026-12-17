@@ -27,6 +27,7 @@ export interface ProjectPatch {
 /** 持久化的有序事件（Rust `StoredEvent` 的镜像） */
 type StoredEvent =
   | { type: "text"; text: string }
+  | { type: "thinking"; text: string }
   | { type: "tool_use"; id: string; name: string; input: unknown }
   | { type: "tool_result"; toolUseId: string; isError: boolean; content: string };
 
@@ -115,6 +116,8 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
   for (const event of events) {
     if (event.type === "text") {
       if (event.text) messages.push({ role: "assistant", text: event.text });
+    } else if (event.type === "thinking") {
+      if (event.text) messages.push({ role: "assistant", text: "", thinking: event.text });
     } else if (event.type === "tool_use") {
       messages.push({
         role: "assistant",

@@ -212,9 +212,9 @@ pub async fn chat(
             let status = if out.cancelled { "cancelled" } else { "succeeded" };
             // 有内容（被停止时为已生成的部分内容）或有工具调用才写入历史并推进游标；
             // 两者都没有时不推进，用户消息留在库里，下一轮会补给该 agent
-            if !out.content.trim().is_empty() || events::has_tool_events(&collected) {
+            if !out.content.trim().is_empty() || events::has_structured_events(&collected) {
                 // 含工具调用的回复保存有序事件，重启后才能还原工具行
-                let events_json = if events::has_tool_events(&collected) {
+                let events_json = if events::has_structured_events(&collected) {
                     serde_json::to_string(&collected).ok()
                 } else {
                     None

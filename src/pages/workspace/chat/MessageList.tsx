@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Icon } from "../../../icons";
 import { Markdown } from "./Markdown";
 import { TerminalOutput } from "./TerminalOutput";
@@ -11,11 +11,14 @@ const assistantTone = "border border-border-soft bg-surface-warm text-fg";
 
 interface MessageListProps {
   messages: ChatMessage[];
+  /** 发送后、尚未收到任何输出时的占位 */
   thinking: boolean;
+  /** 收到思考事件后显示"思考中…"，回复结束后消失 */
+  reasoning: boolean;
 }
 
 /** 消息列表：自己负责滚动到底部，空态与思考中的占位也在这里 */
-export function MessageList({ messages, thinking }: MessageListProps) {
+export function MessageList({ messages, thinking, reasoning }: MessageListProps) {
   const logRef = useRef<HTMLDivElement>(null);
 
   // 新消息 / 生成中 → 滚到底部
@@ -24,7 +27,7 @@ export function MessageList({ messages, thinking }: MessageListProps) {
       const el = logRef.current;
       if (el) el.scrollTop = el.scrollHeight;
     });
-  }, [messages, thinking]);
+  }, [messages, thinking, reasoning]);
 
   return (
     <div
@@ -34,8 +37,30 @@ export function MessageList({ messages, thinking }: MessageListProps) {
       className="flex min-h-0 flex-[1_1_0px] flex-col gap-4 overflow-y-auto overscroll-contain px-5 pb-4 pt-5"
     >
       {messages.length === 0 && !thinking && <EmptyHint />}
-      {messages.map((m, i) => (m.tool ? <ToolRow key={i} tool={m.tool} /> : <Bubble key={i} message={m} />))}
+      {messages.map((m, i) => {
+        if (m.tool) return <ToolRow key={i} tool={m.tool} />;
+        if (m.thinking !== undefined) return <ThinkingRow key={i} text={m.thinking} />;
+        return <Bubble key={i} message={m} />;
+      })}
       {thinking && <ThinkingHint />}
+      {reasoning && <ReasoningHint />}
+    </div>
+  );
+}
+
+/** 事件驱动的"思考中…"：只表示模型正在思考，不展示思考内容 */
+function ReasoningHint() {
+  return (
+    <div className="flex max-w-full items-start gap-2">
+      <Avatar role="assistant" />
+      <div className={`flex min-w-0 max-w-[84%] items-center gap-2 rounded-[10px] px-3.5 py-2.5 text-sm text-muted ${assistantTone}`}>
+        <span className="whitespace-nowrap">思考中…</span>
+        <span aria-hidden="true" className="flex gap-0.5">
+          <span className="size-1 animate-pulse rounded-full bg-muted" />
+          <span className="size-1 animate-pulse rounded-full bg-muted [animation-delay:150ms]" />
+          <span className="size-1 animate-pulse rounded-full bg-muted [animation-delay:300ms]" />
+        </span>
+      </div>
     </div>
   );
 }
@@ -65,6 +90,36 @@ function Bubble({ message }: { message: ChatMessage }) {
       ) : (
         <div className={`${bubbleBase} ${assistantTone}`}>
           <Markdown source={message.text} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 思考过程：默认收起，点击展开；内容较长时限高滚动 */
+function ThinkingRow({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  return (
+    <div className="ml-9 min-w-0 max-w-[84%] rounded-md border border-border-soft bg-surface-canvas text-sm">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-muted"
+      >
+        <span aria-hidden="true" className="flex-none text-xs text-meta">
+          {open ? "▾" : "▸"}
+        </span>
+        <span className="font-medium">思考过程</span>
+      </button>
+      {open && (
+        <div
+          id={panelId}
+          className="max-h-[240px] overflow-y-auto break-words border-t border-border-soft px-3 py-2 text-xs leading-[1.6] text-muted"
+        >
+          <Markdown source={text} />
         </div>
       )}
     </div>

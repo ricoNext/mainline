@@ -21,6 +21,7 @@ pub enum AgentEvent {
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum StoredEvent {
     Text { text: String },
+    Thinking { text: String },
     ToolUse { id: String, name: String, input: Value },
     ToolResult { tool_use_id: String, is_error: bool, content: String },
 }
@@ -31,6 +32,11 @@ pub fn record_event(list: &mut Vec<StoredEvent>, event: &AgentEvent) {
         AgentEvent::TextDelta { delta } => match list.last_mut() {
             Some(StoredEvent::Text { text }) => text.push_str(delta),
             _ => list.push(StoredEvent::Text { text: delta.clone() }),
+        },
+        // 空的思考增量（claude 的保活帧）不记录
+        AgentEvent::ThinkingDelta { delta } if !delta.is_empty() => match list.last_mut() {
+            Some(StoredEvent::Thinking { text }) => text.push_str(delta),
+            _ => list.push(StoredEvent::Thinking { text: delta.clone() }),
         },
         AgentEvent::ToolUse { id, name, input } => list.push(StoredEvent::ToolUse {
             id: id.clone(),
@@ -46,8 +52,8 @@ pub fn record_event(list: &mut Vec<StoredEvent>, event: &AgentEvent) {
     }
 }
 
-/// 是否包含工具事件；只有这种回复才需要保存事件列表，纯文字回复由 `content` 即可还原
-pub fn has_tool_events(list: &[StoredEvent]) -> bool {
+/// 是否包含工具或思考等非文字事件；只有这种回复才需要保存事件列表，纯文字回复由 `content` 即可还原
+pub fn has_structured_events(list: &[StoredEvent]) -> bool {
     list.iter().any(|event| !matches!(event, StoredEvent::Text { .. }))
 }
 
@@ -162,8 +168,11 @@ mod record_tests {
             &AgentEvent::ToolResult { tool_use_id: "t1".into(), is_error: true, content: "boom".into() },
         );
         record_event(&mut list, &AgentEvent::TextDelta { delta: "完成".into() });
-        // 状态与思考片段不进入历史
-        record_event(&mut list, &AgentEvent::ThinkingDelta { delta: "hmm".into() });
+        // 思考片段与文字分开记录；空的思考增量与状态事件不进入历史
+        record_event(&mut list, &AgentEvent::ThinkingDelta { delta: String::new() });
+        record_event(&mut list, &AgentEvent::ThinkingDelta { delta: "想".into() });
+        record_event(&mut list, &AgentEvent::ThinkingDelta { delta: "一想".into() });
+        record_event(&mut list, &AgentEvent::Status { label: "running".into() });
 
         assert_eq!(
             list,
@@ -172,9 +181,10 @@ mod record_tests {
                 StoredEvent::ToolUse { id: "t1".into(), name: "Read".into(), input: json!({ "file_path": "a" }) },
                 StoredEvent::ToolResult { tool_use_id: "t1".into(), is_error: true, content: "boom".into() },
                 StoredEvent::Text { text: "完成".into() },
+                StoredEvent::Thinking { text: "想一想".into() },
             ]
         );
-        assert!(has_tool_events(&list));
-        assert!(!has_tool_events(&[StoredEvent::Text { text: "只有文字".into() }]));
+        assert!(has_structured_events(&list));
+        assert!(!has_structured_events(&[StoredEvent::Text { text: "只有文字".into() }]));
     }
 }

@@ -22,6 +22,8 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
   const [chats, setChats] = useState<Chats>({});
   const [busy, setBusy] = useState(false);
   const [thinking, setThinking] = useState(false);
+  /** 模型正在思考：收到任何思考事件（含空增量）即为真，回复结束后清除 */
+  const [reasoning, setReasoning] = useState(false);
   // 已从数据库读取过历史的项目：同一次应用运行中只读一次，之后以内存状态为准
   const loadedRef = useRef<Set<string>>(new Set());
 
@@ -83,7 +85,29 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
       let sawError = false;
       let cancelled = false;
 
+      // 思考块与工具行一样是独立消息：之后的文字需要另起气泡，连续的思考片段追加到同一块
+      let thinkingStarted = false;
+
+      const appendThinking = (delta: string) => {
+        assistantStarted = false;
+        if (!thinkingStarted) {
+          thinkingStarted = true;
+          append(pid, { role: "assistant", text: "", thinking: delta });
+          return;
+        }
+        setChats((prev) => {
+          const list = prev[pid] ?? [];
+          const last = list[list.length - 1];
+          if (!last || last.thinking === undefined) return prev;
+          return {
+            ...prev,
+            [pid]: [...list.slice(0, -1), { ...last, thinking: last.thinking + delta }],
+          };
+        });
+      };
+
       const appendDelta = (delta: string) => {
+        thinkingStarted = false;
         if (!assistantStarted) {
           assistantStarted = true;
           append(pid, { role: "assistant", text: delta });
@@ -92,7 +116,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
         setChats((prev) => {
           const list = prev[pid] ?? [];
           const last = list[list.length - 1];
-          if (!last || last.role !== "assistant" || last.tool) return prev;
+          if (!last || last.role !== "assistant" || last.tool || last.thinking !== undefined) return prev;
           return {
             ...prev,
             [pid]: [...list.slice(0, -1), { ...last, text: last.text + delta }],
@@ -109,7 +133,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
         setChats((prev) => {
           const list = prev[pid] ?? [];
           const last = list[list.length - 1];
-          if (!last || last.role !== "assistant" || last.tool) return prev;
+          if (!last || last.role !== "assistant" || last.tool || last.thinking !== undefined) return prev;
           return {
             ...prev,
             [pid]: [...list.slice(0, -1), { ...last, text: `${last.text}\n\n${message}` }],
@@ -131,11 +155,16 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
                 appendDelta(ev.delta);
                 break;
               case "thinking_delta":
-                // 思考过程暂不展示
+                // 事件驱动：只要收到思考事件就显示"思考中"，即使内容为空（claude 的保活帧）
+                setThinking(false);
+                setReasoning(true);
+                // 空增量不生成空的思考块
+                if (ev.delta) appendThinking(ev.delta);
                 break;
               case "tool_use":
                 // 工具行是独立的一条消息：之后的文字需要另起气泡，不能接在工具行后面
                 assistantStarted = false;
+                thinkingStarted = false;
                 append(pid, {
                   role: "assistant",
                   text: "",
@@ -197,6 +226,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
         }
       } finally {
         setThinking(false);
+        setReasoning(false);
         setBusy(false);
       }
       return succeeded;
@@ -215,5 +245,5 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
 
   const messages = activeProjectId ? (chats[activeProjectId] ?? []) : [];
 
-  return { messages, thinking, busy, send, stop };
+  return { messages, thinking, reasoning, busy, send, stop };
 }
