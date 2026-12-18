@@ -16,14 +16,17 @@ mod claude;
 mod codebuddy;
 mod events;
 mod history;
+mod live;
 mod sessions;
 
+pub use live::LiveRuns;
 pub use sessions::RunningSessions;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::Connection;
+use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::Manager;
 use tauri::ipc::Channel;
@@ -31,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::storage;
 use events::{DaemonEvent, RunResult, StoredEvent, new_run_id};
+use live::Run;
 use sessions::{SessionPlan, StoredSession};
 use std::sync::Mutex;
 
@@ -72,16 +76,35 @@ pub fn stop_chat(running: tauri::State<'_, RunningSessions>, project_id: String)
     Ok(running.cancel_conversation(project_id) > 0)
 }
 
-/// 读取某个项目对话的全部消息（按时间顺序），用于启动或切换项目时恢复界面。
+/// 打开某个项目的对话：返回全部消息（按时间顺序），并接管正在进行的回合（C-09 断线重连）。
+///
+/// `liveEvents` 是进行中回合已经发出的事件，前端先按顺序回放它们；之后的事件经由 `channel` 实时推送。
 /// 当前每个项目只有一条对话，对话 ID 与项目 ID 相同（与 `chat` 命令保持一致）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedChat {
+    messages: Vec<history::HistoryMessage>,
+    live_events: Vec<DaemonEvent>,
+    live: bool,
+}
+
 #[tauri::command]
-pub fn list_messages(
+pub fn open_chat(
     db: tauri::State<'_, storage::Database>,
+    live: tauri::State<'_, LiveRuns>,
     project_id: String,
-) -> Result<Vec<history::HistoryMessage>, String> {
+    channel: Channel<DaemonEvent>,
+) -> Result<OpenedChat, String> {
     let project_id = sessions::validate_id(project_id.trim())?;
-    let conn = db.connection();
-    history::load_all(&conn, project_id).map_err(|err| format!("读取消息失败：{err}"))
+    let attached = live.attach(project_id, channel, || {
+        let conn = db.connection();
+        history::load_all(&conn, project_id).map_err(|err| format!("读取消息失败：{err}"))
+    });
+    Ok(OpenedChat {
+        messages: attached.value?,
+        live_events: attached.events,
+        live: attached.live,
+    })
 }
 
 // Tauri 命令的参数由前端 invoke 决定，参数较多是协议本身的要求
@@ -91,12 +114,14 @@ pub async fn chat(
     app: tauri::AppHandle,
     db: tauri::State<'_, storage::Database>,
     running: tauri::State<'_, RunningSessions>,
+    live: tauri::State<'_, LiveRuns>,
     project_id: String,
     message: String,
     agent: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     channel: Channel<DaemonEvent>,
+    retry: Option<bool>,
 ) -> Result<Value, String> {
     let message = message.trim();
     if message.is_empty() {
@@ -169,14 +194,27 @@ pub async fn chat(
 
     // 先记录用户消息，再计算本 agent 需要补看的历史（不含本条消息）。
     // 续传时从游标之后开始；新会话没有上下文，从头补全。
-    let user_seq = with_db(&db, |conn| {
-        history::insert_message(conn, conversation_id, "user", None, message, sessions::now_ms())
-    });
+    // 重试：用户消息已经在库里（上一轮失败时写入），这里不再写一遍，只复用它的序号。
+    // 写入用户消息与登记进行中的回合在同一把锁里完成：页面随时打开都能看到一致的状态。
+    let retry = retry.unwrap_or(false);
+    let (user_seq, run) = live.start(conversation_id, channel, || {
+        if retry {
+            let seq = with_db(&db, |conn| history::retry_target_seq(conn, conversation_id, message)).flatten();
+            if seq.is_none() {
+                return Err("没有可以重试的失败回合".to_string());
+            }
+            Ok(seq)
+        } else {
+            Ok(with_db(&db, |conn| {
+                history::insert_message(conn, conversation_id, "user", None, message, sessions::now_ms())
+            }))
+        }
+    })?;
     let mut base = history_base(&plan, stored.as_ref());
     let mut prompt = build_prompt_for(&db, conversation_id, base, user_seq, message);
 
     let run_id = new_run_id();
-    let _ = channel.send(DaemonEvent::Start {
+    run.send(DaemonEvent::Start {
         run_id,
         agent: agent_id.to_string(),
         cwd: cwd_key.clone(),
@@ -187,7 +225,7 @@ pub async fn chat(
     // 本轮的完成标记 key：每轮不同，用来区分正文里真正的标记
     let turn_key = chat_protocol::new_turn_key();
     let mut result = run_agent(
-        agent_id, &prompt, &workspace, &plan, &extra_args, &channel, &saw_text, &recorded, &cancel, &turn_key,
+        agent_id, &prompt, &workspace, &plan, &extra_args, &run, &saw_text, &recorded, &cancel, &turn_key,
     )
     .await;
 
@@ -204,7 +242,7 @@ pub async fn chat(
             list.clear();
         }
         result = run_agent(
-            agent_id, &prompt, &workspace, &plan, &extra_args, &channel, &saw_text, &recorded, &cancel, &turn_key,
+            agent_id, &prompt, &workspace, &plan, &extra_args, &run, &saw_text, &recorded, &cancel, &turn_key,
         )
         .await;
     }
@@ -215,43 +253,47 @@ pub async fn chat(
             let status = if out.cancelled { "cancelled" } else { "succeeded" };
             // 有内容（被停止时为已生成的部分内容）或有工具调用才写入历史并推进游标；
             // 两者都没有时不推进，用户消息留在库里，下一轮会补给该 agent
-            if !out.content.trim().is_empty() || events::has_structured_events(&collected) {
-                // 含工具调用的回复保存有序事件，重启后才能还原工具行
-                let events_json = if events::has_structured_events(&collected) {
-                    serde_json::to_string(&collected).ok()
-                } else {
-                    None
-                };
-                // 优先使用 CLI 报告的会话 ID：它才是真正落盘的会话；缺失时回落到本轮计划中的 ID
-                let cli_session_id = out
-                    .session_id
-                    .clone()
-                    .unwrap_or_else(|| plan.id().to_string());
-                let record = StoredSession {
-                    cli_session_id,
-                    model: model_key,
-                    cwd: cwd_key,
-                    // 游标在 record_reply 中推进到本条回复的序号
-                    last_seq: 0,
-                };
-                with_db(&db, |conn| {
-                    history::record_reply(
-                        conn,
-                        conversation_id,
-                        agent_id,
-                        &out.content,
-                        events_json.as_deref(),
-                        record,
-                        sessions::now_ms(),
-                    )
-                });
-            }
-
-            let _ = channel.send(DaemonEvent::End {
-                status: status.to_string(),
-                code: out.code,
-                artifact_paths: out.artifact_paths.clone(),
-            });
+            // 写入回复与结束事件在同一把锁里完成（见 `live` 模块）
+            run.finish(
+                || {
+                    if !out.content.trim().is_empty() || events::has_structured_events(&collected) {
+                        // 含工具调用的回复保存有序事件，重启后才能还原工具行
+                        let events_json = if events::has_structured_events(&collected) {
+                            serde_json::to_string(&collected).ok()
+                        } else {
+                            None
+                        };
+                        // 优先使用 CLI 报告的会话 ID：它才是真正落盘的会话；缺失时回落到本轮计划中的 ID
+                        let cli_session_id = out
+                            .session_id
+                            .clone()
+                            .unwrap_or_else(|| plan.id().to_string());
+                        let record = StoredSession {
+                            cli_session_id,
+                            model: model_key,
+                            cwd: cwd_key,
+                            // 游标在 record_reply 中推进到本条回复的序号
+                            last_seq: 0,
+                        };
+                        with_db(&db, |conn| {
+                            history::record_reply(
+                                conn,
+                                conversation_id,
+                                agent_id,
+                                &out.content,
+                                events_json.as_deref(),
+                                record,
+                                sessions::now_ms(),
+                            )
+                        });
+                    }
+                },
+                vec![DaemonEvent::End {
+                    status: status.to_string(),
+                    code: out.code,
+                    artifact_paths: out.artifact_paths.clone(),
+                }],
+            );
             Ok(json!({
                 "content": out.content,
                 "agent": agent_id,
@@ -260,14 +302,29 @@ pub async fn chat(
             }))
         }
         Err(message) => {
+            // 失败也留下记录：已收到的过程与失败原因一起保存，重启后仍能看到错误卡片并重试。
+            // 不推进游标，因此下一轮补全历史时仍会带上这条用户消息。
+            let mut failure = collected;
+            failure.push(StoredEvent::Error { message: message.clone() });
             // 运行期失败：error + end 走事件流作为唯一事实来源；invoke 本身正常 resolve，
             // 避免“事件还没到、invoke 先 reject”造成前端重复写错误气泡。
-            let _ = channel.send(DaemonEvent::Error { message });
-            let _ = channel.send(DaemonEvent::End {
-                status: "failed".to_string(),
-                code: None,
-                artifact_paths: Vec::new(),
-            });
+            run.finish(
+                || {
+                    if let Ok(json) = serde_json::to_string(&failure) {
+                        with_db(&db, |conn| {
+                            history::record_failure(conn, conversation_id, agent_id, &json, sessions::now_ms())
+                        });
+                    }
+                },
+                vec![
+                    DaemonEvent::Error { message },
+                    DaemonEvent::End {
+                        status: "failed".to_string(),
+                        code: None,
+                        artifact_paths: Vec::new(),
+                    },
+                ],
+            );
             Ok(json!({
                 "content": "",
                 "agent": agent_id,
@@ -287,7 +344,7 @@ async fn run_agent(
     workspace: &Path,
     plan: &SessionPlan,
     extra_args: &[String],
-    channel: &Channel<DaemonEvent>,
+    run: &Run<'_>,
     saw_text: &AtomicBool,
     recorded: &Mutex<Vec<StoredEvent>>,
     cancel: &CancellationToken,
@@ -306,7 +363,7 @@ async fn run_agent(
         if let Ok(mut list) = recorded.lock() {
             events::record_event(&mut list, &event, sessions::now_ms());
         }
-        let _ = channel.send(DaemonEvent::Agent(event));
+        run.send(DaemonEvent::Agent(event));
     };
     // 解析出的每个 AgentEvent 先过扫描器，再推送
     let emit = |event: events::AgentEvent| match event {

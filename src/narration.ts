@@ -6,6 +6,14 @@ export function isProcessMessage(message: ChatMessage): boolean {
 }
 
 /**
+ * 回合的起点：用户消息，或本轮的错误卡片（重试时过程接在错误卡片之后）。
+ * 执行壳的计时与结束时刻都从最近的起点算起。
+ */
+export function isTurnAnchor(message: ChatMessage): boolean {
+  return message.role === "user" || message.error !== undefined;
+}
+
+/**
  * 没有收到完成标记时的兜底：最后一个执行过程消息之后的文字视为结论，之前的仍是过程叙述。
  * `turn` 为本轮（最近一条用户消息之后）的全部消息。
  */

@@ -9,10 +9,10 @@
 use rusqlite::{Connection, Row, params};
 use serde::Serialize;
 
-use super::events::StoredEvent;
+use super::events::{self, StoredEvent};
 use super::sessions::{self, StoredSession};
 
-/// 从数据库读出的一条消息（同时作为 `list_messages` 返回给前端的结构）
+/// 从数据库读出的一条消息（同时作为 `open_chat` 返回给前端的结构）
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryMessage {
@@ -112,7 +112,9 @@ pub fn load_all(conn: &Connection, conversation_id: &str) -> rusqlite::Result<Ve
 }
 
 /// 把补全的历史与本轮用户消息拼成提示词。没有需要补全的历史时原样返回消息。
+/// 失败记录（没有任何回复内容）不进入提示词：对应的用户消息仍在，agent 只需要看到那条消息。
 pub fn build_prompt(history: &[HistoryMessage], message: &str) -> String {
+    let history: Vec<&HistoryMessage> = history.iter().filter(|item| !is_failure_row(item)).collect();
     if history.is_empty() {
         return message.to_string();
     }
@@ -130,6 +132,51 @@ pub fn build_prompt(history: &[HistoryMessage], message: &str) -> String {
     prompt.push_str("## user（当前消息）\n");
     prompt.push_str(message);
     prompt
+}
+
+fn is_failure_row(item: &HistoryMessage) -> bool {
+    item.events.as_deref().is_some_and(events::is_failure)
+}
+
+/// 记录一次失败的回合：一条没有文字内容的助手消息，事件里保留过程与失败原因。
+/// 不推进 agent 的游标：失败的用户消息在下一轮仍会作为历史补给 agent。
+pub fn record_failure(
+    conn: &Connection,
+    conversation_id: &str,
+    agent: &str,
+    events_json: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    insert_row(conn, conversation_id, "assistant", Some(agent), "", Some(events_json), now)?;
+    Ok(())
+}
+
+/// 找出可以重试的用户消息的序号：最后若干条是失败记录，其前面紧挨着的用户消息与 `message` 相同。
+/// 找不到（例如已经有成功的回复，或内容不符）时返回 `None`。
+pub fn retry_target_seq(conn: &Connection, conversation_id: &str, message: &str) -> rusqlite::Result<Option<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, role, content, events_json FROM messages
+         WHERE conversation_id = ?1
+         ORDER BY seq DESC",
+    )?;
+    let mut rows = stmt.query(params![conversation_id])?;
+    let mut failures = 0;
+    while let Some(row) = rows.next()? {
+        let seq: i64 = row.get(0)?;
+        let role: String = row.get(1)?;
+        let content: String = row.get(2)?;
+        let events_json: Option<String> = row.get(3)?;
+        let failed = events_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<Vec<StoredEvent>>(json).ok())
+            .is_some_and(|events| events::is_failure(&events));
+        if role == "assistant" && failed {
+            failures += 1;
+            continue;
+        }
+        return Ok((failures > 0 && role == "user" && content == message).then_some(seq));
+    }
+    Ok(None)
 }
 
 /// 成功一轮后原子地写入：assistant 回复（含可选的事件 JSON）+ 会话记录（同时推进游标到该回复的序号）。
@@ -319,5 +366,50 @@ mod tests {
         let all = load_all(&conn, "p1").unwrap();
         assert_eq!(all[0].content, "x");
         assert_eq!(all[0].events, None);
+    }
+
+    fn failure_json(message: &str) -> String {
+        serde_json::to_string(&vec![StoredEvent::Error { message: message.into() }]).unwrap()
+    }
+
+    #[test]
+    fn retry_target_points_at_the_failed_user_message() {
+        let db = Database::open_in_memory();
+        let mut conn = db.connection();
+        crate::projects::seed_conversation_for_test(&conn, "p1");
+        insert_message(&conn, "p1", "user", None, "做一个页面", 1).unwrap();
+        record_failure(&conn, "p1", "claude", &failure_json("boom"), 2).unwrap();
+
+        assert_eq!(retry_target_seq(&conn, "p1", "做一个页面").unwrap(), Some(1));
+        // 内容不一致时不能重试
+        assert_eq!(retry_target_seq(&conn, "p1", "别的内容").unwrap(), None);
+
+        // 重试还可以再失败：仍然指向同一条用户消息
+        record_failure(&conn, "p1", "claude", &failure_json("again"), 3).unwrap();
+        assert_eq!(retry_target_seq(&conn, "p1", "做一个页面").unwrap(), Some(1));
+
+        // 重试成功之后，最后一条是回复，不能再重试
+        record_reply(&mut conn, "p1", "claude", "好了", None, session("s1"), 4).unwrap();
+        assert_eq!(retry_target_seq(&conn, "p1", "做一个页面").unwrap(), None);
+    }
+
+    #[test]
+    fn failed_turns_are_not_replayed_to_the_agent() {
+        let failed = HistoryMessage {
+            role: "assistant".into(),
+            agent: Some("claude".into()),
+            content: String::new(),
+            events: Some(vec![StoredEvent::Error { message: "boom".into() }]),
+            created_at: 2,
+        };
+        let question = HistoryMessage { role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1 };
+
+        // 只有失败记录时，提示词就是当前消息本身
+        assert_eq!(build_prompt(std::slice::from_ref(&failed), "第二问"), "第二问");
+
+        // 有前文时，只补上用户消息，不补上空的失败记录
+        let prompt = build_prompt(&[question, failed], "第二问");
+        assert!(prompt.contains("## user\n第一问"));
+        assert!(!prompt.contains("## assistant"));
     }
 }

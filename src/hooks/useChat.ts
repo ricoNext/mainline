@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { chat as requestChat, listMessages, stopChat } from "../daemon/api";
+import { chat as requestChat, openChat, stopChat } from "../daemon/api";
 import type { DaemonEvent } from "../daemon/events";
-import { settleNarration } from "../narration";
+import { isTurnAnchor, settleNarration } from "../narration";
 import { formatToolInput, summarizeToolInput } from "../toolSummary";
 import type { AgentChannel, ChatMessage, Chats, ToolCall } from "../types";
 
@@ -16,6 +16,18 @@ interface UseChatOptions {
   effort?: string;
   /** 请求失败时的回调（由上层决定如何提示用户） */
   onError?: (error: unknown) => void;
+}
+
+/** 一轮的收尾信息：由事件顺序决定，实时接收与重新打开进行中的回合得到相同结果 */
+interface TurnState {
+  /** 是否收到过任何事件（没有事件时才用 invoke 的返回值补一条回复） */
+  sawAnyEvent: boolean;
+  /** 是否出现过运行期错误（错误卡片已写入） */
+  sawError: boolean;
+  /** 是否被用户停止 */
+  cancelled: boolean;
+  /** 完成标记是否已出现：之前的文字是过程叙述，之后的是结论 */
+  doneSeen: boolean;
 }
 
 /** 对话状态：按项目维度保存消息，并负责发送与流式接收（输入框内容由组件自己管理） */
@@ -75,7 +87,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
     setChats((prev) => {
       const list = prev[projectId] ?? [];
       let start = list.length - 1;
-      while (start >= 0 && list[start].role !== "user") start -= 1;
+      while (start >= 0 && !isTurnAnchor(list[start])) start -= 1;
       let changed = false;
       const next = list.map((message, index) => {
         if (
@@ -102,7 +114,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
     setChats((prev) => {
       const list = prev[projectId] ?? [];
       let start = list.length - 1;
-      while (start >= 0 && list[start].role !== "user") start -= 1;
+      while (start >= 0 && !isTurnAnchor(list[start])) start -= 1;
       if (start < 0) return prev;
       const turn = list.slice(start + 1);
       const settled = doneSeen ? turn : settleNarration(turn);
@@ -111,44 +123,34 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
     });
   }, []);
 
-  // 激活项目时从本地数据库恢复历史消息
-  useEffect(() => {
-    if (!activeProjectId || loadedRef.current.has(activeProjectId)) return;
-    const pid = activeProjectId;
-    loadedRef.current.add(pid);
-    listMessages(pid)
-      .then((messages) => {
-        // 若加载期间已经发送过新消息，保留内存中的状态，不用数据库结果覆盖
-        setChats((prev) => (prev[pid] ? prev : { ...prev, [pid]: messages }));
-      })
-      .catch((err) => {
-        loadedRef.current.delete(pid); // 失败后允许下次切换时重试
-        console.error("[chat] 读取历史消息失败：", err);
-      });
-  }, [activeProjectId]);
+  /** 出现一张错误卡片。可重试时，卡片上的「重试」会沿用本轮的用户消息 */
+  const appendError = useCallback(
+    (projectId: string, message: string, retryable: boolean) => {
+      append(projectId, { role: "assistant", text: "", error: { message, retryable } });
+    },
+    [append],
+  );
+
+  /** 重试开始：错误卡片成为本轮的起点，执行壳从此刻开始计时 */
+  const markRetryStart = useCallback((projectId: string) => {
+    setChats((prev) => {
+      const list = prev[projectId] ?? [];
+      const last = list[list.length - 1];
+      if (!last?.error) return prev;
+      return { ...prev, [projectId]: [...list.slice(0, -1), { ...last, startedAt: Date.now() }] };
+    });
+  }, []);
 
   /**
-   * 发送已去除首尾空白的文本；生成中或没有激活项目时忽略。
-   * 返回本轮是否成功完成（未出现 error 事件、请求未抛错），供上层决定是否把草稿转为已生成。
+   * 创建一轮的事件处理器。实时发送与重新打开进行中的回合共用同一套规则，
+   * 状态完全由事件顺序决定，因此回放与实时的显示结果一致。
+   * `onEnd` 在收到 end 事件时调用：重新打开的回合没有 invoke 的返回值可等，靠它收尾。
    */
-  const send = useCallback(
-    async (text: string): Promise<boolean> => {
-      if (!text || busy || !activeProjectId) return false;
-      const pid = activeProjectId;
-
-      setBusy(true);
-      // 用户消息的发送时刻是本轮执行壳计时的起点（与 CLI 首个事件到达时刻无关）
-      append(pid, { role: "user", text, startedAt: Date.now() });
-      setThinking(true);
-
-      let sawAnyEvent = false;
-      let sawError = false;
-      let cancelled = false;
-      // 完成标记是否已出现：之前的文字是过程叙述，之后的是结论
-      let doneSeen = false;
+  const createTurnHandler = useCallback(
+    (projectId: string, onEnd?: () => void) => {
+      const state: TurnState = { sawAnyEvent: false, sawError: false, cancelled: false, doneSeen: false };
       // 本轮是否已出现过程消息（工具或思考）：之后、完成标记之前的文字都是过程叙述
       let processSeen = false;
-
       // 思考块与工具行一样是独立消息：之后的文字需要另起气泡，连续的思考片段追加到同一块
       let thinkingStarted = false;
 
@@ -157,17 +159,17 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
         if (!thinkingStarted) {
           thinkingStarted = true;
           processSeen = true;
-          narrateTurn(pid);
-          append(pid, { role: "assistant", text: "", thinking: delta, startedAt: now, updatedAt: now });
+          narrateTurn(projectId);
+          append(projectId, { role: "assistant", text: "", thinking: delta, startedAt: now, updatedAt: now });
           return;
         }
         setChats((prev) => {
-          const list = prev[pid] ?? [];
+          const list = prev[projectId] ?? [];
           const last = list[list.length - 1];
           if (!last || last.thinking === undefined) return prev;
           return {
             ...prev,
-            [pid]: [...list.slice(0, -1), { ...last, thinking: last.thinking + delta, updatedAt: now }],
+            [projectId]: [...list.slice(0, -1), { ...last, thinking: last.thinking + delta, updatedAt: now }],
           };
         });
       };
@@ -175,46 +177,55 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
       const appendDelta = (delta: string) => {
         thinkingStarted = false;
         // 出现过过程消息、且还没有完成标记：这段文字是过程叙述（进执行壳）；否则是结论气泡
-        const narration = processSeen && !doneSeen;
+        const narration = processSeen && !state.doneSeen;
         const now = Date.now();
         setChats((prev) => {
-          const list = prev[pid] ?? [];
+          const list = prev[projectId] ?? [];
           const last = list[list.length - 1];
+          // 错误卡片也是助手消息，但它不承载文字：之后的文字必须另起气泡
           if (
             last &&
             last.role === "assistant" &&
             !last.tool &&
+            !last.error &&
             last.thinking === undefined &&
             (last.narration ?? false) === narration
           ) {
             return {
               ...prev,
-              [pid]: [...list.slice(0, -1), { ...last, text: last.text + delta, updatedAt: now }],
+              [projectId]: [...list.slice(0, -1), { ...last, text: last.text + delta, updatedAt: now }],
             };
           }
           return {
             ...prev,
-            [pid]: [...list, { role: "assistant", text: delta, narration, startedAt: now, updatedAt: now }],
+            [projectId]: [...list, { role: "assistant", text: delta, narration, startedAt: now, updatedAt: now }],
           };
         });
       };
 
       const appendNote = (message: string) => {
         setChats((prev) => {
-          const list = prev[pid] ?? [];
+          const list = prev[projectId] ?? [];
           const last = list[list.length - 1];
-          if (last && last.role === "assistant" && !last.tool && last.thinking === undefined && !last.narration) {
+          if (
+            last &&
+            last.role === "assistant" &&
+            !last.tool &&
+            !last.error &&
+            last.thinking === undefined &&
+            !last.narration
+          ) {
             return {
               ...prev,
-              [pid]: [...list.slice(0, -1), { ...last, text: `${last.text}\n\n${message}` }],
+              [projectId]: [...list.slice(0, -1), { ...last, text: `${last.text}\n\n${message}` }],
             };
           }
-          return { ...prev, [pid]: [...list, { role: "assistant", text: message }] };
+          return { ...prev, [projectId]: [...list, { role: "assistant", text: message }] };
         });
       };
 
-      const handleEvent = (event: DaemonEvent) => {
-        sawAnyEvent = true;
+      const handle = (event: DaemonEvent) => {
+        state.sawAnyEvent = true;
         switch (event.event) {
           case "start":
             console.log("[chat] start", event.data);
@@ -232,15 +243,15 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
                 setReasoning(true);
                 // 空增量不生成空的思考块，但仍算一次活动（保活帧也代表还在想）
                 if (ev.delta) appendThinking(ev.delta);
-                else touchProcess(pid);
+                else touchProcess(projectId);
                 break;
               case "tool_use": {
                 // 工具行是独立的一条消息：之后的文字需要另起气泡，不能接在工具行后面
                 thinkingStarted = false;
                 processSeen = true;
-                narrateTurn(pid);
+                narrateTurn(projectId);
                 const now = Date.now();
-                append(pid, {
+                append(projectId, {
                   role: "assistant",
                   text: "",
                   tool: {
@@ -256,13 +267,13 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
                 break;
               }
               case "tool_result":
-                finishTool(pid, ev.toolUseId, ev.isError ? "error" : "done", ev.content);
+                finishTool(projectId, ev.toolUseId, ev.isError ? "error" : "done", ev.content);
                 break;
               case "done":
                 // 完成标记：此前的文字（过程叙述）收进执行壳，此后的文字是结论
-                doneSeen = true;
+                state.doneSeen = true;
                 thinkingStarted = false;
-                narrateTurn(pid);
+                narrateTurn(projectId);
                 break;
               case "result":
                 console.log("[chat] result", ev);
@@ -273,50 +284,137 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
             break;
           }
           case "error":
-            sawError = true;
+            state.sawError = true;
             console.error("[chat] daemon error:", event.data.message);
             setThinking(false);
-            appendNote(`请求 daemon 失败：${event.data.message}`);
+            // 运行期失败：daemon 已把这一轮记入库中，错误卡片可以重试
+            appendError(projectId, event.data.message, true);
             break;
           case "end":
             setThinking(false);
             console.log("[chat] end · artifactPaths:", event.data.artifactPaths, event.data);
             if (event.data.status === "cancelled") {
-              cancelled = true;
+              state.cancelled = true;
               appendNote("（已停止生成）");
             }
+            onEnd?.();
             break;
         }
       };
 
+      return { handle, state };
+    },
+    [append, appendError, finishTool, touchProcess, narrateTurn],
+  );
+
+  // 激活项目时从本地数据库恢复历史消息；若有进行中的回合，接管它并回放已错过的事件（C-09）
+  useEffect(() => {
+    if (!activeProjectId || loadedRef.current.has(activeProjectId)) return;
+    const pid = activeProjectId;
+    loadedRef.current.add(pid);
+    // 进行中回合的事件可能在打开请求返回前就到达：先排队，历史消息就位后再按顺序处理
+    let turn: ReturnType<typeof createTurnHandler> | null = null;
+    const queued: DaemonEvent[] = [];
+    openChat(pid, (event) => {
+      if (turn) turn.handle(event);
+      else queued.push(event);
+    })
+      .then(({ messages, liveEvents, live }) => {
+        // 若加载期间已经发送过新消息，保留内存中的状态，不用数据库结果覆盖
+        setChats((prev) => (prev[pid] ? prev : { ...prev, [pid]: messages }));
+        if (!live) return;
+        // 回合仍在进行：界面恢复为运行中，回放已错过的事件，之后的事件实时处理
+        setBusy(true);
+        setThinking(true);
+        const handler = createTurnHandler(pid, () => {
+          setReasoning(false);
+          setBusy(false);
+          finishTurn(pid, handler.state.doneSeen);
+        });
+        turn = handler;
+        for (const event of [...liveEvents, ...queued.splice(0)]) handler.handle(event);
+      })
+      .catch((err) => {
+        loadedRef.current.delete(pid); // 失败后允许下次切换时重试
+        console.error("[chat] 读取历史消息失败：", err);
+      });
+  }, [activeProjectId, createTurnHandler, finishTurn]);
+
+  /**
+   * 发送已去除首尾空白的文本；生成中或没有激活项目时忽略。
+   * 返回本轮是否成功完成（未出现 error 事件、请求未抛错），供上层决定是否把草稿转为已生成。
+   */
+  const send = useCallback(
+    async (text: string, options?: { retry?: boolean }): Promise<boolean> => {
+      if (!text || busy || !activeProjectId) return false;
+      const pid = activeProjectId;
+      const retry = options?.retry === true;
+
+      setBusy(true);
+      if (retry) {
+        // 重试沿用已有的用户消息（库里已经有一条），错误卡片成为本轮的起点
+        markRetryStart(pid);
+      } else {
+        // 用户消息的发送时刻是本轮执行壳计时的起点（与 CLI 首个事件到达时刻无关）
+        append(pid, { role: "user", text, startedAt: Date.now() });
+      }
+      setThinking(true);
+
+      const turn = createTurnHandler(pid);
       let succeeded = false;
       try {
-        const res = await requestChat(text, { projectId: pid, agent, model, effort }, handleEvent);
+        const res = await requestChat(text, { projectId: pid, agent, model, effort, retry }, turn.handle);
         console.log("[chat] agent 返回：", res);
         // 兜底：完全没有收到任何事件时，用 invoke 的最终返回值补一条回复
-        if (!sawAnyEvent && res.content) {
+        if (!turn.state.sawAnyEvent && res.content) {
           append(pid, { role: "assistant", text: res.content });
         }
         // 被停止的一轮不算成功，草稿项目不会因此转为已生成
-        succeeded = !sawError && !cancelled && res.status !== "cancelled";
+        succeeded = !turn.state.sawError && !turn.state.cancelled && res.status !== "cancelled";
       } catch (err) {
         // 事件流已经在跑时，错误由 error 事件写入气泡；这里只处理命令在发事件前就失败的场景
-        if (!sawError) {
+        if (!turn.state.sawError) {
           const message = err instanceof Error ? err.message : String(err);
           console.error("[chat] 请求 daemon 失败：", err);
-          appendNote(`请求 daemon 失败：${message}`);
+          // 命令在运行前就被拒绝（例如参数或重试条件不满足），没有记录可以重试
+          appendError(pid, message, false);
           onError?.(err);
         }
       } finally {
         setThinking(false);
         setReasoning(false);
         setBusy(false);
-        finishTurn(pid, doneSeen);
+        finishTurn(pid, turn.state.doneSeen);
       }
       return succeeded;
     },
-    [busy, activeProjectId, agent, model, effort, append, finishTool, touchProcess, narrateTurn, finishTurn, onError],
+    [
+      busy,
+      activeProjectId,
+      agent,
+      model,
+      effort,
+      append,
+      appendError,
+      markRetryStart,
+      createTurnHandler,
+      finishTurn,
+      onError,
+    ],
   );
+
+  /**
+   * 重试上一轮失败的回合：只有最后一条是可重试的错误卡片时才生效。
+   * 用户消息沿用库里已有的那一条，不会重复出现。
+   */
+  const retry = useCallback(async (): Promise<boolean> => {
+    if (!activeProjectId || busy) return false;
+    const list = chats[activeProjectId] ?? [];
+    const last = list[list.length - 1];
+    const user = [...list].reverse().find((m) => m.role === "user");
+    if (!last?.error?.retryable || !user) return false;
+    return await send(user.text, { retry: true });
+  }, [activeProjectId, busy, chats, send]);
 
   /** 停止当前项目正在运行的 agent；已生成的部分内容会保留并标注为已停止 */
   const stop = useCallback(() => {
@@ -329,5 +427,5 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
 
   const messages = activeProjectId ? (chats[activeProjectId] ?? []) : [];
 
-  return { messages, thinking, reasoning, busy, send, stop };
+  return { messages, thinking, reasoning, busy, send, stop, retry };
 }

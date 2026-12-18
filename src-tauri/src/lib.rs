@@ -14,6 +14,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(daemon::RunningSessions::default())
+        .manage(daemon::LiveRuns::default())
         .setup(|app| {
             storage::init(app)?;
             app_icon::apply(app)?;
@@ -24,7 +25,7 @@ pub fn run() {
             daemon::health,
             daemon::chat,
             daemon::agent_catalog,
-            daemon::list_messages,
+            daemon::open_chat,
             daemon::stop_chat,
             projects::list_projects,
             projects::create_project,

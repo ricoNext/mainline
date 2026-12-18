@@ -89,6 +89,20 @@ export function Workspace() {
     if (wasDraft) toast.show(`已生成：${name}`);
   };
 
+  // 重试：沿用上一条用户消息；成功后与首轮一样，草稿项目按这条内容命名并转为已生成
+  const handleRetry = async () => {
+    const id = current?.id;
+    const user = [...chat.messages].reverse().find((m) => m.role === "user");
+    if (!id || !user) return;
+    const wasDraft = !!current?.draft;
+    const kind = detectKind(user.text);
+    const name = makeProjectName(user.text, kind);
+    const ok = await chat.retry();
+    if (!ok) return;
+    projects.finishGeneration(id, { kind, name });
+    if (wasDraft) toast.show(`已生成：${name}`);
+  };
+
   const handleSaveSettings = (next: Prefs) => {
     savePrefs(next);
     toast.show("已保存偏好设置");
@@ -119,6 +133,7 @@ export function Workspace() {
           textareaRef={promptRef}
           onSend={handleSend}
           onStop={chat.stop}
+          onRetry={handleRetry}
           notify={toast.show}
           agentControl={agentControl}
         />

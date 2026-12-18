@@ -33,9 +33,11 @@ type StoredEvent =
   | { type: "tool_use"; id: string; name: string; input: unknown; startedAt?: number }
   /** finishedAt：工具结束的时刻（旧数据没有） */
   | { type: "tool_result"; toolUseId: string; isError: boolean; content: string; finishedAt?: number }
-  | { type: "done" };
+  | { type: "done" }
+  /** 失败记录的最后一条：本轮的失败原因 */
+  | { type: "error"; message: string };
 
-/** daemon `list_messages` 返回的单条消息（Rust `HistoryMessage` 的镜像） */
+/** daemon `open_chat` 返回的单条消息（Rust `HistoryMessage` 的镜像） */
 interface StoredMessage {
   role: ChatMessage["role"];
   /** assistant 消息所属的 agent；user 消息为 null */
@@ -63,6 +65,8 @@ export interface ChatOptions {
   model?: string;
   /** 推理强度；`default` 或不传表示由 CLI 决定 */
   effort?: string;
+  /** 重试上一轮失败的回合：沿用已记录的用户消息，不再重复写入 */
+  retry?: boolean;
 }
 
 /**
@@ -84,6 +88,7 @@ export async function chat(
     agent: options.agent,
     model: options.model,
     effort: options.effort,
+    retry: options.retry,
     channel,
   });
 }
@@ -121,11 +126,15 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
   const messages: ChatMessage[] = [];
   // 完成标记之前的文字是过程叙述（收进执行壳），之后的是结论；与实时显示的规则一致
   let doneSeen = false;
+  let failed: string | null = null;
   for (const event of events) {
     if (event.type === "text") {
       if (event.text) messages.push({ role: "assistant", text: event.text, narration: !doneSeen });
     } else if (event.type === "done") {
       doneSeen = true;
+    } else if (event.type === "error") {
+      // 失败记录：错误卡片位于本轮过程之后，可以重试
+      failed = event.message;
     } else if (event.type === "thinking") {
       if (event.text) {
         messages.push({
@@ -167,21 +176,81 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
       message.tool = { ...message.tool, status: "done" };
     }
   }
+  // 失败的回合不做结论提升：过程保持原样，错误卡片接在其后（与实时显示一致）
+  if (failed !== null) {
+    messages.push({ role: "assistant", text: "", error: { message: failed, retryable: true } });
+    return messages;
+  }
   // 没有完成标记：与实时一样，最后一个过程消息之后的文字是结论
   return doneSeen ? messages : settleNarration(messages);
 }
 
 /** 读取某个项目对话的全部已保存消息（按时间顺序） */
-export async function listMessages(projectId: string): Promise<ChatMessage[]> {
-  const rows = await invoke<StoredMessage[]>("list_messages", { projectId });
+/**
+ * 把数据库里的消息列表还原成界面消息。
+ * `live` 为真时，最后一条用户消息对应的回合仍在进行：它的发送时刻即计时起点。
+ */
+function toChatMessageList(rows: StoredMessage[], live: boolean): ChatMessage[] {
+  let liveUser = -1;
+  if (live) {
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      if (rows[i].role === "user") {
+        liveUser = i;
+        break;
+      }
+    }
+  }
   return rows.flatMap((row, index) => {
-    if (row.role !== "user") return toChatMessages(row);
+    if (row.role !== "user") {
+      const messages = toChatMessages(row);
+      // 错误卡片之后紧跟的回复，即为本轮（重试）结束的时刻：与实时的结束时刻一致
+      const reply = rows[index + 1];
+      const last = messages[messages.length - 1];
+      if (last?.error && reply?.role === "assistant") last.updatedAt = reply.createdAt;
+      return messages;
+    }
     // 用户消息的时刻是发送时刻；紧随其后的回复的时刻是本轮结束，二者之差即整轮的「用时」。
-    // 没有回复（失败或未完成）的一轮不设置发送时刻，界面就不显示执行壳
+    // 没有回复（失败或未完成）的一轮不设置发送时刻，界面就不显示执行壳；
+    // 唯一例外是进行中的回合，它的执行壳需要从发送时刻开始计时
     const reply = rows[index + 1];
-    if (reply?.role !== "assistant") return toChatMessages(row);
+    if (reply?.role !== "assistant") {
+      return index === liveUser
+        ? [{ role: "user", text: row.content, startedAt: row.createdAt }]
+        : toChatMessages(row);
+    }
     return [{ role: "user", text: row.content, startedAt: row.createdAt, updatedAt: reply.createdAt }];
   });
+}
+
+/** `open_chat` 的返回：全部消息，以及进行中回合已经发出的事件（按顺序） */
+interface OpenChatResponse {
+  messages: StoredMessage[];
+  liveEvents: DaemonEvent[];
+  live: boolean;
+}
+
+/** 打开项目对话的结果 */
+export interface OpenedChat {
+  messages: ChatMessage[];
+  /** 进行中回合已经发出的事件：需要先按顺序回放，之后收到的事件经由 `onEvent` 实时推送 */
+  liveEvents: DaemonEvent[];
+  /** 是否有进行中的回合（页面重载后仍在运行的那一轮） */
+  live: boolean;
+}
+
+/**
+ * 打开项目的对话（C-09 断线重连）：返回历史消息；若回合仍在进行，接管它的事件，
+ * 之后的事件经由 `onEvent` 实时回调。页面重载后，旧的订阅已失效，靠这里重新订阅。
+ */
+export async function openChat(projectId: string, onEvent: (event: DaemonEvent) => void): Promise<OpenedChat> {
+  const channel = new Channel<DaemonEvent>();
+  channel.onmessage = (event) => onEvent(event);
+  const res = await invoke<OpenChatResponse>("open_chat", { projectId, channel });
+  return {
+    messages: toChatMessageList(res.messages, res.live),
+    liveEvents: res.liveEvents,
+    live: res.live,
+  };
 }
 
 /** 读取某个渠道可选的模型与推理强度（daemon 实时读取本机 CLI，失败时回退内置列表） */

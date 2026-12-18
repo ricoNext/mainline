@@ -50,6 +50,8 @@ pub enum StoredEvent {
     },
     /// 过程与结论的分界（之前是过程叙述，之后是结论）
     Done,
+    /// 本轮失败的原因：失败记录的最后一条，界面据此显示错误卡片
+    Error { message: String },
 }
 
 /// 把一个实时事件折叠进已记录的列表：相邻的文字片段合并，工具调用与结果按到达顺序追加。
@@ -101,6 +103,11 @@ pub fn record_event(list: &mut Vec<StoredEvent>, event: &AgentEvent, now: i64) {
 /// 是否包含工具或思考等非文字事件；只有这种回复才需要保存事件列表，纯文字回复由 `content` 即可还原
 pub fn has_structured_events(list: &[StoredEvent]) -> bool {
     list.iter().any(|event| !matches!(event, StoredEvent::Text { .. }))
+}
+
+/// 是否为失败记录（包含 `Error` 事件）
+pub fn is_failure(list: &[StoredEvent]) -> bool {
+    list.iter().any(|event| matches!(event, StoredEvent::Error { .. }))
 }
 
 /// 一轮对话的 SSE 式信封：start → agent* → (error) → end

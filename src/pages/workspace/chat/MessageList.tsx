@@ -11,7 +11,7 @@ import {
   type FollowIntent,
   type ScrollSample,
 } from "./followScroll";
-import { isProcessMessage } from "../../../narration";
+import { isProcessMessage, isTurnAnchor } from "../../../narration";
 import type { ChatMessage, ToolCall } from "../../../types";
 
 const avatarBase =
@@ -29,6 +29,8 @@ interface MessageListProps {
   resetKey: string | null;
   /** 本轮是否仍在生成中；执行壳据此判断是否还在进行 */
   busy: boolean;
+  /** 重试上一轮失败的回合（错误卡片上的「重试」） */
+  onRetry: () => void;
 }
 
 /** 执行过程消息：工具行、思考块，以及完成标记之前的文字叙述。连续的一段会收进同一个执行壳 */
@@ -36,9 +38,9 @@ function isProcess(message: ChatMessage): boolean {
   return isProcessMessage(message) || message.narration === true;
 }
 
-/** 从 `from` 往后看，到下一条用户消息为止，是否已经出现过程消息 */
+/** 从 `from` 往后看，到下一个回合起点（用户消息或错误卡片）为止，是否已经出现过程消息 */
 function hasProcessBeforeNextUser(messages: ChatMessage[], from: number): boolean {
-  for (let j = from; j < messages.length && messages[j].role !== "user"; j += 1) {
+  for (let j = from; j < messages.length && !isTurnAnchor(messages[j]); j += 1) {
     if (isProcess(messages[j])) return true;
   }
   return false;
@@ -49,15 +51,28 @@ function hasProcessBeforeNextUser(messages: ChatMessage[], from: number): boolea
  * 带发送时刻的用户消息之后，即使还没有任何过程消息，也会先放一个执行壳（思考中 / 用时），
  * 与 OpenDesign 一致：壳从这一轮开始就存在，不依赖 CLI 是否发出工具或非空思考。
  */
-function renderRows(messages: ChatMessage[], busy: boolean) {
+function renderRows(messages: ChatMessage[], busy: boolean, onRetry: () => void) {
   const rows: ReactNode[] = [];
   let i = 0;
   while (i < messages.length) {
     if (!isProcess(messages[i])) {
       const message = messages[i];
-      rows.push(<Bubble key={i} message={message} />);
+      if (message.error) {
+        rows.push(
+          <ErrorCard
+            key={i}
+            message={message}
+            // 只有最后一个失败回合可以重试；之后出现新的内容，它就只是记录
+            retryable={message.error.retryable && i === messages.length - 1}
+            busy={busy}
+            onRetry={onRetry}
+          />,
+        );
+      } else {
+        rows.push(<Bubble key={i} message={message} />);
+      }
       i += 1;
-      if (message.role === "user" && message.startedAt !== undefined && !hasProcessBeforeNextUser(messages, i)) {
+      if (isTurnAnchor(message) && message.startedAt !== undefined && !hasProcessBeforeNextUser(messages, i)) {
         // 只有最新一条用户消息、且之后还没有任何回复时，这一轮才是进行中；出现文字即视为完成
         rows.push(
           <ExecutionShell
@@ -75,11 +90,12 @@ function renderRows(messages: ChatMessage[], busy: boolean) {
     while (end < messages.length && isProcess(messages[end])) end += 1;
     // 只有最后一段、并且本轮仍在生成时，这段执行过程才是进行中；之后出现文字即视为完成
     const running = busy && end === messages.length;
-    // 紧跟在用户消息后的第一段，计时从发送时刻算起，而不是从第一个工具或思考块算起
+    // 紧跟在回合起点（用户消息或重试的错误卡片）后的第一段，计时从它的开始时刻算起
     const previous = messages[i - 1];
-    const startedAt = previous?.role === "user" ? previous.startedAt : undefined;
+    const anchored = previous !== undefined && isTurnAnchor(previous);
+    const startedAt = anchored ? previous.startedAt : undefined;
     // 结束时刻同样取本轮的结束时刻：过程之后的结论也属于这一轮的用时（历史消息只知道本轮结束时刻）
-    const endedAt = previous?.role === "user" ? previous.updatedAt : undefined;
+    const endedAt = anchored ? previous.updatedAt : undefined;
     rows.push(
       <ExecutionShell
         key={`shell-${i}`}
@@ -98,7 +114,7 @@ function renderRows(messages: ChatMessage[], busy: boolean) {
  * 消息列表：自己负责滚动。只有用户停在底部时才跟随新输出，用户往上翻看时不抢滚动条。
  * 对齐 OpenDesign 的 stick-to-bottom：意图只由用户动作改变，见 `followScroll.ts`。
  */
-export function MessageList({ messages, thinking, reasoning, resetKey, busy }: MessageListProps) {
+export function MessageList({ messages, thinking, reasoning, resetKey, busy, onRetry }: MessageListProps) {
   const logRef = useRef<HTMLDivElement>(null);
   const intentRef = useRef<FollowIntent>({ following: true, escaped: false });
   const baselineRef = useRef<ScrollSample | null>(null);
@@ -203,7 +219,7 @@ export function MessageList({ messages, thinking, reasoning, resetKey, busy }: M
         className="flex min-h-0 flex-[1_1_0px] flex-col gap-4 overflow-y-auto overscroll-contain px-5 pb-4 pt-5"
       >
         {messages.length === 0 && !thinking && <EmptyHint />}
-        {renderRows(messages, busy)}
+        {renderRows(messages, busy, onRetry)}
         {thinking && !shellOwnsWait && <ThinkingHint />}
         {reasoning && !shellOwnsWait && <ReasoningHint />}
       </div>
@@ -268,6 +284,42 @@ function Bubble({ message }: { message: ChatMessage }) {
       ) : (
         <div className={`${bubbleBase} ${assistantTone}`}>
           <Markdown source={message.text} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 错误卡片：一轮运行失败。失败前的过程保留在它之前的执行壳里。
+ * 只有最后一个失败回合可以重试；重试沿用同一条用户消息，不会重复出现。
+ */
+function ErrorCard({
+  message,
+  retryable,
+  busy,
+  onRetry,
+}: {
+  message: ChatMessage;
+  retryable: boolean;
+  busy: boolean;
+  onRetry: () => void;
+}) {
+  const error = message.error;
+  return (
+    <div className="ml-9 min-w-0 max-w-[84%] rounded-md border border-border-soft bg-white px-3.5 py-2.5 text-sm" role="alert">
+      <div className="font-medium text-danger">运行失败</div>
+      <div className="mt-1 whitespace-pre-wrap break-words text-muted">{error?.message}</div>
+      {retryable && (
+        <div className="mt-2.5 flex justify-end">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onRetry}
+            className="rounded-md border border-border-soft bg-white px-3 py-1 text-sm text-fg hover:bg-surface-warm disabled:cursor-default disabled:opacity-50"
+          >
+            重试
+          </button>
         </div>
       )}
     </div>

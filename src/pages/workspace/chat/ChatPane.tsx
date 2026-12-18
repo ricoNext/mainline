@@ -21,6 +21,8 @@ interface ChatPaneProps {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   onSend: (text: string) => void;
   onStop: () => void;
+  /** 重试上一轮失败的回合（错误卡片上的「重试」） */
+  onRetry: () => void;
   notify: (message: string) => void;
   /** 供应商 / 模型 / 推理强度控件（欢迎区与输入区共用同一份） */
   agentControl: AgentControl;
@@ -38,6 +40,7 @@ export function ChatPane({
   textareaRef,
   onSend,
   onStop,
+  onRetry,
   notify,
   agentControl,
 }: ChatPaneProps) {
@@ -57,7 +60,14 @@ export function ChatPane({
           />
         ) : (
           <>
-            <MessageList messages={messages} thinking={thinking} reasoning={reasoning} resetKey={projectId} busy={busy} />
+            <MessageList
+              messages={messages}
+              thinking={thinking}
+              reasoning={reasoning}
+              resetKey={projectId}
+              busy={busy}
+              onRetry={onRetry}
+            />
             <PromptComposer
               canSend={canSend}
               busy={busy}
