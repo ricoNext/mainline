@@ -51,12 +51,15 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
     [],
   );
 
-  /** 收到思考事件（含空的保活帧）时，刷新最后一条执行过程消息的活动时刻 */
+  /**
+   * 收到思考的保活帧（空增量）时，刷新紧挨着的那段思考块的活动时刻。
+   * 只针对思考块：工具的 updatedAt 是它的结束时刻，不能被后续的保活帧改写。
+   */
   const touchProcess = useCallback((projectId: string) => {
     setChats((prev) => {
       const list = prev[projectId] ?? [];
       const last = list[list.length - 1];
-      if (!last || !(last.tool || last.thinking !== undefined)) return prev;
+      if (!last || last.thinking === undefined) return prev;
       return {
         ...prev,
         [projectId]: [...list.slice(0, -1), { ...last, updatedAt: Date.now() }],

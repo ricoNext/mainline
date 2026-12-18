@@ -78,12 +78,15 @@ function renderRows(messages: ChatMessage[], busy: boolean) {
     // 紧跟在用户消息后的第一段，计时从发送时刻算起，而不是从第一个工具或思考块算起
     const previous = messages[i - 1];
     const startedAt = previous?.role === "user" ? previous.startedAt : undefined;
+    // 结束时刻同样取本轮的结束时刻：过程之后的结论也属于这一轮的用时（历史消息只知道本轮结束时刻）
+    const endedAt = previous?.role === "user" ? previous.updatedAt : undefined;
     rows.push(
       <ExecutionShell
         key={`shell-${i}`}
         items={messages.slice(i, end)}
         running={running}
         startedAt={startedAt}
+        endedAt={endedAt}
       />,
     );
     i = end;
@@ -330,9 +333,14 @@ function ExecutionShell({ items, running, startedAt, endedAt }: ExecutionShellPr
       {open && (
         <div id={bodyId} className="flex flex-col gap-2 border-t border-border-soft px-3 py-2">
           {items.map((m, k) => {
-            if (m.tool) return <ToolRow key={k} tool={m.tool} nested />;
+            if (m.tool) {
+              const live = m.tool.status === "running";
+              return <ToolRow key={k} tool={m.tool} nested elapsed={itemElapsed(m, live, now)} />;
+            }
             if (m.narration) return <NarrationRow key={k} text={m.text} />;
-            return <ThinkingRow key={k} text={m.thinking ?? ""} nested />;
+            // 思考块只有作为最后一项且本轮仍在进行时才算到现在，之后的内容出现即视为结束
+            const live = running && k === items.length - 1;
+            return <ThinkingRow key={k} text={m.thinking ?? ""} nested elapsed={itemElapsed(m, live, now)} />;
           })}
           {liveThinking && <LiveThinkingRow />}
         </div>
@@ -377,6 +385,17 @@ function useNow(active: boolean): number {
 }
 
 /**
+ * 单项耗时（毫秒）：工具与思考块。进行中算到现在；结束后用它记录的结束时刻
+ * （工具为结果到达的时刻，思考块为最后一次活动的时刻）。缺少时刻时返回 null。
+ */
+function itemElapsed(message: ChatMessage, live: boolean, now: number): number | null {
+  if (message.startedAt == null) return null;
+  if (live) return Math.max(0, now - message.startedAt);
+  if (message.updatedAt == null) return null;
+  return Math.max(0, message.updatedAt - message.startedAt);
+}
+
+/**
  * 执行壳的耗时：从第一条消息出现，到最后一次活动为止；进行中则算到现在。
  * 历史消息没有时间戳，返回 null，界面只写「用时」不写数字。
  */
@@ -405,7 +424,16 @@ function formatElapsed(ms: number): string {
 }
 
 /** 思考过程：默认收起，点击展开；内容较长时限高滚动。nested 表示位于执行壳内，不再自行缩进 */
-function ThinkingRow({ text, nested = false }: { text: string; nested?: boolean }) {
+function ThinkingRow({
+  text,
+  nested = false,
+  elapsed = null,
+}: {
+  text: string;
+  nested?: boolean;
+  /** 思考块的耗时（毫秒）；null 表示没有时刻，不显示 */
+  elapsed?: number | null;
+}) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   return (
@@ -421,6 +449,7 @@ function ThinkingRow({ text, nested = false }: { text: string; nested?: boolean 
           {open ? "▾" : "▸"}
         </span>
         <span className="font-medium">思考过程</span>
+        {elapsed !== null && <span className="ml-auto flex-none tabular-nums text-meta">{formatElapsed(elapsed)}</span>}
       </button>
       {open && (
         <div
@@ -441,7 +470,16 @@ const TOOL_STATUS: Record<ToolCall["status"], { label: string; tone: string }> =
 };
 
 /** 工具调用行：工具名 + 输入摘要 + 执行状态，点击展开查看完整输入与输出 */
-function ToolRow({ tool, nested = false }: { tool: ToolCall; nested?: boolean }) {
+function ToolRow({
+  tool,
+  nested = false,
+  elapsed = null,
+}: {
+  tool: ToolCall;
+  nested?: boolean;
+  /** 工具的耗时（毫秒）；null 表示没有时刻，不显示 */
+  elapsed?: number | null;
+}) {
   const [open, setOpen] = useState(false);
   const status = TOOL_STATUS[tool.status];
   const panelId = `tool-detail-${tool.id}`;
@@ -456,7 +494,10 @@ function ToolRow({ tool, nested = false }: { tool: ToolCall; nested?: boolean })
       >
         <span className="flex-none font-mono font-semibold text-fg2">{tool.name}</span>
         <span className="min-w-0 truncate font-mono text-muted">{tool.summary}</span>
-        <span className={`ml-auto flex-none whitespace-nowrap ${status.tone}`}>{status.label}</span>
+        <span className="ml-auto flex-none tabular-nums whitespace-nowrap text-meta">
+          {elapsed !== null ? formatElapsed(elapsed) : ""}
+        </span>
+        <span className={`flex-none whitespace-nowrap ${status.tone}`}>{status.label}</span>
         <span aria-hidden="true" className="flex-none text-xs text-meta">
           {open ? "▾" : "▸"}
         </span>

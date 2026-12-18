@@ -304,7 +304,7 @@ async fn run_agent(
             saw_text.store(true, Ordering::Relaxed);
         }
         if let Ok(mut list) = recorded.lock() {
-            events::record_event(&mut list, &event);
+            events::record_event(&mut list, &event, sessions::now_ms());
         }
         let _ = channel.send(DaemonEvent::Agent(event));
     };

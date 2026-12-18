@@ -28,9 +28,11 @@ export interface ProjectPatch {
 /** 持久化的有序事件（Rust `StoredEvent` 的镜像） */
 type StoredEvent =
   | { type: "text"; text: string }
-  | { type: "thinking"; text: string }
-  | { type: "tool_use"; id: string; name: string; input: unknown }
-  | { type: "tool_result"; toolUseId: string; isError: boolean; content: string }
+  /** startedAt：第一段思考的时刻；updatedAt：最后一次活动的时刻（旧数据没有） */
+  | { type: "thinking"; text: string; startedAt?: number; updatedAt?: number }
+  | { type: "tool_use"; id: string; name: string; input: unknown; startedAt?: number }
+  /** finishedAt：工具结束的时刻（旧数据没有） */
+  | { type: "tool_result"; toolUseId: string; isError: boolean; content: string; finishedAt?: number }
   | { type: "done" };
 
 /** daemon `list_messages` 返回的单条消息（Rust `HistoryMessage` 的镜像） */
@@ -41,6 +43,8 @@ interface StoredMessage {
   content: string;
   /** 仅包含工具调用的助手消息才有：按顺序排列的文字片段与工具事件 */
   events: StoredEvent[] | null;
+  /** 写入时刻（毫秒）：用户消息为发送时刻，助手消息为本轮结束时刻 */
+  createdAt: number;
 }
 
 export interface ChatResponse {
@@ -123,7 +127,15 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
     } else if (event.type === "done") {
       doneSeen = true;
     } else if (event.type === "thinking") {
-      if (event.text) messages.push({ role: "assistant", text: "", thinking: event.text });
+      if (event.text) {
+        messages.push({
+          role: "assistant",
+          text: "",
+          thinking: event.text,
+          startedAt: event.startedAt,
+          updatedAt: event.updatedAt,
+        });
+      }
     } else if (event.type === "tool_use") {
       messages.push({
         role: "assistant",
@@ -135,6 +147,7 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
           input: formatToolInput(event.input),
           status: "running",
         },
+        startedAt: event.startedAt,
       });
     } else {
       const target = messages.find((m) => m.tool?.id === event.toolUseId);
@@ -144,6 +157,8 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
           status: event.isError ? "error" : "done",
           output: event.content,
         };
+        // 工具结束的时刻：缺失（旧数据）时不写，界面就不显示这个工具的秒数
+        if (event.finishedAt !== undefined) target.updatedAt = event.finishedAt;
       }
     }
   }
@@ -159,7 +174,14 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
 /** 读取某个项目对话的全部已保存消息（按时间顺序） */
 export async function listMessages(projectId: string): Promise<ChatMessage[]> {
   const rows = await invoke<StoredMessage[]>("list_messages", { projectId });
-  return rows.flatMap(toChatMessages);
+  return rows.flatMap((row, index) => {
+    if (row.role !== "user") return toChatMessages(row);
+    // 用户消息的时刻是发送时刻；紧随其后的回复的时刻是本轮结束，二者之差即整轮的「用时」。
+    // 没有回复（失败或未完成）的一轮不设置发送时刻，界面就不显示执行壳
+    const reply = rows[index + 1];
+    if (reply?.role !== "assistant") return toChatMessages(row);
+    return [{ role: "user", text: row.content, startedAt: row.createdAt, updatedAt: reply.createdAt }];
+  });
 }
 
 /** 读取某个渠道可选的模型与推理强度（daemon 实时读取本机 CLI，失败时回退内置列表） */

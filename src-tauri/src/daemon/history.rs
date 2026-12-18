@@ -14,12 +14,15 @@ use super::sessions::{self, StoredSession};
 
 /// 从数据库读出的一条消息（同时作为 `list_messages` 返回给前端的结构）
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryMessage {
     pub role: String,
     pub agent: Option<String>,
     pub content: String,
     /// 助手消息中按顺序排列的事件；只有包含工具调用的回复才有
     pub events: Option<Vec<StoredEvent>>,
+    /// 写入时刻（毫秒）：用户消息是发送时刻，助手消息是本轮结束时刻，用于还原每轮的耗时
+    pub created_at: i64,
 }
 
 /// 写入一条消息，返回它在对话内分配到的序号。
@@ -77,6 +80,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<HistoryMessage> {
         agent: row.get(1)?,
         content: row.get(2)?,
         events,
+        created_at: row.get(4)?,
     })
 }
 
@@ -88,7 +92,7 @@ pub fn load_between(
     before: i64,
 ) -> rusqlite::Result<Vec<HistoryMessage>> {
     let mut stmt = conn.prepare(
-        "SELECT role, agent, content, events_json FROM messages
+        "SELECT role, agent, content, events_json, created_at FROM messages
          WHERE conversation_id = ?1 AND seq > ?2 AND seq < ?3
          ORDER BY seq ASC",
     )?;
@@ -99,7 +103,7 @@ pub fn load_between(
 /// 读取对话内的全部消息，按序号升序（用于启动或切换项目时恢复界面）。
 pub fn load_all(conn: &Connection, conversation_id: &str) -> rusqlite::Result<Vec<HistoryMessage>> {
     let mut stmt = conn.prepare(
-        "SELECT role, agent, content, events_json FROM messages
+        "SELECT role, agent, content, events_json, created_at FROM messages
          WHERE conversation_id = ?1
          ORDER BY seq ASC",
     )?;
@@ -212,12 +216,13 @@ mod tests {
         assert_eq!(
             all,
             vec![
-                HistoryMessage { role: "user".into(), agent: None, content: "u1".into(), events: None },
+                HistoryMessage { role: "user".into(), agent: None, content: "u1".into(), events: None, created_at: 1 },
                 HistoryMessage {
                     role: "assistant".into(),
                     agent: Some("codebuddy".into()),
                     content: "a1".into(),
                     events: None,
+                    created_at: 2,
                 },
             ]
         );
@@ -232,12 +237,13 @@ mod tests {
     #[test]
     fn build_prompt_marks_history_roles_and_agents() {
         let history = vec![
-            HistoryMessage { role: "user".into(), agent: None, content: "第一问".into(), events: None },
+            HistoryMessage { role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1 },
             HistoryMessage {
                 role: "assistant".into(),
                 agent: Some("codebuddy".into()),
                 content: "第一答\n".into(),
                 events: None,
+                created_at: 2,
             },
         ];
         let prompt = build_prompt(&history, "第二问");
@@ -275,20 +281,25 @@ mod tests {
                 id: "t1".into(),
                 name: "Bash".into(),
                 input: serde_json::json!({ "command": "ls" }),
+                started_at: Some(10),
             },
             StoredEvent::ToolResult {
                 tool_use_id: "t1".into(),
                 is_error: false,
                 content: "a.txt".into(),
+                finished_at: Some(1510),
             },
             StoredEvent::Text { text: "完成".into() },
         ];
         let json = serde_json::to_string(&events).unwrap();
-        record_reply(&mut conn, "p1", "claude", "先看看完成", Some(&json), session("s1"), 2).unwrap();
+        record_reply(&mut conn, "p1", "claude", "先看看完成", Some(&json), session("s1"), 2000).unwrap();
 
         let all = load_all(&conn, "p1").unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].events, None);
+        // 用户消息的时刻是发送时刻，助手消息的时刻是本轮结束时刻：两者之差即整轮耗时
+        assert_eq!(all[0].created_at, 1);
+        assert_eq!(all[1].created_at, 2000);
         assert_eq!(all[1].content, "先看看完成");
         assert_eq!(all[1].events.as_ref(), Some(&events));
     }
