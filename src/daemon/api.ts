@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { AgentCatalog, AgentChannel, ChatMessage, Device, ProjectKind } from "../types";
+import { settleNarration } from "../narration";
 import { formatToolInput, summarizeToolInput } from "../toolSummary";
 import type { DaemonEvent } from "./events";
 
@@ -29,7 +30,8 @@ type StoredEvent =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "tool_use"; id: string; name: string; input: unknown }
-  | { type: "tool_result"; toolUseId: string; isError: boolean; content: string };
+  | { type: "tool_result"; toolUseId: string; isError: boolean; content: string }
+  | { type: "done" };
 
 /** daemon `list_messages` 返回的单条消息（Rust `HistoryMessage` 的镜像） */
 interface StoredMessage {
@@ -113,9 +115,13 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
     return [{ role: row.role, text: row.content }];
   }
   const messages: ChatMessage[] = [];
+  // 完成标记之前的文字是过程叙述（收进执行壳），之后的是结论；与实时显示的规则一致
+  let doneSeen = false;
   for (const event of events) {
     if (event.type === "text") {
-      if (event.text) messages.push({ role: "assistant", text: event.text });
+      if (event.text) messages.push({ role: "assistant", text: event.text, narration: !doneSeen });
+    } else if (event.type === "done") {
+      doneSeen = true;
     } else if (event.type === "thinking") {
       if (event.text) messages.push({ role: "assistant", text: "", thinking: event.text });
     } else if (event.type === "tool_use") {
@@ -146,7 +152,8 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
       message.tool = { ...message.tool, status: "done" };
     }
   }
-  return messages;
+  // 没有完成标记：与实时一样，最后一个过程消息之后的文字是结论
+  return doneSeen ? messages : settleNarration(messages);
 }
 
 /** 读取某个项目对话的全部已保存消息（按时间顺序） */

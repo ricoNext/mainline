@@ -20,7 +20,10 @@
 Mainline 已具备单 agent 会话续接、跨 agent 历史补全，以及项目、对话和消息的
 本地 SQLite 持久化，应用重启后可恢复。每轮仍会启动一个 CLI 进程（续接时带
 `--resume`），生成中可以停止运行，并已具备工具调用展示、Markdown 与代码高亮、
-思考过程展示。尚未具备多对话管理、附件、排队发送与错误卡片。
+思考过程展示，并已把过程合并进执行壳（进行中 / 用时、完成后收起），支持跟随
+滚动与“回到最新”，并通过完成标记协议把过程旁白收进同一个执行壳。尚未具备多对话
+管理、附件、排队发送与错误卡片；执行壳的逐项耗时、停止后的状态与历史耗时也尚未与
+OpenDesign 一致（见 `C-28` 至 `C-30`）。
 OpenDesign 已经是完整的会话系统，包括运行生命周期管理、多 agent 接入以及
 丰富的消息渲染。
 
@@ -31,6 +34,9 @@ OpenDesign 已经是完整的会话系统，包括运行生命周期管理、多
 - [x] 生成中互斥，避免重复发送（`busy` 状态）
 - [x] `Enter` 发送，`Shift+Enter` 换行（`⌘/Ctrl+Enter` 同样发送）
 - [x] 欢迎区与对话区切换
+- [x] 跟随滚动与“回到最新”（见 `C-23`）
+- [x] 执行过程汇总：进行中 / 用时，完成后收起（见 `C-24`、`C-25`）
+- [x] 每轮一个执行壳与结论分界（完成标记协议，见 `C-26`、`C-27`）
 
 ## P0：会话基础
 
@@ -100,10 +106,10 @@ OpenDesign 已经是完整的会话系统，包括运行生命周期管理、多
   - Mainline 现状（已完成）：`thinking_delta` 作为独立的思考块插入消息流，
     默认收起，点击展开，内容限高滚动；思考片段按顺序写入 `messages.events_json`，
     重启后还原。思考内容与正文一样按 Markdown 渲染。空的思考增量（claude 的保活帧）
-    不生成思考块。收到思考事件（含空增量）即显示"思考中…"，回复结束后消失，
-    状态由事件驱动，与 OpenDesign 的思考中状态一致。与 OpenDesign 的差异：
-    OpenDesign 会合并多段思考并做节流渲染，本项目暂未实现；"思考中…"目前会一直
-    显示到回复结束，没有在正文开始输出时收起。
+    不生成思考块。收到思考事件（含空增量）即显示"思考中"，状态由事件驱动，
+    与 OpenDesign 的思考中状态一致。与 OpenDesign 的差异：
+    OpenDesign 会合并多段思考并做节流渲染，本项目暂未实现。"思考中"状态现已
+    移入执行壳（见 `C-25`），不再单独显示在消息列表底部。
   - 目标：可折叠展示思考过程，默认收起
 
 - [ ] `C-08` 错误卡片与重试
@@ -116,6 +122,68 @@ OpenDesign 已经是完整的会话系统，包括运行生命周期管理、多
     `/api/runs/:id/events` 支持回放
   - Mainline 现状：事件流中断即结束，无法恢复
   - 目标：断线后可重新订阅并回放已错过的事件
+
+## P0 补充：执行过程与滚动体验
+
+- [x] `C-23` 跟随滚动与“回到最新”
+  - OpenDesign：`runtime/chat/stick-to-bottom.ts`，
+    `runtime/chat/jump-to-latest.ts`
+  - Mainline 现状（已完成）：只有用户停在底部时才跟随新输出，向上翻看时不抢
+    滚动条；滚离底部后显示“回到最新”按钮，点击后平滑滚到底部
+    （`chat/followScroll.ts`、`chat/MessageList.tsx`）。提交 `3c15927`。
+  - 目标：滚动意图只由用户动作改变，不随内容高度变化而切换
+
+- [x] `C-24` 执行过程汇总（进行中 / 用时，完成后收起）
+  - OpenDesign：`components/chat/ExecutionShell.tsx`
+  - Mainline 现状（已完成）：连续的工具行与思考块收进同一个执行壳，头部显示
+    “进行中 + 秒数”或“用时”，结论文字出现后自动收起；用户手动展开或收起后，
+    不再自动改变（`chat/MessageList.tsx` 的 `ExecutionShell`）。提交 `f2482a7`。
+  - 与 OpenDesign 的差异：见 `C-26`、`C-27`、`C-28`、`C-30`。
+  - 目标：让一轮的过程有统一的摘要，完成后不占据消息流
+
+- [x] `C-25` 发送后立即显示执行壳
+  - OpenDesign：`components/AssistantMessage.tsx`，
+    `runtime/chat/build-turn-blocks.ts`
+  - Mainline 现状（已完成）：用户消息记录发送时刻，壳计时从发送时刻开始；
+    CLI 尚未发出工具或非空思考时，壳内显示“思考中”一格；纯文字回复完成后
+    显示“用时”（`hooks/useChat.ts`、`chat/MessageList.tsx`）。提交 `0d35390`。
+  - 目标：CLI 不发送过程事件（例如 CodeBuddy 的空思考帧）时，也能看到进度
+
+- [x] `C-26` 每轮一个执行壳
+  - OpenDesign：`components/chat/ExecutionShell.tsx` 的设计决策 D43：
+    结论之前的文字与卡片都经过执行壳；完成标记 `<od-done key="…"/>` 由
+    `packages/contracts/src/prompts/chat-turn-host-protocol.ts` 的提示词约定，
+    每轮注入
+  - Mainline 现状（已完成）：`src-tauri/src/daemon/chat_protocol.rs` 通过
+    `--append-system-prompt` 注入稳定的协议提示词，每轮在用户消息末尾附上本轮
+    的标记（16 位随机 key）；daemon 的 `DoneScanner` 流式剥掉正文中的标记，并以
+    `done` 事件分界。标记之前的文字（含工具之间的旁白）收入同一个执行壳
+    （`narration` 标记），标记之后才是结论气泡。模型没有输出标记时，以最后一个
+    过程消息之后的文字作为结论（兜底）。历史消息按同样规则还原。
+  - 注意：标记依赖模型遵守提示词，属于软约束；未遵守时退化为兜底规则，仍能
+    把结论放在壳外，但结论在本轮结束前会暂时显示在壳内。
+
+- [x] `C-27` 以结论出现为收起时机
+  - OpenDesign：`components/AssistantMessage.tsx` 的 `concluded`（done 标记）
+  - Mainline 现状（已完成）：壳在结论（`done` 之后的文字，或兜底的尾部文字）
+    出现时收起；过程旁白不会收起壳。依赖 `C-26`，提交待定。
+
+- [ ] `C-28` 工具行与思考行的单项耗时
+  - OpenDesign：`components/chat/ExecutionShell.tsx` 的 `ThoughtsRow`、`ToolRow`
+  - Mainline 现状：只有壳头的总耗时，工具行与思考行没有耗时
+  - 目标：进行中与已完成的单项都显示耗时
+
+- [ ] `C-29` 停止后的壳状态
+  - OpenDesign：`components/chat/ExecutionShell.tsx` 的 `stopped` 分支，
+    头部显示“已停止”
+  - Mainline 现状：壳头仍显示“用时”，停止说明只追加在正文末尾
+  - 目标：停止后壳头直接显示“已停止”，秒数不再增长
+
+- [ ] `C-30` 历史消息保存耗时
+  - OpenDesign：消息的起止时刻随消息入库，重启后仍可显示耗时
+  - Mainline 现状：`events_json` 不含时间戳，重启后历史执行壳只显示“用时”，
+    不显示秒数（需要新增迁移字段）
+  - 目标：重启后仍能显示每轮与每个工具的耗时
 
 ## P1：输入体验与扩展性
 
@@ -173,6 +241,7 @@ OpenDesign 已经是完整的会话系统，包括运行生命周期管理、多
   - OpenDesign：`copyable-turn.ts`，`POST /api/runs/:id/feedback`，
     `ExportLogsAction.tsx`
   - Mainline 现状：无
+  - 补充：回复结束后的完成行（用时、复制、反馈）同属此项
   - 目标：支持复制整轮回复、点赞点踩、导出运行日志
 
 - [ ] `C-20` 对话内产物卡片
@@ -191,13 +260,22 @@ OpenDesign 已经是完整的会话系统，包括运行生命周期管理、多
   - Mainline 现状：无
   - 目标：agent 可生成表单类交互，用户提交后回传给 agent
 
+## P2 补充：展示细节
+
+- [ ] `C-31` 流式文字逐字显现
+  - OpenDesign：`components/chat/useCharReveal.ts`（流式正文与思考内容）
+  - Mainline 现状：文字直接整段更新，没有逐字显现
+  - 目标：流式输出时逐字显现，减少跳动感
+
 ## 进度汇总
 
 | 优先级 | 总数 | 已完成 |
 | --- | --- | --- |
 | P0 | 9 | 7 |
+| P0 补充 | 8 | 5 |
 | P1 | 6 | 0 |
 | P2 | 7 | 0 |
+| P2 补充 | 1 | 0 |
 
 ## 变更记录
 
@@ -209,6 +287,14 @@ OpenDesign 已经是完整的会话系统，包括运行生命周期管理、多
 - 2026-12-17：`C-06` Markdown 与代码高亮标记为完成：助手消息使用
   react-markdown + remark-gfm，代码块使用 shiki 高亮
 - 2026-12-17：`C-05` 工具调用展示标记为完成：工具输出与展开详情、终端样式、工具事件入库（迁移 004，`messages.events_json`）
+- 2026-12-17：补充执行过程与滚动体验相关差距：新增 `C-23` 至 `C-31`；`C-23`、
+  `C-24`、`C-25` 标记为完成（提交 `3c15927`、`f2482a7`、`0d35390`）；更新总览、
+  已具备能力与 `C-07` 的现状描述；`C-19` 补充完成行的说明
+- 2026-12-17：实现对话 UI 协议（完成标记）：`C-26`、`C-27` 标记为完成。新增
+  `daemon/chat_protocol.rs`（系统提示词、每轮标记指令、流式 `DoneScanner`），
+  `events` 增加 `done` 事件，前端增加 `narration` 消息与兜底规则；历史消息同样还原。
+  验证：`cargo test --lib` 52 项通过，`tsc --noEmit` 通过，无头 Chrome 验证
+  有标记 / 无标记 / 纯回答 / 历史还原四种情况
 
 ## 维护说明
 

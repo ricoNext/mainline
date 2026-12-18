@@ -11,6 +11,7 @@ import {
   type FollowIntent,
   type ScrollSample,
 } from "./followScroll";
+import { isProcessMessage } from "../../../narration";
 import type { ChatMessage, ToolCall } from "../../../types";
 
 const avatarBase =
@@ -30,9 +31,9 @@ interface MessageListProps {
   busy: boolean;
 }
 
-/** 执行过程消息：工具行与思考块。连续的一段会收进同一个执行壳 */
+/** 执行过程消息：工具行、思考块，以及完成标记之前的文字叙述。连续的一段会收进同一个执行壳 */
 function isProcess(message: ChatMessage): boolean {
-  return message.tool !== undefined || message.thinking !== undefined;
+  return isProcessMessage(message) || message.narration === true;
 }
 
 /** 从 `from` 往后看，到下一条用户消息为止，是否已经出现过程消息 */
@@ -328,16 +329,23 @@ function ExecutionShell({ items, running, startedAt, endedAt }: ExecutionShellPr
       </button>
       {open && (
         <div id={bodyId} className="flex flex-col gap-2 border-t border-border-soft px-3 py-2">
-          {items.map((m, k) =>
-            m.tool ? (
-              <ToolRow key={k} tool={m.tool} nested />
-            ) : (
-              <ThinkingRow key={k} text={m.thinking ?? ""} nested />
-            ),
-          )}
+          {items.map((m, k) => {
+            if (m.tool) return <ToolRow key={k} tool={m.tool} nested />;
+            if (m.narration) return <NarrationRow key={k} text={m.text} />;
+            return <ThinkingRow key={k} text={m.thinking ?? ""} nested />;
+          })}
           {liveThinking && <LiveThinkingRow />}
         </div>
       )}
+    </div>
+  );
+}
+
+/** 执行壳里的过程叙述：工具之间模型说的话，弱化显示，不做成气泡 */
+function NarrationRow({ text }: { text: string }) {
+  return (
+    <div className="min-w-0 break-words text-muted">
+      <Markdown source={text} />
     </div>
   );
 }

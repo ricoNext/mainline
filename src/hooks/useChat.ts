@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { chat as requestChat, listMessages, stopChat } from "../daemon/api";
 import type { DaemonEvent } from "../daemon/events";
+import { settleNarration } from "../narration";
 import { formatToolInput, summarizeToolInput } from "../toolSummary";
 import type { AgentChannel, ChatMessage, Chats, ToolCall } from "../types";
 
@@ -63,15 +64,46 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
     });
   }, []);
 
-  /** 本轮结束：把最近一条用户消息的 updatedAt 记为结束时刻，供没有过程消息的回复显示「用时」 */
-  const stampTurnEnd = useCallback((projectId: string) => {
+  /**
+   * 把本轮已经显示的助手文字全部归为过程叙述（收进执行壳）。
+   * 在出现第一条过程消息、或收到完成标记时调用：此前的文字都属于过程，不应留在气泡里。
+   */
+  const narrateTurn = useCallback((projectId: string) => {
     setChats((prev) => {
       const list = prev[projectId] ?? [];
-      let index = list.length - 1;
-      while (index >= 0 && list[index].role !== "user") index -= 1;
-      if (index < 0) return prev;
-      const next = [...list];
-      next[index] = { ...list[index], updatedAt: Date.now() };
+      let start = list.length - 1;
+      while (start >= 0 && list[start].role !== "user") start -= 1;
+      let changed = false;
+      const next = list.map((message, index) => {
+        if (
+          index <= start ||
+          message.role !== "assistant" ||
+          message.tool ||
+          message.thinking !== undefined ||
+          message.narration
+        ) {
+          return message;
+        }
+        changed = true;
+        return { ...message, narration: true };
+      });
+      return changed ? { ...prev, [projectId]: next } : prev;
+    });
+  }, []);
+
+  /**
+   * 本轮结束：没有完成标记时，把最后一个过程消息之后的文字提升为结论；
+   * 并把结束时刻记在用户消息上，供没有过程消息的回复显示「用时」。
+   */
+  const finishTurn = useCallback((projectId: string, doneSeen: boolean) => {
+    setChats((prev) => {
+      const list = prev[projectId] ?? [];
+      let start = list.length - 1;
+      while (start >= 0 && list[start].role !== "user") start -= 1;
+      if (start < 0) return prev;
+      const turn = list.slice(start + 1);
+      const settled = doneSeen ? turn : settleNarration(turn);
+      const next = [...list.slice(0, start), { ...list[start], updatedAt: Date.now() }, ...settled];
       return { ...prev, [projectId]: next };
     });
   }, []);
@@ -106,20 +138,23 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
       append(pid, { role: "user", text, startedAt: Date.now() });
       setThinking(true);
 
-      // 助手气泡：第一条 text_delta 到达时才创建，之后所有增量都追加到同一条消息上
-      let assistantStarted = false;
       let sawAnyEvent = false;
       let sawError = false;
       let cancelled = false;
+      // 完成标记是否已出现：之前的文字是过程叙述，之后的是结论
+      let doneSeen = false;
+      // 本轮是否已出现过程消息（工具或思考）：之后、完成标记之前的文字都是过程叙述
+      let processSeen = false;
 
       // 思考块与工具行一样是独立消息：之后的文字需要另起气泡，连续的思考片段追加到同一块
       let thinkingStarted = false;
 
       const appendThinking = (delta: string) => {
-        assistantStarted = false;
         const now = Date.now();
         if (!thinkingStarted) {
           thinkingStarted = true;
+          processSeen = true;
+          narrateTurn(pid);
           append(pid, { role: "assistant", text: "", thinking: delta, startedAt: now, updatedAt: now });
           return;
         }
@@ -136,36 +171,42 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
 
       const appendDelta = (delta: string) => {
         thinkingStarted = false;
-        if (!assistantStarted) {
-          assistantStarted = true;
-          append(pid, { role: "assistant", text: delta });
-          return;
-        }
+        // 出现过过程消息、且还没有完成标记：这段文字是过程叙述（进执行壳）；否则是结论气泡
+        const narration = processSeen && !doneSeen;
+        const now = Date.now();
         setChats((prev) => {
           const list = prev[pid] ?? [];
           const last = list[list.length - 1];
-          if (!last || last.role !== "assistant" || last.tool || last.thinking !== undefined) return prev;
+          if (
+            last &&
+            last.role === "assistant" &&
+            !last.tool &&
+            last.thinking === undefined &&
+            (last.narration ?? false) === narration
+          ) {
+            return {
+              ...prev,
+              [pid]: [...list.slice(0, -1), { ...last, text: last.text + delta, updatedAt: now }],
+            };
+          }
           return {
             ...prev,
-            [pid]: [...list.slice(0, -1), { ...last, text: last.text + delta }],
+            [pid]: [...list, { role: "assistant", text: delta, narration, startedAt: now, updatedAt: now }],
           };
         });
       };
 
       const appendNote = (message: string) => {
-        if (!assistantStarted) {
-          assistantStarted = true;
-          append(pid, { role: "assistant", text: message });
-          return;
-        }
         setChats((prev) => {
           const list = prev[pid] ?? [];
           const last = list[list.length - 1];
-          if (!last || last.role !== "assistant" || last.tool || last.thinking !== undefined) return prev;
-          return {
-            ...prev,
-            [pid]: [...list.slice(0, -1), { ...last, text: `${last.text}\n\n${message}` }],
-          };
+          if (last && last.role === "assistant" && !last.tool && last.thinking === undefined && !last.narration) {
+            return {
+              ...prev,
+              [pid]: [...list.slice(0, -1), { ...last, text: `${last.text}\n\n${message}` }],
+            };
+          }
+          return { ...prev, [pid]: [...list, { role: "assistant", text: message }] };
         });
       };
 
@@ -192,8 +233,9 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
                 break;
               case "tool_use": {
                 // 工具行是独立的一条消息：之后的文字需要另起气泡，不能接在工具行后面
-                assistantStarted = false;
                 thinkingStarted = false;
+                processSeen = true;
+                narrateTurn(pid);
                 const now = Date.now();
                 append(pid, {
                   role: "assistant",
@@ -212,6 +254,12 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
               }
               case "tool_result":
                 finishTool(pid, ev.toolUseId, ev.isError ? "error" : "done", ev.content);
+                break;
+              case "done":
+                // 完成标记：此前的文字（过程叙述）收进执行壳，此后的文字是结论
+                doneSeen = true;
+                thinkingStarted = false;
+                narrateTurn(pid);
                 break;
               case "result":
                 console.log("[chat] result", ev);
@@ -243,8 +291,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
         const res = await requestChat(text, { projectId: pid, agent, model, effort }, handleEvent);
         console.log("[chat] agent 返回：", res);
         // 兜底：完全没有收到任何事件时，用 invoke 的最终返回值补一条回复
-        if (!assistantStarted && !sawAnyEvent && res.content) {
-          assistantStarted = true;
+        if (!sawAnyEvent && res.content) {
           append(pid, { role: "assistant", text: res.content });
         }
         // 被停止的一轮不算成功，草稿项目不会因此转为已生成
@@ -261,11 +308,11 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
         setThinking(false);
         setReasoning(false);
         setBusy(false);
-        stampTurnEnd(pid);
+        finishTurn(pid, doneSeen);
       }
       return succeeded;
     },
-    [busy, activeProjectId, agent, model, effort, append, finishTool, touchProcess, stampTurnEnd, onError],
+    [busy, activeProjectId, agent, model, effort, append, finishTool, touchProcess, narrateTurn, finishTurn, onError],
   );
 
   /** 停止当前项目正在运行的 agent；已生成的部分内容会保留并标注为已停止 */

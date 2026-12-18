@@ -11,6 +11,7 @@
 //!   `agent`：`claude`（默认，Claude Code）| `codebuddy`（CodeBuddy Code）
 
 mod catalog;
+mod chat_protocol;
 mod claude;
 mod codebuddy;
 mod events;
@@ -183,8 +184,10 @@ pub async fn chat(
 
     let saw_text = AtomicBool::new(false);
     let recorded = Mutex::new(Vec::<StoredEvent>::new());
+    // 本轮的完成标记 key：每轮不同，用来区分正文里真正的标记
+    let turn_key = chat_protocol::new_turn_key();
     let mut result = run_agent(
-        agent_id, &prompt, &workspace, &plan, &extra_args, &channel, &saw_text, &recorded, &cancel,
+        agent_id, &prompt, &workspace, &plan, &extra_args, &channel, &saw_text, &recorded, &cancel, &turn_key,
     )
     .await;
 
@@ -201,7 +204,7 @@ pub async fn chat(
             list.clear();
         }
         result = run_agent(
-            agent_id, &prompt, &workspace, &plan, &extra_args, &channel, &saw_text, &recorded, &cancel,
+            agent_id, &prompt, &workspace, &plan, &extra_args, &channel, &saw_text, &recorded, &cancel, &turn_key,
         )
         .await;
     }
@@ -288,9 +291,15 @@ async fn run_agent(
     saw_text: &AtomicBool,
     recorded: &Mutex<Vec<StoredEvent>>,
     cancel: &CancellationToken,
+    turn_key: &str,
 ) -> Result<RunResult, String> {
-    // 把解析出的每个 AgentEvent 包装成 Channel 事件实时推给前端，同时按顺序记录下来以便入库
-    let emit = |event: events::AgentEvent| {
+    // 每轮把本轮的完成标记指令附在用户消息末尾（稳定的系统提示词已经通过参数传入）
+    let message = format!("{message}\n\n{}", chat_protocol::turn_instruction(turn_key));
+    // 扫描器：剥掉正文里的完成标记，并在第一次看到它时发出 Done 分界
+    let scanner = Mutex::new(chat_protocol::DoneScanner::new(turn_key));
+
+    // 把事件推给前端，同时按顺序记录下来以便入库
+    let deliver = |event: events::AgentEvent| {
         if matches!(event, events::AgentEvent::TextDelta { .. }) {
             saw_text.store(true, Ordering::Relaxed);
         }
@@ -299,11 +308,32 @@ async fn run_agent(
         }
         let _ = channel.send(DaemonEvent::Agent(event));
     };
+    // 解析出的每个 AgentEvent 先过扫描器，再推送
+    let emit = |event: events::AgentEvent| match event {
+        events::AgentEvent::TextDelta { delta } => {
+            let out = scanner.lock().map(|mut s| s.feed(&delta)).unwrap_or_default();
+            for ev in out {
+                deliver(ev);
+            }
+        }
+        other => deliver(other),
+    };
 
-    match agent_id {
-        "codebuddy" => codebuddy::run_stream(message, workspace, plan, extra_args, &emit, cancel).await,
-        _ => claude::run_stream(&claude::claude_bin(), message, workspace, plan, extra_args, &emit, cancel).await,
+    let mut result = match agent_id {
+        "codebuddy" => codebuddy::run_stream(&message, workspace, plan, extra_args, &emit, cancel).await,
+        _ => claude::run_stream(&claude::claude_bin(), &message, workspace, plan, extra_args, &emit, cancel).await,
+    };
+
+    // 流结束：把扫描器里还没发出的文字补发出去
+    let rest = scanner.lock().map(|mut s| s.finish()).unwrap_or_default();
+    for ev in rest {
+        deliver(ev);
     }
+    // 返回值与存库内容里不保留标记
+    if let Ok(out) = result.as_mut() {
+        out.content = chat_protocol::strip_done_marker(&out.content, turn_key);
+    }
+    result
 }
 
 /// 本轮补全历史的起点：续传从 agent 的游标开始，新会话从头补全。

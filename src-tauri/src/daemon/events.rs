@@ -13,6 +13,8 @@ pub enum AgentEvent {
     ToolUse { id: String, name: String, input: Value },
     /// `content` 为工具输出的文本（可能已截断），缺失时为空字符串
     ToolResult { tool_use_id: String, is_error: bool, content: String },
+    /// 完成标记出现：此前的文字是过程叙述，此后的文字是结论（见 `chat_protocol`）
+    Done,
     Result { subtype: String, is_error: bool, duration_ms: Option<u64> },
 }
 
@@ -24,6 +26,8 @@ pub enum StoredEvent {
     Thinking { text: String },
     ToolUse { id: String, name: String, input: Value },
     ToolResult { tool_use_id: String, is_error: bool, content: String },
+    /// 过程与结论的分界（之前是过程叙述，之后是结论）
+    Done,
 }
 
 /// 把一个实时事件折叠进已记录的列表：相邻的文字片段合并，工具调用与结果按到达顺序追加
@@ -48,6 +52,7 @@ pub fn record_event(list: &mut Vec<StoredEvent>, event: &AgentEvent) {
             is_error: *is_error,
             content: content.clone(),
         }),
+        AgentEvent::Done => list.push(StoredEvent::Done),
         _ => {}
     }
 }

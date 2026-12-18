@@ -38,6 +38,9 @@ pub fn build_args(session: &SessionPlan, extra_args: &[String]) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
+    // 稳定的对话协议提示词：每轮相同，利于缓存；每轮变化的 key 放在用户消息里
+    args.push("--append-system-prompt".to_string());
+    args.push(super::chat_protocol::SYSTEM_PROMPT.to_string());
     match session {
         SessionPlan::New(id) => {
             args.push("--session-id".to_string());

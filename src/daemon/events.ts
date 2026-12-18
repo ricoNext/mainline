@@ -7,6 +7,8 @@ export type DaemonAgentEvent =
   | { type: "thinking_delta"; delta: string }
   | { type: "tool_use"; id: string; name: string; input: unknown }
   | { type: "tool_result"; toolUseId: string; isError: boolean; content: string }
+  /** 完成标记出现：此前的文字是过程叙述，此后的文字是结论 */
+  | { type: "done" }
   | { type: "result"; subtype: string; isError: boolean; durationMs?: number | null };
 
 /** 一轮对话的事件信封（Rust `DaemonEvent` 的镜像）：start → agent* → (error) → end */
