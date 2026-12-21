@@ -164,7 +164,7 @@ function ProjectItem({
         aria-selected={selected}
         data-project-id={project.id}
         onClick={() => onSelect(project.id)}
-        className={`project flex w-full items-center gap-2 rounded-md border p-2.5 pr-9 text-left text-fg transition-[background-color,border-color] duration-[180ms] ease-out max-[760px]:flex-none max-[760px]:whitespace-nowrap max-[760px]:py-2 max-[760px]:pl-2.5 max-[760px]:pr-8 ${
+        className={`project flex w-full items-center gap-2 rounded-md border p-2.5 text-left text-fg transition-[background-color,border-color] duration-[180ms] ease-out max-[760px]:flex-none max-[760px]:whitespace-nowrap max-[760px]:py-2 max-[760px]:pl-2.5 max-[760px]:pr-2.5 ${
           selected
             ? "border-border bg-white shadow-card"
             : "border-transparent bg-transparent hover:bg-surface-warm"
@@ -177,14 +177,14 @@ function ProjectItem({
         >
           <Icon name={meta.glyph} size={15} />
         </span>
-        <span className="min-w-0 flex-1">
+        {/* 名称占满整行；悬停或菜单打开时才为 ⋮ 按钮让出右侧位置，平时尽量多显示名称 */}
+        <span className="min-w-0 flex-1 transition-[padding] duration-[180ms] ease-out group-focus-within:pr-7 group-hover:pr-7 group-has-[[aria-expanded=true]]:pr-7 max-[760px]:pr-7">
           <span className="block truncate text-base font-semibold leading-[1.35] text-fg">
             {project.name}
           </span>
-          <span className="mt-0.5 block truncate text-xs text-muted">{meta.summary}</span>
-        </span>
-        <span className="flex-none self-start whitespace-nowrap pt-0.5 text-xs text-meta group-focus-within:invisible group-hover:invisible group-has-[[aria-expanded=true]]:invisible max-[760px]:hidden">
-          {formatRelativeTime(project.updatedAt)}
+          <span className="mt-0.5 block truncate text-xs text-meta max-[760px]:hidden">
+            {formatRelativeTime(project.updatedAt)}
+          </span>
         </span>
       </button>
       <div className="absolute right-1.5 top-1/2 -translate-y-1/2">
