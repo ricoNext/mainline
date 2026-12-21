@@ -5,7 +5,7 @@ import { useAttachmentDrop, useAttachments } from "../../../hooks/useAttachments
 import { Icon } from "../../../icons";
 import type { ChatAttachment, ChatMode } from "../../../types";
 import { AttachmentTray } from "./Attachments";
-import { ChatModeSwitch } from "./ChatModeSwitch";
+import { ModeChip, ModePillRow } from "./ChatModeSwitch";
 import { WorkingDirPicker, type WorkingDirControl } from "./WorkingDirPicker";
 
 const homeIcoCls =
@@ -96,10 +96,11 @@ export function WelcomeHome({
   return (
     <div
       aria-label="新建对话"
-      className="flex min-h-0 flex-[1_1_0px] flex-col items-center justify-center overflow-y-auto bg-white px-5 py-6 max-[760px]:px-4 max-[760px]:py-5"
+      className="flex min-h-0 flex-[1_1_0px] flex-col items-center overflow-y-auto bg-white px-5 py-6 max-[760px]:px-4 max-[760px]:py-5"
     >
-      <h1 className="m-0 text-center font-serif text-[clamp(28px,3.4vw,40px)] font-semibold leading-[1.2] tracking-[-.01em] text-fg max-[560px]:text-[26px]">
-        你想创作什么？
+      {/* 上下用 auto 外边距居中：内容超出视口时自动退为顶对齐，不会被裁掉顶部 */}
+      <h1 className="m-0 mt-auto text-center font-serif text-[clamp(28px,3.4vw,40px)] font-semibold leading-[1.2] tracking-[-.01em] text-fg max-[560px]:text-[26px]">
+        {chatMode === "prototype" ? "让我们创建原型" : "你想创作什么？"}
       </h1>
       <p className="mb-0 mt-2.5 text-center text-sm text-muted">好的作品，从这里开始</p>
 
@@ -149,6 +150,7 @@ export function WelcomeHome({
           >
             <Icon name="spark" size={15} />
           </button>
+          <ModeChip value={chatMode} onChange={onChatModeChange} />
           <span className="min-w-0 flex-1" aria-hidden="true" />
           <AgentPicker control={agentControl} notify={notify} />
 
@@ -166,7 +168,10 @@ export function WelcomeHome({
 
         <WorkingDirPicker control={workingDir} notify={notify} variant="strip" />
       </div>
-      <ChatModeSwitch value={chatMode} onChange={onChatModeChange} />
+      {/* 选中原型后这里为空（示例列表暂不展示），占位仍保留以维持居中 */}
+      <div className="mb-auto flex w-full justify-center">
+        {chatMode === "chat" && <ModePillRow onPick={() => onChatModeChange("prototype")} />}
+      </div>
     </div>
   );
 }

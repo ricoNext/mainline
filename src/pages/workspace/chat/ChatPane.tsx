@@ -4,7 +4,7 @@ import { pickAttachmentPaths } from "../../../daemon/dialog";
 import { useAttachmentDrop, useAttachments } from "../../../hooks/useAttachments";
 import { Icon } from "../../../icons";
 import type { ChatAttachment, ChatMessage, ChatMode } from "../../../types";
-import { ChatModeSwitch } from "./ChatModeSwitch";
+import { ModeChip } from "./ChatModeSwitch";
 import { AttachmentTray } from "./Attachments";
 import { MessageList } from "./MessageList";
 import { WelcomeHome } from "./WelcomeHome";
@@ -220,6 +220,7 @@ function PromptComposer({
           >
             <Icon name="plus" size={15} />
           </button>
+          <ModeChip value={chatMode} onChange={onChatModeChange} showWhenIdle />
           <span className="min-w-0 flex-1" />
           <WorkingDirPicker control={workingDir} notify={notify} variant="pill" />
           <AgentPicker control={agentControl} notify={notify} />
@@ -247,7 +248,6 @@ function PromptComposer({
           )}
         </div>
       </div>
-      <ChatModeSwitch value={chatMode} onChange={onChatModeChange} />
     </div>
   );
 }
