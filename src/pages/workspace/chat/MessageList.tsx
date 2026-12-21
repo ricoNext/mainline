@@ -292,9 +292,10 @@ function Bubble({ message }: { message: ChatMessage }) {
     <div className={`flex max-w-full items-start gap-2 ${isUser ? "flex-row-reverse" : ""}`}>
       <Avatar role={message.role} />
       {isUser ? (
-        <div className="flex min-w-0 max-w-full flex-col items-end">
+        // 84% 上限放在包裹层上：气泡按包裹层宽度收缩，短文本保持单行
+        <div className="flex min-w-0 max-w-[84%] flex-col items-end">
           {attachments.length > 0 && <SentAttachments projectId={projectId} attachments={attachments} />}
-          {message.text && <div className={`${bubbleBase} whitespace-pre-line bg-accent text-white`}>{message.text}</div>}
+          {message.text && <div className={`${bubbleBase.replace("max-w-[84%]", "max-w-full")} whitespace-pre-line bg-accent text-white`}>{message.text}</div>}
         </div>
       ) : (
         <div className={`${bubbleBase} ${assistantTone}`}>
