@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createProject,
   deleteProject,
@@ -48,23 +48,24 @@ function toProject(record: ProjectRecord): Project {
   };
 }
 
-/** 下一个草稿名：在已有的「未命名项目 N」中取最大的 N 再加一 */
-function nextDraftName(projects: Project[]): string {
-  let max = 0;
-  for (const p of projects) {
-    const match = /^未命名项目 (\d+)$/.exec(p.name);
-    if (match) max = Math.max(max, Number(match[1]));
-  }
-  return `未命名项目 ${max + 1}`;
-}
-
 /**
  * 项目状态（由工作区容器持有）：列表、选中项、新建、切换设备、草稿转已生成。
  * 数据以本地数据库为准：启动时读取，写操作先更新界面、再落库，失败时回调 `onError`。
+ *
+ * 新建项目与 OpenDesign 一致：点「新建」只进入欢迎区（`startNew`，不写库），
+ * 项目在第一次发送时才创建（`createDraft` → `adopt` → 发送）。
  */
 export function useProjects({ onError }: UseProjectsOptions = {}) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeId, setActiveId] = useState<string | null>(readActiveId);
+  // 镜像最新列表：异步流程（如发送完成后标记已生成）读取的是最新状态，而不是调用时的闭包
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  /** 同步更新镜像与界面：镜像立即生效，供紧随其后的异步流程（如发送完成后标记已生成）读取 */
+  const commitProjects = useCallback((next: Project[]) => {
+    projectsRef.current = next;
+    setProjects(next);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -114,12 +115,22 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
     [onError],
   );
 
-  const create = useCallback(async () => {
-    const record = await createProject(nextDraftName(projects));
-    const project = toProject(record);
-    setProjects((prev) => [project, ...prev]);
+  /** 「新建」：取消选中，进入欢迎区；不写库 */
+  const startNew = useCallback(() => setActiveId(null), []);
+
+  /** 首次发送时才写库创建草稿项目；只返回记录，不改界面（由 `adopt` 决定何时切入） */
+  const createDraft = useCallback(async (name: string): Promise<Project> => toProject(await createProject(name)), []);
+
+  /** 首条消息的前置步骤失败（如附件保存失败）时，撤销刚建的草稿项目 */
+  const discardDraft = useCallback(async (id: string) => {
+    await deleteProject(id);
+  }, []);
+
+  /** 把已写库的草稿项目放进列表顶部并选中 */
+  const adopt = useCallback((project: Project) => {
+    commitProjects([project, ...projectsRef.current.filter((p) => p.id !== project.id)]);
     setActiveId(project.id);
-  }, [projects]);
+  }, [commitProjects]);
 
   /** 仅对已生成的项目生效，草稿项目忽略设备切换 */
   const setDevice = useCallback(
@@ -139,19 +150,19 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
    */
   const finishGeneration = useCallback(
     (id: string, result: { kind: ProjectKind; name: string }) => {
-      const target = projects.find((p) => p.id === id);
+      const target = projectsRef.current.find((p) => p.id === id);
       if (!target) return;
       const now = Date.now();
 
       if (!target.draft) {
-        setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, updatedAt: now } : p)));
+        commitProjects(projectsRef.current.map((p) => (p.id === id ? { ...p, updatedAt: now } : p)));
         persist(id, {});
         return;
       }
 
       const device: Device = result.kind === "mobile" ? "mobile" : "desktop";
-      setProjects((prev) =>
-        prev.map((p) =>
+      commitProjects(
+        projectsRef.current.map((p) =>
           p.id === id
             ? {
                 ...p,
@@ -167,7 +178,7 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
       );
       persist(id, { name: result.name, kind: result.kind, status: "generated", device });
     },
-    [projects, persist],
+    [commitProjects, persist],
   );
 
   /**
@@ -228,7 +239,10 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
     activeId,
     current,
     select,
-    create,
+    startNew,
+    createDraft,
+    discardDraft,
+    adopt,
     setDevice,
     finishGeneration,
     setLinkedDirs,

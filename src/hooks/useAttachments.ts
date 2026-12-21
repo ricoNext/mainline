@@ -17,7 +17,8 @@ export interface StagedAttachment {
   size?: number | null;
   /** 挑选顺序：托盘与发送时都按它排列，而不是按上传完成的先后 */
   order: number;
-  state: "uploading" | "failed" | "ready";
+  /** pending：还没有项目可保存（首次发送前挑选的），等项目建好后统一上传 */
+  state: "pending" | "uploading" | "failed" | "ready";
   /** 就绪后的附件（路径相对工作目录） */
   attachment?: ChatAttachment;
   /** 粘贴的图片在上传前就能显示：本地对象 URL */
@@ -111,11 +112,14 @@ export function useAttachments(projectId: string | null) {
 
   const addItem = useCallback(
     (item: Omit<StagedAttachment, "id" | "order" | "state">, source: Source) => {
-      // 没有项目时无处保存：直接忽略，避免卡在「上传中」
-      if (!projectId) return;
       seq.current += 1;
       const id = `att-${seq.current}`;
       sources.current.set(id, source);
+      if (!projectId) {
+        // 还没有项目：先停在托盘里，发送时建好项目再保存
+        setItems((prev) => [...prev, { ...item, id, order: seq.current, state: "pending" }]);
+        return;
+      }
       setItems((prev) => [...prev, { ...item, id, order: seq.current, state: "uploading" }]);
       enqueueUpload(id, projectId);
     },
@@ -149,15 +153,82 @@ export function useAttachments(projectId: string | null) {
     [addItem],
   );
 
-  /** 只重传这一个文件（失败的卡上的「重试」） */
+  /** 只重传这一个文件（失败的卡上的「重试」）；没有项目时改回待保存，由下一次发送统一处理 */
   const retry = useCallback(
     (id: string) => {
-      if (!projectId || !sources.current.has(id)) return;
+      if (!sources.current.has(id)) return;
+      if (!projectId) {
+        setItems((prev) => prev.map((item) => (item.id === id ? { ...item, state: "pending", error: undefined } : item)));
+        return;
+      }
       setItems((prev) => prev.map((item) => (item.id === id ? { ...item, state: "uploading", error: undefined } : item)));
       enqueueUpload(id, projectId);
     },
     [enqueueUpload, projectId],
   );
+
+  /**
+   * 首次发送时项目刚建好：把挑选时还停在托盘里的附件（pending）保存进该项目。
+   * 全部成功：从托盘移除并按挑选顺序返回附件；任一失败：失败的卡显示「重试」，其余改回待保存，并抛出错误。
+   */
+  const uploadPending = useCallback(async (pid: string): Promise<ChatAttachment[]> => {
+    const pending = itemsRef.current
+      .filter((item) => item.state === "pending")
+      .sort((a, b) => a.order - b.order);
+    if (pending.length === 0) return [];
+    const pendingIds = new Set(pending.map((item) => item.id));
+    setItems((prev) =>
+      prev.map((item) => (pendingIds.has(item.id) ? { ...item, state: "uploading", error: undefined } : item)),
+    );
+
+    const results = await Promise.all(
+      pending.map(async (item): Promise<{ ok: true; value: ChatAttachment } | { ok: false; error: string }> => {
+        const source = sources.current.get(item.id);
+        if (!source) return { ok: false, error: "附件已失效" };
+        try {
+          const value =
+            source.kind === "path"
+              ? (await importAttachmentPaths(pid, [source.path]))[0]
+              : await importAttachmentBytes(pid, source.name, new Uint8Array(await source.file.arrayBuffer()));
+          if (!value) throw new Error("附件保存失败");
+          return { ok: true, value };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      }),
+    );
+
+    const errors = new Map<string, string>();
+    pending.forEach((item, index) => {
+      const result = results[index];
+      if (!result.ok) errors.set(item.id, result.error);
+    });
+
+    if (errors.size > 0) {
+      // 部分失败：失败的卡显示「重试」；已保存的仍待保存（调用方会撤销这次建的项目，下次发送会重新保存）
+      setItems((prev) =>
+        prev.map((item) => {
+          if (!pendingIds.has(item.id)) return item;
+          const error = errors.get(item.id);
+          return error !== undefined
+            ? { ...item, state: "failed" as const, error }
+            : { ...item, state: "pending" as const };
+        }),
+      );
+      throw new Error([...errors.values()][0]);
+    }
+
+    // 全部成功：移出托盘，附件按挑选顺序返回
+    const saved: ChatAttachment[] = [];
+    for (const [index, item] of pending.entries()) {
+      const result = results[index];
+      if (result.ok) saved.push(result.value);
+      sources.current.delete(item.id);
+      revokePreview(item.id);
+    }
+    setItems((prev) => prev.filter((item) => !pendingIds.has(item.id)));
+    return saved;
+  }, [revokePreview]);
 
   /** 移除一张卡：未就绪的取消登记（已在上传中的会被丢弃结果），就绪的只从待发列表去掉 */
   const remove = useCallback(
@@ -182,8 +253,9 @@ export function useAttachments(projectId: string | null) {
 
   const uploading = items.some((item) => item.state === "uploading");
   const readyCount = items.filter((item) => item.state === "ready").length;
+  const pendingCount = items.filter((item) => item.state === "pending").length;
 
-  return { items, addPaths, addFiles, retry, remove, consume, uploading, readyCount };
+  return { items, addPaths, addFiles, retry, remove, consume, uploading, readyCount, pendingCount, uploadPending };
 }
 
 /**

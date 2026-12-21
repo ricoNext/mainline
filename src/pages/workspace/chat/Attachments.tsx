@@ -58,7 +58,7 @@ interface AttachmentCardProps {
   /** 粘贴的图片在上传前用本地预览地址 */
   previewUrl?: string;
   /** 只有待发送托盘里的卡片有状态 */
-  state?: "uploading" | "failed" | "ready";
+  state?: "pending" | "uploading" | "failed" | "ready";
   error?: string;
   onRemove?: () => void;
   onRetry?: () => void;
@@ -146,7 +146,7 @@ function AttachmentCard({
               ↻ 重试
             </button>
           )}
-          {(!state || state === "ready") && sizeText}
+          {state !== "uploading" && state !== "failed" && sizeText}
         </span>
       </span>
       {removeButton}

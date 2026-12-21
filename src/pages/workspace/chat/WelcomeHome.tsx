@@ -11,8 +11,39 @@ import { WorkingDirPicker, type WorkingDirControl } from "./WorkingDirPicker";
 const homeIcoCls =
   "inline-flex h-[34px] w-[34px] flex-none items-center justify-center rounded-full border border-border bg-white text-fg2 transition-[background-color,border-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm active:bg-accent-soft";
 
+/** 未发送的新项目文字草稿保存在本机：刷新或切换页面后仍在，发送成功后清除 */
+const NEW_PROJECT_DRAFT_KEY = "mainline.newProjectDraft";
+
+function readDraft(): string {
+  try {
+    return window.localStorage.getItem(NEW_PROJECT_DRAFT_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeDraft(value: string) {
+  try {
+    if (value) window.localStorage.setItem(NEW_PROJECT_DRAFT_KEY, value);
+    else window.localStorage.removeItem(NEW_PROJECT_DRAFT_KEY);
+  } catch {
+    // 存储不可用（隐私模式 / 配额不足）时只在本次运行内保留
+  }
+}
+
+/**
+ * 尚无项目时的首次发送：建项目、保存挑选的附件、发出第一条消息。
+ * 返回是否已受理；受理后输入框清空，失败则保留文字与附件。
+ */
+export type StartProjectHandler = (
+  text: string,
+  /** 项目名的依据：没有文字时使用附件名 */
+  attachmentNames: string[],
+  uploadPending: (projectId: string) => Promise<ChatAttachment[]>,
+) => Promise<boolean>;
+
 interface WelcomeHomeProps {
-  /** 当前项目（附件保存到它的工作目录） */
+  /** 当前项目（附件保存到它的工作目录）；为 null 时表示还没有项目 */
   projectId: string | null;
   /** 是否允许发送（生成中为 false） */
   canSend: boolean;
@@ -20,8 +51,10 @@ interface WelcomeHomeProps {
   agentControl: AgentControl;
   /** 工作目录（项目级，与项目对话输入区共用） */
   workingDir: WorkingDirControl;
-  /** 发送文字与已就绪的附件 */
-  onSend: (text: string, attachments: ChatAttachment[]) => void;
+  /** 已有项目：发送文字与已就绪的附件 */
+  onSend: (text: string, attachments: ChatAttachment[]) => Promise<boolean>;
+  /** 还没有项目：首次发送时才创建 */
+  onStartProject: StartProjectHandler;
   /** 由页面提供的提示能力 */
   notify: (message: string) => void;
   /** 发送模式（普通对话 / 原型），与项目对话输入区共用 */
@@ -30,8 +63,8 @@ interface WelcomeHomeProps {
 }
 
 /**
- * 新建对话欢迎区：草稿项目且尚无消息时展示（与原型 homeView 一致）。
- * 输入内容只属于本组件；切换项目时由外层 key 重新挂载，从而清空输入。
+ * 新建对话欢迎区：没有项目，或草稿项目且尚无消息时展示（与原型 homeView 一致）。
+ * 输入内容只属于本组件；切换项目时由外层 key 重新挂载。尚无项目时文字会保存在本机草稿中。
  */
 export function WelcomeHome({
   projectId,
@@ -39,16 +72,24 @@ export function WelcomeHome({
   agentControl,
   workingDir,
   onSend,
+  onStartProject,
   notify,
   chatMode,
   onChatModeChange,
 }: WelcomeHomeProps) {
-  const [value, setValue] = useState("");
+  const isNewProject = projectId === null;
+  const [value, setValue] = useState(() => (isNewProject ? readDraft() : ""));
+  const [sending, setSending] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const staging = useAttachments(projectId);
   // 输入区本身是拖入的落点：只有落在它上面才接收，悬停时高亮
   const zoneRef = useRef<HTMLDivElement>(null);
   const dragActive = useAttachmentDrop(zoneRef, staging.addPaths);
+
+  // 尚无项目时持续保存文字草稿
+  useEffect(() => {
+    if (isNewProject) writeDraft(value);
+  }, [isNewProject, value]);
 
   // 输入框自适应高度（与原型 autoGrowHome 一致，最高 180px）
   useEffect(() => {
@@ -58,14 +99,33 @@ export function WelcomeHome({
     el.style.height = Math.min(el.scrollHeight, 180) + "px";
   }, [value]);
 
-  // 附件还在上传时不能发送
-  const canSubmit = canSend && !staging.uploading && (value.trim().length > 0 || staging.readyCount > 0);
+  // 附件还在上传时不能发送；发送中不允许重复提交
+  const canSubmit =
+    canSend &&
+    !sending &&
+    !staging.uploading &&
+    (value.trim().length > 0 || staging.readyCount > 0 || staging.pendingCount > 0);
 
-  const submit = () => {
+  const submit = async () => {
     const text = value.trim();
     if (!canSubmit) return;
-    setValue("");
-    onSend(text, staging.consume());
+    setSending(true);
+    try {
+      const accepted = projectId
+        ? await onSend(text, staging.consume())
+        : await onStartProject(
+            text,
+            staging.items.map((item) => item.name),
+            staging.uploadPending,
+          );
+      // 只有受理后才清空；失败时文字与附件保留，便于直接重试
+      if (accepted) {
+        setValue("");
+        writeDraft("");
+      }
+    } finally {
+      setSending(false);
+    }
   };
 
   const attach = async () => {
@@ -89,7 +149,7 @@ export function WelcomeHome({
     // 与原型一致：Enter 发送，Shift+Enter 换行；Cmd/Ctrl+Enter 同样发送
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      submit();
+      void submit();
     }
   };
 
@@ -123,6 +183,7 @@ export function WelcomeHome({
           rows={1}
           autoFocus
           value={value}
+          readOnly={sending}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
@@ -159,7 +220,7 @@ export function WelcomeHome({
             aria-label="发送"
             title="发送"
             disabled={!canSubmit}
-            onClick={submit}
+            onClick={() => void submit()}
             className="inline-flex h-9 w-9 flex-none items-center justify-center rounded-full border-0 bg-fg text-white transition-[background-color,opacity] duration-[180ms] ease-out hover:bg-black disabled:cursor-not-allowed disabled:opacity-35 max-[560px]:h-8 max-[560px]:w-8"
           >
             <Icon name="send" size={16} />

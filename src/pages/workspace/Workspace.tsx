@@ -73,9 +73,9 @@ export function Workspace() {
   };
   const promptRef = useRef<HTMLTextAreaElement>(null);
 
-  // 新建草稿且尚无消息：对话栏展示欢迎区（与原型 homeView 一致）
+  // 尚无项目（点了「新建」或还没有任何项目），或新建草稿且尚无消息：对话栏展示欢迎区（与原型 homeView 一致）
   const current = projects.current;
-  const freshDraft = !!current && !!current.draft && !current.generated && chat.messages.length === 0;
+  const freshDraft = current === null || (!!current.draft && !current.generated && chat.messages.length === 0);
 
   // 三栏宽度：窄屏（上下堆叠）时不使用拖动后的像素宽度
   const rowRef = useRef<HTMLDivElement>(null);
@@ -90,15 +90,10 @@ export function Workspace() {
     projects.select(id);
   };
 
-  const handleCreate = async () => {
+  // 新建：只进入欢迎区，不写库；项目在第一次发送时才创建（与 OpenDesign 一致）
+  const handleCreate = () => {
     if (chat.busy) return;
-    try {
-      await projects.create();
-      toast.show("已新建项目，开始描述你的需求吧");
-    } catch (err) {
-      console.error("[projects] 新建项目失败：", err);
-      toast.show("新建项目失败");
-    }
+    projects.startNew();
   };
 
   // 项目更多操作：生成中禁用（与切换、新建的策略一致）
@@ -135,19 +130,62 @@ export function Workspace() {
     }
   };
 
-  // 发送：首轮成功后，草稿项目按内容命名并转为已生成（与原型一致）
-  const handleSend = async (text: string, attachments: ChatAttachment[]) => {
+  // 已有项目的发送：首轮成功后，草稿项目按内容命名并转为已生成（与原型一致）
+  const handleSend = async (text: string, attachments: ChatAttachment[]): Promise<boolean> => {
     const id = current?.id;
-    if (!id) return;
+    if (!id) return false;
     const wasDraft = !!current?.draft;
     // 只发附件时，项目名以附件名为依据
     const basis = text || attachments.map((item) => item.name).join(" ");
     const kind = detectKind(basis);
     const name = makeProjectName(basis, kind);
     const ok = await chat.send(text, { attachments });
-    if (!ok) return;
+    if (!ok) return false;
     projects.finishGeneration(id, { kind, name });
     if (wasDraft) toast.show(`已生成：${name}`);
+    return true;
+  };
+
+  // 尚无项目时的首次发送：按文字（没有文字则按附件名）命名并创建草稿项目，保存附件后再发出第一条消息
+  const handleStartProject = async (
+    text: string,
+    attachmentNames: string[],
+    uploadPending: (projectId: string) => Promise<ChatAttachment[]>,
+  ): Promise<boolean> => {
+    if (chat.busy) return false;
+    const basis = text || attachmentNames.join(" ");
+    const kind = detectKind(basis);
+    const name = makeProjectName(basis, kind);
+
+    let project;
+    try {
+      project = await projects.createDraft(name);
+    } catch (err) {
+      console.error("[projects] 新建项目失败：", err);
+      toast.show("新建项目失败");
+      return false;
+    }
+
+    let attachments: ChatAttachment[];
+    try {
+      attachments = await uploadPending(project.id);
+    } catch (err) {
+      // 附件没能保存进项目：撤销刚建的草稿，文字与附件留在输入框里供重试
+      console.error("[attachments] 附件保存失败：", err);
+      await projects.discardDraft(project.id).catch((discardErr) => console.error("[projects] 撤销草稿失败：", discardErr));
+      toast.show("附件保存失败，请重试");
+      return false;
+    }
+
+    // 项目与附件都就绪：切入新项目，并在同一批更新中发出第一条消息
+    projects.adopt(project);
+    const ok = await chat.send(text, { attachments, projectId: project.id });
+    // 发送失败时项目保留在列表中，对话里有可重试的错误卡片
+    if (ok) {
+      projects.finishGeneration(project.id, { kind, name });
+      toast.show(`已生成：${name}`);
+    }
+    return true;
   };
 
   // 重试：沿用上一条用户消息；成功后与首轮一样，草稿项目按这条内容命名并转为已生成
@@ -215,10 +253,11 @@ export function Workspace() {
             thinking={chat.thinking}
             reasoning={chat.reasoning}
             fresh={freshDraft}
-            canSend={!chat.busy && current !== null}
+            canSend={!chat.busy}
             busy={chat.busy}
             textareaRef={promptRef}
             onSend={handleSend}
+            onStartProject={handleStartProject}
             onStop={chat.stop}
             onRetry={handleRetry}
             notify={toast.show}

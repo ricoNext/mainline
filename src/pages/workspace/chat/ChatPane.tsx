@@ -7,7 +7,7 @@ import type { ChatAttachment, ChatMessage, ChatMode } from "../../../types";
 import { ModeChip } from "./ChatModeSwitch";
 import { AttachmentTray } from "./Attachments";
 import { MessageList } from "./MessageList";
-import { WelcomeHome } from "./WelcomeHome";
+import { WelcomeHome, type StartProjectHandler } from "./WelcomeHome";
 import { WorkingDirPicker, type WorkingDirControl } from "./WorkingDirPicker";
 
 interface ChatPaneProps {
@@ -19,13 +19,15 @@ interface ChatPaneProps {
   reasoning: boolean;
   /** 新建草稿且尚无消息：展示欢迎区，而不是对话流 + 输入框 */
   fresh: boolean;
-  /** 是否允许发送（无激活项目或生成中时为 false） */
+  /** 是否允许发送（生成中为 false） */
   canSend: boolean;
   /** 生成中：输入区把发送按钮换成停止按钮 */
   busy: boolean;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
-  /** 发送文字与已就绪的附件（附件已复制进工作目录） */
-  onSend: (text: string, attachments: ChatAttachment[]) => void;
+  /** 已有项目：发送文字与已就绪的附件（附件已复制进工作目录）；返回是否受理 */
+  onSend: (text: string, attachments: ChatAttachment[]) => Promise<boolean>;
+  /** 尚无项目：首次发送时才创建项目 */
+  onStartProject: StartProjectHandler;
   onStop: () => void;
   /** 重试上一轮失败的回合（错误卡片上的「重试」） */
   onRetry: () => void;
@@ -50,6 +52,7 @@ export function ChatPane({
   busy,
   textareaRef,
   onSend,
+  onStartProject,
   onStop,
   onRetry,
   notify,
@@ -72,6 +75,7 @@ export function ChatPane({
             agentControl={agentControl}
             workingDir={workingDir}
             onSend={onSend}
+            onStartProject={onStartProject}
             notify={notify}
             chatMode={chatMode}
             onChatModeChange={onChatModeChange}
@@ -113,7 +117,7 @@ interface PromptComposerProps {
   canSend: boolean;
   busy: boolean;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
-  onSend: (text: string, attachments: ChatAttachment[]) => void;
+  onSend: (text: string, attachments: ChatAttachment[]) => Promise<boolean>;
   onStop: () => void;
   agentControl: AgentControl;
   workingDir: WorkingDirControl;
@@ -156,7 +160,7 @@ function PromptComposer({
     const text = prompt.trim();
     if (!sendable) return;
     setPrompt("");
-    onSend(text, staging.consume());
+    void onSend(text, staging.consume());
   };
 
   const attach = async () => {

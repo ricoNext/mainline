@@ -351,12 +351,16 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
    * 返回本轮是否成功完成（未出现 error 事件、请求未抛错），供上层决定是否把草稿转为已生成。
    */
   const send = useCallback(
-    async (text: string, options?: { retry?: boolean; attachments?: ChatAttachment[] }): Promise<boolean> => {
+    async (
+      text: string,
+      options?: { retry?: boolean; attachments?: ChatAttachment[]; projectId?: string },
+    ): Promise<boolean> => {
       const retry = options?.retry === true;
       const attachments = options?.attachments ?? [];
+      // 首条消息发生在项目刚创建之后：可以显式指定项目，不依赖闭包里尚未更新的 activeProjectId
+      const pid = options?.projectId ?? activeProjectId;
       // 文字与附件至少有一样；重试时文字沿用库里的记录（可能为空，只有附件）
-      if ((!text && attachments.length === 0 && !retry) || busy || !activeProjectId) return false;
-      const pid = activeProjectId;
+      if ((!text && attachments.length === 0 && !retry) || busy || !pid) return false;
 
       setBusy(true);
       if (retry) {
