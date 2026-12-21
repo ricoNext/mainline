@@ -51,7 +51,7 @@ export function ChatPane({
   return (
     <section
       aria-label="项目工作区"
-      className="flex min-w-0 flex-[1_1_0px] flex-col border-r border-border-soft bg-white max-[760px]:border-b max-[760px]:border-b-border-soft max-[760px]:border-r-0"
+      className="flex min-w-0 flex-[1_1_0px] flex-col bg-white max-[760px]:border-b max-[760px]:border-b-border-soft max-[760px]:border-r-0"
     >
       <div id="chatPane" className="flex min-h-0 flex-[1_1_0px] flex-col">
         {fresh ? (
@@ -130,7 +130,7 @@ function PromptComposer({
   };
 
   return (
-    <div className="flex-none border-t border-border-soft bg-white px-5 pb-5 pt-4 max-[760px]:p-3">
+    <div className="@container flex-none border-t border-border-soft bg-white px-5 pb-5 pt-4 max-[760px]:p-3">
       <div className="flex flex-col gap-2 rounded-lg border border-border bg-white px-3 pb-2.5 pt-3 transition-[border-color,box-shadow] duration-[180ms] ease-out focus-within:border-accent focus-within:shadow-[0_0_0_3px_rgba(26,115,232,.22)]">
         <label htmlFor="promptInput" className="absolute h-px w-px overflow-hidden [clip:rect(0_0_0_0)]">
           描述你想生成的设计
@@ -154,7 +154,7 @@ function PromptComposer({
           className="max-h-[132px] min-h-[46px] w-full resize-none border-0 bg-transparent px-0.5 pt-0.5 text-base leading-[1.55] outline-none placeholder:text-meta"
         />
         <div className="flex items-center gap-2">
-          <span className="text-xs text-muted">Enter 发送 · Shift+Enter 换行</span>
+          <span className="hidden whitespace-nowrap text-xs text-muted @min-[520px]:inline">Enter 发送 · Shift+Enter 换行</span>
           <span className="min-w-0 flex-1" />
           <WorkingDirPicker control={workingDir} notify={notify} variant="pill" />
           <AgentPicker control={agentControl} notify={notify} />
@@ -163,7 +163,7 @@ function PromptComposer({
               id="stopBtn"
               type="button"
               onClick={onStop}
-              className="inline-flex h-[34px] items-center gap-1.5 rounded-md border border-border bg-white px-3.5 text-md font-semibold text-fg transition-[background-color,border-color,transform] duration-[180ms] ease-out hover:bg-surface-warm active:scale-[.97]"
+              className="inline-flex h-[34px] flex-none items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-white px-3.5 text-md font-semibold text-fg transition-[background-color,border-color,transform] duration-[180ms] ease-out hover:bg-surface-warm active:scale-[.97]"
             >
               <Icon name="stop" size={14} />
               停止
@@ -174,7 +174,7 @@ function PromptComposer({
               type="button"
               disabled={!canSend}
               onClick={submit}
-              className="inline-flex h-[34px] items-center gap-1.5 rounded-md border border-accent bg-accent px-3.5 text-md font-semibold text-white transition-[background-color,border-color,transform] duration-[180ms] ease-out hover:border-accent-hover hover:bg-accent-hover active:scale-[.97] active:bg-accent-press disabled:scale-100 disabled:cursor-not-allowed disabled:border-[#c3d3ea] disabled:bg-[#c3d3ea] disabled:text-white"
+              className="inline-flex h-[34px] flex-none items-center gap-1.5 whitespace-nowrap rounded-md border border-accent bg-accent px-3.5 text-md font-semibold text-white transition-[background-color,border-color,transform] duration-[180ms] ease-out hover:border-accent-hover hover:bg-accent-hover active:scale-[.97] active:bg-accent-press disabled:scale-100 disabled:cursor-not-allowed disabled:border-[#c3d3ea] disabled:bg-[#c3d3ea] disabled:text-white"
             >
               <Icon name="send" size={14} />
               发送

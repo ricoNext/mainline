@@ -100,7 +100,7 @@ export function WorkingDirPicker({ control, notify, variant }: WorkingDirPickerP
       : "inline-flex h-[34px] max-w-[180px] items-center gap-1.5 rounded-full bg-surface-warm px-3 text-sm font-medium text-fg2 transition-[background-color] duration-[180ms] ease-out hover:bg-[#eef0f3] hover:text-fg disabled:cursor-not-allowed disabled:opacity-50";
 
   return (
-    <span ref={rootRef} className={variant === "strip" ? "relative flex w-full" : "relative inline-flex flex-none"}>
+    <span ref={rootRef} className={variant === "strip" ? "relative flex w-full" : "relative inline-flex min-w-0 max-w-[180px]"}>
       <button
         type="button"
         disabled={disabled}

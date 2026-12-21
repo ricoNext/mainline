@@ -28,7 +28,7 @@ export function ProjectSidebar({ projects, activeId, onSelect, onCreate, footer 
   return (
     <aside
       aria-label="项目导航"
-      className="flex w-[268px] flex-none flex-col gap-2 overflow-y-auto border-r border-border-soft bg-white px-4 pb-3 pt-4 max-[1120px]:w-[232px] max-[760px]:w-full max-[760px]:flex-row max-[760px]:items-center max-[760px]:gap-2 max-[760px]:overflow-x-auto max-[760px]:overflow-y-hidden max-[760px]:border-b max-[760px]:border-b-border-soft max-[760px]:border-r-0 max-[760px]:px-3 max-[760px]:py-2.5"
+      className="flex w-full min-w-0 flex-none flex-col gap-2 overflow-y-auto bg-white px-4 pb-3 pt-4 max-[760px]:w-full max-[760px]:flex-row max-[760px]:items-center max-[760px]:gap-2 max-[760px]:overflow-x-auto max-[760px]:overflow-y-hidden max-[760px]:border-b max-[760px]:border-b-border-soft max-[760px]:border-r-0 max-[760px]:px-3 max-[760px]:py-2.5"
     >
       <button
         id="newProjectBtn"

@@ -4,11 +4,13 @@ import { detectKind, makeProjectName } from "../../data";
 import type { AgentControl } from "../../components/AgentPicker";
 import { useAgentCatalog, resolveSelection } from "../../hooks/useAgentCatalog";
 import { useChat } from "../../hooks/useChat";
+import { useColumnWidths, useMediaQuery } from "../../hooks/useColumnWidths";
 import { usePreferences } from "../../hooks/usePreferences";
 import { useProjects } from "../../hooks/useProjects";
 import { useToast } from "../../hooks/useToast";
 import type { Prefs } from "../../types";
 import { CanvasPanel } from "./canvas/CanvasPanel";
+import { ColumnDivider } from "./ColumnDivider";
 import { ChatPane } from "./chat/ChatPane";
 import type { WorkingDirControl } from "./chat/WorkingDirPicker";
 import { AccountEntry } from "./preferences/AccountEntry";
@@ -71,6 +73,13 @@ export function Workspace() {
   const current = projects.current;
   const freshDraft = !!current && !!current.draft && !current.generated && chat.messages.length === 0;
 
+  // 三栏宽度：窄屏（上下堆叠）时不使用拖动后的像素宽度
+  const rowRef = useRef<HTMLDivElement>(null);
+  const stacked = useMediaQuery("(max-width: 759.98px)");
+  const columns = useColumnWidths(rowRef);
+  const sidebarFixed = !stacked && columns.widths.sidebar !== null;
+  const chatFixed = !stacked && columns.widths.chat !== null;
+
   // 策略：生成中禁止切换 / 新建项目
   const handleSelect = (id: string) => {
     if (chat.busy) return;
@@ -126,29 +135,58 @@ export function Workspace() {
       aria-label="Mainline：AI 设计工作台"
       className="flex h-full w-full flex-col overflow-hidden bg-white"
     >
-      <div className="flex min-h-0 flex-[1_1_0px] max-[760px]:flex-col">
-        <ProjectSidebar
-          projects={projects.projects}
-          activeId={projects.activeId}
-          onSelect={handleSelect}
-          onCreate={handleCreate}
-          footer={<AccountEntry prefs={prefs} onSave={handleSaveSettings} />}
+      <div ref={rowRef} className="flex min-h-0 flex-[1_1_0px] max-[760px]:flex-col">
+        {/* 默认宽度与未拖动前的布局一致；拖动后改用保存的像素宽度（窄屏堆叠时不生效） */}
+        <div
+          data-column="sidebar"
+          style={sidebarFixed ? { width: columns.widths.sidebar ?? undefined } : undefined}
+          className={
+            sidebarFixed
+              ? "flex min-w-0 flex-none"
+              : "flex w-[268px] min-w-0 flex-none max-[1120px]:w-[232px] max-[760px]:w-full"
+          }
+        >
+          <ProjectSidebar
+            projects={projects.projects}
+            activeId={projects.activeId}
+            onSelect={handleSelect}
+            onCreate={handleCreate}
+            footer={<AccountEntry prefs={prefs} onSave={handleSaveSettings} />}
+          />
+        </div>
+        <ColumnDivider
+          kind="sidebar"
+          label="调整项目栏宽度"
+          active={columns.dragging === "sidebar"}
+          handlers={columns.handlersFor("sidebar")}
         />
-        <ChatPane
-          projectId={current?.id ?? null}
-          messages={chat.messages}
-          thinking={chat.thinking}
-          reasoning={chat.reasoning}
-          fresh={freshDraft}
-          canSend={!chat.busy && current !== null}
-          busy={chat.busy}
-          textareaRef={promptRef}
-          onSend={handleSend}
-          onStop={chat.stop}
-          onRetry={handleRetry}
-          notify={toast.show}
-          agentControl={agentControl}
-          workingDir={workingDir}
+        <div
+          data-column="chat"
+          style={chatFixed ? { flex: `0 0 ${columns.widths.chat}px` } : undefined}
+          className={chatFixed ? "flex min-w-0 flex-none" : "flex min-w-0 flex-[1_1_0px]"}
+        >
+          <ChatPane
+            projectId={current?.id ?? null}
+            messages={chat.messages}
+            thinking={chat.thinking}
+            reasoning={chat.reasoning}
+            fresh={freshDraft}
+            canSend={!chat.busy && current !== null}
+            busy={chat.busy}
+            textareaRef={promptRef}
+            onSend={handleSend}
+            onStop={chat.stop}
+            onRetry={handleRetry}
+            notify={toast.show}
+            agentControl={agentControl}
+            workingDir={workingDir}
+            />
+          </div>
+        <ColumnDivider
+          kind="canvas"
+          label="调整对话栏宽度"
+          active={columns.dragging === "canvas"}
+          handlers={columns.handlersFor("canvas")}
         />
         <CanvasPanel
           project={projects.current}
