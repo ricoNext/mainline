@@ -1,7 +1,10 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useState, type ClipboardEvent, type RefObject } from "react";
 import { AgentPicker, type AgentControl } from "../../../components/AgentPicker";
+import { pickAttachmentPaths } from "../../../daemon/dialog";
+import { useAttachments } from "../../../hooks/useAttachments";
 import { Icon } from "../../../icons";
-import type { ChatMessage } from "../../../types";
+import type { ChatAttachment, ChatMessage } from "../../../types";
+import { AttachmentTray } from "./Attachments";
 import { MessageList } from "./MessageList";
 import { WelcomeHome } from "./WelcomeHome";
 import { WorkingDirPicker, type WorkingDirControl } from "./WorkingDirPicker";
@@ -20,7 +23,8 @@ interface ChatPaneProps {
   /** 生成中：输入区把发送按钮换成停止按钮 */
   busy: boolean;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
-  onSend: (text: string) => void;
+  /** 发送文字与已就绪的附件（附件已复制进工作目录） */
+  onSend: (text: string, attachments: ChatAttachment[]) => void;
   onStop: () => void;
   /** 重试上一轮失败的回合（错误卡片上的「重试」） */
   onRetry: () => void;
@@ -57,6 +61,7 @@ export function ChatPane({
         {fresh ? (
           <WelcomeHome
             key={projectId ?? "none"}
+            projectId={projectId}
             canSend={canSend}
             agentControl={agentControl}
             workingDir={workingDir}
@@ -70,10 +75,13 @@ export function ChatPane({
               thinking={thinking}
               reasoning={reasoning}
               resetKey={projectId}
+              projectId={projectId}
               busy={busy}
               onRetry={onRetry}
             />
             <PromptComposer
+              key={projectId ?? "none"}
+              projectId={projectId}
               canSend={canSend}
               busy={busy}
               textareaRef={textareaRef}
@@ -91,10 +99,11 @@ export function ChatPane({
 }
 
 interface PromptComposerProps {
+  projectId: string | null;
   canSend: boolean;
   busy: boolean;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
-  onSend: (text: string) => void;
+  onSend: (text: string, attachments: ChatAttachment[]) => void;
   onStop: () => void;
   agentControl: AgentControl;
   workingDir: WorkingDirControl;
@@ -103,6 +112,7 @@ interface PromptComposerProps {
 
 /** 输入区：输入内容只属于输入框本身，因此由它自己持有 */
 function PromptComposer({
+  projectId,
   canSend,
   busy,
   textareaRef,
@@ -113,6 +123,9 @@ function PromptComposer({
   notify,
 }: PromptComposerProps) {
   const [prompt, setPrompt] = useState("");
+  const staging = useAttachments(projectId);
+  // 附件还在上传时不能发送：否则消息里会缺少尚未就绪的文件
+  const sendable = canSend && !staging.uploading && (prompt.trim().length > 0 || staging.readyCount > 0);
 
   // 输入框自适应高度（与原型 autoGrow 一致）
   useEffect(() => {
@@ -124,14 +137,36 @@ function PromptComposer({
 
   const submit = () => {
     const text = prompt.trim();
-    if (!text || !canSend) return;
+    if (!sendable) return;
     setPrompt("");
-    onSend(text);
+    onSend(text, staging.consume());
+  };
+
+  const attach = async () => {
+    try {
+      staging.addPaths(await pickAttachmentPaths());
+    } catch (err) {
+      notify(`选择附件失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  // 粘贴的图片没有磁盘路径：拦截后按字节保存为附件；纯文字照常粘贴
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData.files);
+    if (files.length === 0) return;
+    e.preventDefault();
+    staging.addFiles(files);
   };
 
   return (
     <div className="flex-none border-t border-border-soft bg-white px-5 pb-5 pt-4 max-[760px]:p-3">
       <div className="flex flex-col gap-2 rounded-lg border border-border bg-white px-3 pb-2.5 pt-3 transition-[border-color,box-shadow] duration-[180ms] ease-out focus-within:border-accent focus-within:shadow-[0_0_0_3px_rgba(26,115,232,.22)]">
+        <AttachmentTray
+          projectId={projectId}
+          items={staging.items}
+          onRemove={staging.remove}
+          onRetry={staging.retry}
+        />
         <label htmlFor="promptInput" className="absolute h-px w-px overflow-hidden [clip:rect(0_0_0_0)]">
           描述你想生成的设计
         </label>
@@ -141,6 +176,7 @@ function PromptComposer({
           ref={textareaRef}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
+          onPaste={handlePaste}
           onKeyDown={(e) => {
             // 输入法组合中（如中文拼音确认候选词）按回车不发送
             if (e.nativeEvent.isComposing) return;
@@ -154,6 +190,15 @@ function PromptComposer({
           className="max-h-[132px] min-h-[46px] w-full resize-none border-0 bg-transparent px-0.5 pt-0.5 text-base leading-[1.55] outline-none placeholder:text-meta"
         />
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={attach}
+            aria-label="添加附件"
+            title="添加附件"
+            className="inline-flex h-[30px] w-[30px] flex-none items-center justify-center rounded-full border border-border bg-white text-fg2 transition-[background-color,border-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm"
+          >
+            <Icon name="plus" size={15} />
+          </button>
           <span className="min-w-0 flex-1" />
           <WorkingDirPicker control={workingDir} notify={notify} variant="pill" />
           <AgentPicker control={agentControl} notify={notify} />
@@ -171,7 +216,7 @@ function PromptComposer({
             <button
               id="sendBtn"
               type="button"
-              disabled={!canSend}
+              disabled={!sendable}
               onClick={submit}
               className="inline-flex h-[34px] flex-none items-center gap-1.5 whitespace-nowrap rounded-md border border-accent bg-accent px-3.5 text-md font-semibold text-white transition-[background-color,border-color,transform] duration-[180ms] ease-out hover:border-accent-hover hover:bg-accent-hover active:scale-[.97] active:bg-accent-press disabled:scale-100 disabled:cursor-not-allowed disabled:border-[#c3d3ea] disabled:bg-[#c3d3ea] disabled:text-white"
             >

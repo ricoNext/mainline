@@ -1,5 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { AgentCatalog, AgentChannel, ChatMessage, Device, ProjectKind } from "../types";
+import type { AgentCatalog, AgentChannel, ChatAttachment, ChatMessage, Device, ProjectKind } from "../types";
 import { settleNarration } from "../narration";
 import { formatToolInput, summarizeToolInput } from "../toolSummary";
 import type { DaemonEvent } from "./events";
@@ -52,6 +52,8 @@ interface StoredMessage {
   events: StoredEvent[] | null;
   /** 写入时刻（毫秒）：用户消息为发送时刻，助手消息为本轮结束时刻 */
   createdAt: number;
+  /** 用户消息随附的附件；助手消息与没有附件的消息为空数组 */
+  attachments?: ChatAttachment[] | null;
 }
 
 export interface ChatResponse {
@@ -72,6 +74,8 @@ export interface ChatOptions {
   effort?: string;
   /** 重试上一轮失败的回合：沿用已记录的用户消息，不再重复写入 */
   retry?: boolean;
+  /** 随消息发送的附件（已复制进工作目录，按用户选择的顺序排列） */
+  attachments?: ChatAttachment[];
 }
 
 /**
@@ -94,8 +98,38 @@ export async function chat(
     model: options.model,
     effort: options.effort,
     retry: options.retry,
+    attachments: options.attachments ?? [],
     channel,
   });
+}
+
+/** 把磁盘上的文件复制进项目工作目录，返回附件（选择器与拖拽） */
+export function importAttachmentPaths(projectId: string, paths: string[]): Promise<ChatAttachment[]> {
+  return invoke<ChatAttachment[]>("import_attachment_paths", { projectId, paths });
+}
+
+/**
+ * 保存粘贴进来的字节（没有磁盘路径）。字节以原始请求体发送，
+ * 项目与文件名放在请求头中；文件名必须是 ASCII（请求头的限制）。
+ */
+export function importAttachmentBytes(projectId: string, fileName: string, bytes: Uint8Array): Promise<ChatAttachment> {
+  return invoke<ChatAttachment>("import_attachment_bytes", bytes, {
+    headers: { "x-project-id": projectId, "x-file-name": fileName },
+  });
+}
+
+const workspaceDirs = new Map<string, Promise<string>>();
+
+/** 项目工作目录的绝对路径（按项目缓存），用来拼出附件缩略图的地址 */
+export function attachmentWorkspaceDir(projectId: string): Promise<string> {
+  let dir = workspaceDirs.get(projectId);
+  if (!dir) {
+    dir = invoke<string>("attachment_workspace_dir", { projectId });
+    // 失败时不缓存，下次还能重试
+    dir.catch(() => workspaceDirs.delete(projectId));
+    workspaceDirs.set(projectId, dir);
+  }
+  return dir;
 }
 
 /** 停止某个项目正在运行的 agent；返回是否确实有正在运行的任务 */
@@ -123,6 +157,11 @@ export function listRecentLinkedDirs(): Promise<string[]> {
   return invoke<string[]>("list_recent_linked_dirs");
 }
 
+/** 用户消息的附件（没有附件时不带这个字段） */
+function attachmentsOf(row: StoredMessage): { attachments?: ChatAttachment[] } {
+  return row.attachments && row.attachments.length > 0 ? { attachments: row.attachments } : {};
+}
+
 /**
  * 把一条已保存消息还原成界面上的消息列表。
  * 带工具事件的助手消息按事件顺序拆成文字气泡和工具行，与运行时的显示一致；
@@ -131,7 +170,7 @@ export function listRecentLinkedDirs(): Promise<string[]> {
 function toChatMessages(row: StoredMessage): ChatMessage[] {
   const events = row.events;
   if (!events || row.role !== "assistant" || !events.some((event) => event.type !== "text")) {
-    return [{ role: row.role, text: row.content }];
+    return [{ role: row.role, text: row.content, ...attachmentsOf(row) }];
   }
   const messages: ChatMessage[] = [];
   // 完成标记之前的文字是过程叙述（收进执行壳），之后的是结论；与实时显示的规则一致
@@ -229,7 +268,7 @@ function toChatMessageList(rows: StoredMessage[], live: boolean): ChatMessage[] 
     const reply = rows[index + 1];
     if (reply?.role !== "assistant") {
       return index === liveUser
-        ? [{ role: "user", text: row.content, startedAt: row.createdAt }]
+        ? [{ role: "user", text: row.content, startedAt: row.createdAt, ...attachmentsOf(row) }]
         : toChatMessages(row);
     }
     // 回合被停止：壳头显示「已停止」，结束时刻即停止时刻（与实时一致）
@@ -238,6 +277,7 @@ function toChatMessageList(rows: StoredMessage[], live: boolean): ChatMessage[] 
       {
         role: "user",
         text: row.content,
+        ...attachmentsOf(row),
         startedAt: row.createdAt,
         updatedAt: reply.createdAt,
         ...(stopped ? { stopped: true } : {}),

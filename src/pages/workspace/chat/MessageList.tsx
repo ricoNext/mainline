@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type WheelEvent } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode, type WheelEvent } from "react";
 import { Icon } from "../../../icons";
+import { SentAttachments } from "./Attachments";
 import { Markdown } from "./Markdown";
 import { TerminalOutput } from "./TerminalOutput";
 import {
@@ -19,6 +20,9 @@ const avatarBase =
 const bubbleBase = "min-w-0 max-w-[84%] wrap-anywhere rounded-[10px] px-3.5 py-2.5 text-md leading-[1.62]";
 const assistantTone = "border border-border-soft bg-surface-warm text-fg";
 
+/** 把当前项目 ID 传给深层的用户气泡（附件缩略图需要它） */
+const SentProjectContext = createContext<string | null>(null);
+
 interface MessageListProps {
   messages: ChatMessage[];
   /** 发送后、尚未收到任何输出时的占位 */
@@ -27,6 +31,8 @@ interface MessageListProps {
   reasoning: boolean;
   /** 切换项目时变化，用来把跟随状态重置为"贴着底部" */
   resetKey: string | null;
+  /** 当前项目：用户消息的附件靠它拼出缩略图地址 */
+  projectId: string | null;
   /** 本轮是否仍在生成中；执行壳据此判断是否还在进行 */
   busy: boolean;
   /** 重试上一轮失败的回合（错误卡片上的「重试」） */
@@ -118,7 +124,7 @@ function renderRows(messages: ChatMessage[], busy: boolean, onRetry: () => void)
  * 消息列表：自己负责滚动。只有用户停在底部时才跟随新输出，用户往上翻看时不抢滚动条。
  * 对齐 OpenDesign 的 stick-to-bottom：意图只由用户动作改变，见 `followScroll.ts`。
  */
-export function MessageList({ messages, thinking, reasoning, resetKey, busy, onRetry }: MessageListProps) {
+export function MessageList({ messages, thinking, reasoning, resetKey, projectId, busy, onRetry }: MessageListProps) {
   const logRef = useRef<HTMLDivElement>(null);
   const intentRef = useRef<FollowIntent>({ following: true, escaped: false });
   const baselineRef = useRef<ScrollSample | null>(null);
@@ -223,7 +229,7 @@ export function MessageList({ messages, thinking, reasoning, resetKey, busy, onR
         className="flex min-h-0 flex-[1_1_0px] flex-col gap-4 overflow-y-auto overscroll-contain px-5 pb-4 pt-5"
       >
         {messages.length === 0 && !thinking && <EmptyHint />}
-        {renderRows(messages, busy, onRetry)}
+        <SentProjectContext.Provider value={projectId}>{renderRows(messages, busy, onRetry)}</SentProjectContext.Provider>
         {thinking && !shellOwnsWait && <ThinkingHint />}
         {reasoning && !shellOwnsWait && <ReasoningHint />}
       </div>
@@ -280,11 +286,16 @@ function Avatar({ role }: { role: ChatMessage["role"] }) {
 
 function Bubble({ message }: { message: ChatMessage }) {
   const isUser = message.role === "user";
+  const projectId = useContext(SentProjectContext);
+  const attachments = message.attachments ?? [];
   return (
     <div className={`flex max-w-full items-start gap-2 ${isUser ? "flex-row-reverse" : ""}`}>
       <Avatar role={message.role} />
       {isUser ? (
-        <div className={`${bubbleBase} whitespace-pre-line bg-accent text-white`}>{message.text}</div>
+        <div className="flex min-w-0 max-w-full flex-col items-end">
+          {attachments.length > 0 && <SentAttachments projectId={projectId} attachments={attachments} />}
+          {message.text && <div className={`${bubbleBase} whitespace-pre-line bg-accent text-white`}>{message.text}</div>}
+        </div>
       ) : (
         <div className={`${bubbleBase} ${assistantTone}`}>
           <Markdown source={message.text} />

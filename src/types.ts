@@ -32,9 +32,24 @@ export interface ToolCall {
   status: "running" | "done" | "error" | "stopped";
 }
 
+/**
+ * 用户随消息发送的附件（与 OpenDesign 的 `ChatAttachment` 一致的形状）。
+ * `path` 是相对项目工作目录的路径，文件已经复制进工作目录，agent 按路径读取。
+ */
+export interface ChatAttachment {
+  path: string;
+  name: string;
+  kind: "image" | "file";
+  size?: number | null;
+  /** 用户挑选的顺序（从 0 开始） */
+  order?: number | null;
+}
+
 export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
+  /** 用户消息随附的附件；没有附件时缺省 */
+  attachments?: ChatAttachment[];
   /** 存在时此消息渲染为工具行，而不是文字气泡 */
   tool?: ToolCall;
   /** 存在时此消息渲染为可折叠的思考过程（默认收起），text 为空 */

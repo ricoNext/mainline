@@ -101,6 +101,10 @@ const MIGRATIONS: &[&str] = &[
         used_at  INTEGER NOT NULL
     );
     "#,
+    // 006：用户消息随附的附件（JSON 数组，相对工作目录的路径；没有附件为 NULL）
+    r#"
+    ALTER TABLE messages ADD COLUMN attachments_json TEXT;
+    "#,
 ];
 
 /// 应用级数据库句柄，以 Tauri managed state 的形式注入。

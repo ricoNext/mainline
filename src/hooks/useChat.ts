@@ -3,7 +3,7 @@ import { chat as requestChat, openChat, stopChat } from "../daemon/api";
 import type { DaemonEvent } from "../daemon/events";
 import { isTurnAnchor, settleNarration } from "../narration";
 import { formatToolInput, summarizeToolInput } from "../toolSummary";
-import type { AgentChannel, ChatMessage, Chats, ToolCall } from "../types";
+import type { AgentChannel, ChatAttachment, ChatMessage, Chats, ToolCall } from "../types";
 
 interface UseChatOptions {
   /** 当前激活的项目 id，没有则为 null */
@@ -349,10 +349,12 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
    * 返回本轮是否成功完成（未出现 error 事件、请求未抛错），供上层决定是否把草稿转为已生成。
    */
   const send = useCallback(
-    async (text: string, options?: { retry?: boolean }): Promise<boolean> => {
-      if (!text || busy || !activeProjectId) return false;
-      const pid = activeProjectId;
+    async (text: string, options?: { retry?: boolean; attachments?: ChatAttachment[] }): Promise<boolean> => {
       const retry = options?.retry === true;
+      const attachments = options?.attachments ?? [];
+      // 文字与附件至少有一样；重试时文字沿用库里的记录（可能为空，只有附件）
+      if ((!text && attachments.length === 0 && !retry) || busy || !activeProjectId) return false;
+      const pid = activeProjectId;
 
       setBusy(true);
       if (retry) {
@@ -360,14 +362,23 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
         markRetryStart(pid);
       } else {
         // 用户消息的发送时刻是本轮执行壳计时的起点（与 CLI 首个事件到达时刻无关）
-        append(pid, { role: "user", text, startedAt: Date.now() });
+        append(pid, {
+          role: "user",
+          text,
+          startedAt: Date.now(),
+          ...(attachments.length > 0 ? { attachments } : {}),
+        });
       }
       setThinking(true);
 
       const turn = createTurnHandler(pid);
       let succeeded = false;
       try {
-        const res = await requestChat(text, { projectId: pid, agent, model, effort, retry }, turn.handle);
+        const res = await requestChat(
+          text,
+          { projectId: pid, agent, model, effort, retry, attachments },
+          turn.handle,
+        );
         console.log("[chat] agent 返回：", res);
         // 兜底：完全没有收到任何事件时，用 invoke 的最终返回值补一条回复
         if (!turn.state.sawAnyEvent && res.content) {

@@ -8,7 +8,7 @@ import { useColumnWidths, useMediaQuery } from "../../hooks/useColumnWidths";
 import { usePreferences } from "../../hooks/usePreferences";
 import { useProjects } from "../../hooks/useProjects";
 import { useToast } from "../../hooks/useToast";
-import type { Prefs } from "../../types";
+import type { ChatAttachment, Prefs } from "../../types";
 import { CanvasPanel } from "./canvas/CanvasPanel";
 import { ColumnDivider } from "./ColumnDivider";
 import { ChatPane } from "./chat/ChatPane";
@@ -98,13 +98,15 @@ export function Workspace() {
   };
 
   // 发送：首轮成功后，草稿项目按内容命名并转为已生成（与原型一致）
-  const handleSend = async (text: string) => {
+  const handleSend = async (text: string, attachments: ChatAttachment[]) => {
     const id = current?.id;
     if (!id) return;
     const wasDraft = !!current?.draft;
-    const kind = detectKind(text);
-    const name = makeProjectName(text, kind);
-    const ok = await chat.send(text);
+    // 只发附件时，项目名以附件名为依据
+    const basis = text || attachments.map((item) => item.name).join(" ");
+    const kind = detectKind(basis);
+    const name = makeProjectName(basis, kind);
+    const ok = await chat.send(text, { attachments });
     if (!ok) return;
     projects.finishGeneration(id, { kind, name });
     if (wasDraft) toast.show(`已生成：${name}`);

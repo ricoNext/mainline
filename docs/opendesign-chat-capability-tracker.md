@@ -212,10 +212,24 @@ OpenDesign 已经是完整的会话系统，包括运行生命周期管理、多
 
 ## P1：输入体验与扩展性
 
-- [ ] `C-10` 附件
+- [x] `C-10` 附件
   - OpenDesign：`ChatAttachment`，`runtime/chat/attachment.ts`，
-    `ComposerPlusMenu.tsx`
-  - Mainline 现状：`WelcomeHome.tsx` 的附件按钮只弹出"原型示意"提示
+    `ComposerPlusMenu.tsx`，`server.ts` 中的 `uniqueUploadFileName` 与 `handleProjectUpload`，
+    `chat-prompt-inputs.ts` 中的 `formatProjectAttachmentHint`
+  - Mainline 现状（已完成）：附件复制到项目工作目录根下（与 OpenDesign 一致），同名时在扩展名
+    前追加 `-N`；类型由扩展名与 MIME 判断；单个文件上限 200MB。欢迎区与输入区的「+」按钮
+    选择文件，支持拖入窗口与粘贴图片（粘贴的图片没有磁盘路径，按字节保存）。上传最多 4 个并发，
+    失败项显示「重试」，可移除。发送时只带已就绪的附件，并按添加顺序（`order`）以相对路径写入
+    本轮指令段（位于用户请求之后），附带“第一个附件”等指代的映射说明。发送后的用户消息上方
+    显示附件卡片；附件存入 `messages.attachments_json`（迁移 006），历史回放时同样提示 agent。
+  - 与 OpenDesign 的差异：
+    - 每个请求只上传一个文件（OpenDesign 每次最多 12 个）；上传字节时文件名必须是 ASCII
+      （请求头的限制）。
+    - 发送时失败的附件不会被带走，仍留在输入区，便于重试或移除。
+    - 目前只有 Rust 单元测试与无头 Chrome 的界面验证；尚未用真实 agent 实测读取附件。
+  - 验证：`cargo test --lib` 82 项通过（新增附件与历史的测试），`tsc --noEmit` 通过，无头 Chrome
+    验证选择文件、上传失败与重试、粘贴图片、托盘计数、发送参数（仅成功项）、仅附件发送、
+    发送后的附件卡片与历史显示
   - 目标：支持选择文件、图片并随消息发送
 
 - [ ] `C-11` `@` 引用与选区引用
@@ -321,7 +335,7 @@ OpenDesign 已经是完整的会话系统，包括运行生命周期管理、多
 | --- | --- | --- |
 | P0 | 9 | 9 |
 | P0 补充 | 8 | 8 |
-| P1 | 6 | 0 |
+| P1 | 6 | 1 |
 | P1 补充 | 1 | 1 |
 | P2 | 7 | 0 |
 | P2 补充 | 1 | 0 |
@@ -371,6 +385,10 @@ OpenDesign 已经是完整的会话系统，包括运行生命周期管理、多
   每轮经 `--add-dir` 挂载并在指令段中说明；“最近使用”跨项目保存，最多 5 条；欢迎区与输入区
   提供选择器。验证：`cargo test --lib` 72 项通过，`tsc --noEmit` 通过，无头 Chrome 验证选择、
   最近使用、移除与系统目录被拒绝的提示；CodeBuddy 实测读取与续传换目录。
+- 2026-12-21：`C-10` 附件标记为完成：附件复制到项目工作目录（同名加 `-N`，上限 200MB），
+  选择、拖入与粘贴三种入口，上传并发 4，失败可重试；发送时以相对路径写入指令段，历史入库
+  （迁移 006，`messages.attachments_json`）。验证：`cargo test --lib` 82 项通过，`tsc --noEmit`
+  通过，无头 Chrome 验证托盘状态、粘贴、发送参数与历史卡片。
 
 ## 维护说明
 

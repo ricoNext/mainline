@@ -1,19 +1,26 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { AgentPicker, type AgentControl } from "../../../components/AgentPicker";
+import { pickAttachmentPaths } from "../../../daemon/dialog";
+import { useAttachments } from "../../../hooks/useAttachments";
 import { Icon } from "../../../icons";
+import type { ChatAttachment } from "../../../types";
+import { AttachmentTray } from "./Attachments";
 import { WorkingDirPicker, type WorkingDirControl } from "./WorkingDirPicker";
 
 const homeIcoCls =
   "inline-flex h-[34px] w-[34px] flex-none items-center justify-center rounded-full border border-border bg-white text-fg2 transition-[background-color,border-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm active:bg-accent-soft";
 
 interface WelcomeHomeProps {
+  /** 当前项目（附件保存到它的工作目录） */
+  projectId: string | null;
   /** 是否允许发送（生成中为 false） */
   canSend: boolean;
   /** 供应商 / 模型 / 推理强度控件（与项目对话输入区共用） */
   agentControl: AgentControl;
   /** 工作目录（项目级，与项目对话输入区共用） */
   workingDir: WorkingDirControl;
-  onSend: (text: string) => void;
+  /** 发送文字与已就绪的附件 */
+  onSend: (text: string, attachments: ChatAttachment[]) => void;
   /** 由页面提供的提示能力 */
   notify: (message: string) => void;
 }
@@ -22,9 +29,10 @@ interface WelcomeHomeProps {
  * 新建对话欢迎区：草稿项目且尚无消息时展示（与原型 homeView 一致）。
  * 输入内容只属于本组件；切换项目时由外层 key 重新挂载，从而清空输入。
  */
-export function WelcomeHome({ canSend, agentControl, workingDir, onSend, notify }: WelcomeHomeProps) {
+export function WelcomeHome({ projectId, canSend, agentControl, workingDir, onSend, notify }: WelcomeHomeProps) {
   const [value, setValue] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const staging = useAttachments(projectId);
 
   // 输入框自适应高度（与原型 autoGrowHome 一致，最高 180px）
   useEffect(() => {
@@ -34,13 +42,30 @@ export function WelcomeHome({ canSend, agentControl, workingDir, onSend, notify 
     el.style.height = Math.min(el.scrollHeight, 180) + "px";
   }, [value]);
 
-  const canSubmit = canSend && value.trim().length > 0;
+  // 附件还在上传时不能发送
+  const canSubmit = canSend && !staging.uploading && (value.trim().length > 0 || staging.readyCount > 0);
 
   const submit = () => {
     const text = value.trim();
-    if (!text || !canSend) return;
+    if (!canSubmit) return;
     setValue("");
-    onSend(text);
+    onSend(text, staging.consume());
+  };
+
+  const attach = async () => {
+    try {
+      staging.addPaths(await pickAttachmentPaths());
+    } catch (err) {
+      notify(`选择附件失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  // 粘贴的图片没有磁盘路径：拦截后按字节保存为附件；纯文字照常粘贴
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData.files);
+    if (files.length === 0) return;
+    e.preventDefault();
+    staging.addFiles(files);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -63,6 +88,11 @@ export function WelcomeHome({ canSend, agentControl, workingDir, onSend, notify 
       <p className="mb-0 mt-2.5 text-center text-sm text-muted">好的作品，从这里开始</p>
 
       <div className="mt-8 w-[min(680px,100%)] rounded-2xl border border-border-soft bg-white shadow-[0_1px_2px_rgba(16,24,40,.04),0_2px_8px_rgba(16,24,40,.05)] transition-[border-color,box-shadow] duration-[180ms] ease-out focus-within:border-border focus-within:shadow-[0_2px_4px_rgba(16,24,40,.05),0_6px_18px_rgba(16,24,40,.08)] max-[760px]:mt-6 max-[560px]:rounded-[14px]">
+        {staging.items.length > 0 && (
+          <div className="px-4 pt-4">
+            <AttachmentTray projectId={projectId} items={staging.items} onRemove={staging.remove} onRetry={staging.retry} />
+          </div>
+        )}
         <label htmlFor="homeInput" className="absolute h-px w-px overflow-hidden [clip:rect(0_0_0_0)]">
           描述你想创作的内容
         </label>
@@ -74,6 +104,7 @@ export function WelcomeHome({ canSend, agentControl, workingDir, onSend, notify 
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           spellCheck={false}
           placeholder="把我的笔记变成演示文稿"
           className="block min-h-[76px] max-h-[180px] w-full resize-none border-0 bg-transparent px-5 pb-2 pt-[18px] text-lg leading-[1.55] text-fg outline-none placeholder:text-meta max-[560px]:px-4 max-[560px]:pb-1.5 max-[560px]:pt-3.5 max-[560px]:text-base"
@@ -85,7 +116,7 @@ export function WelcomeHome({ canSend, agentControl, workingDir, onSend, notify 
             className={homeIcoCls}
             aria-label="添加附件"
             title="添加附件"
-            onClick={() => notify("添加附件（原型示意）")}
+            onClick={attach}
           >
             <Icon name="plus" size={16} />
           </button>

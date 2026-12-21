@@ -10,6 +10,7 @@
 //!   事件通过 `Channel<DaemonEvent>` 实时推送：start → agent* → (error) → end
 //!   `agent`：`claude`（默认，Claude Code）| `codebuddy`（CodeBuddy Code）
 
+pub(crate) mod attachments;
 mod catalog;
 mod chat_protocol;
 mod claude;
@@ -21,6 +22,8 @@ mod sessions;
 
 pub use live::LiveRuns;
 pub use sessions::RunningSessions;
+
+use std::path::PathBuf;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,6 +52,18 @@ pub fn health_payload() -> Value {
 #[tauri::command]
 pub fn health() -> Value {
     health_payload()
+}
+
+/// 项目的工作目录：`app_data/workspaces/<项目 ID>`，不存在时创建。agent 的工作目录与附件都在这里。
+pub(crate) fn workspace_dir(app: &tauri::AppHandle, project_id: &str) -> Result<PathBuf, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("无法定位应用数据目录：{err}"))?;
+    let workspace = data_dir.join("workspaces").join(project_id);
+    std::fs::create_dir_all(&workspace)
+        .map_err(|err| format!("创建工作区失败（{}）：{err}", workspace.display()))?;
+    Ok(workspace)
 }
 
 /// 渠道归一化：claude（默认）| codebuddy（含短别名 cbc）
@@ -122,9 +137,13 @@ pub async fn chat(
     effort: Option<String>,
     channel: Channel<DaemonEvent>,
     retry: Option<bool>,
+    attachments: Option<Vec<attachments::Attachment>>,
 ) -> Result<Value, String> {
     let message = message.trim();
-    if message.is_empty() {
+    let retry = retry.unwrap_or(false);
+    let requested = attachments.unwrap_or_default();
+    // 允许只发附件不写文字；重试时消息内容沿用库里的记录
+    if message.is_empty() && requested.is_empty() && !retry {
         return Err("message is required".to_string());
     }
     // 项目 ID 会参与工作目录路径拼接，先做校验
@@ -145,13 +164,7 @@ pub async fn chat(
     let conversation_id = project_id.as_str();
 
     // 按项目隔离的工作目录：同一项目的会话才能续传
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|err| format!("无法定位应用数据目录：{err}"))?;
-    let workspace = data_dir.join("workspaces").join(&project_id);
-    std::fs::create_dir_all(&workspace)
-        .map_err(|err| format!("创建工作区失败（{}）：{err}", workspace.display()))?;
+    let workspace = workspace_dir(&app, &project_id)?;
     let cwd_key = workspace.display().to_string();
     eprintln!("[mainline-daemon] chat workspace: {cwd_key} (agent={agent_id})");
 
@@ -182,6 +195,11 @@ pub async fn chat(
     // 挂载参数放在 CLI 固定参数之后、模型参数之后；续传与新会话都会带上
     extra_args.extend(linked_dirs::add_dir_args(&linked));
     let linked_hint = linked_dirs::prompt_hint(&linked);
+    // 附件：发送前重新校验（仍在工作目录内且文件存在）；重试时由下方从库里读取原消息的附件
+    let attached = if retry { Vec::new() } else { attachments::existing(&workspace, &requested) };
+    if !retry && message.is_empty() && attached.is_empty() {
+        return Err("message is required".to_string());
+    }
     let mut plan = sessions::plan_session(
         stored.as_ref(),
         &model_key,
@@ -201,7 +219,6 @@ pub async fn chat(
     // 续传时从游标之后开始；新会话没有上下文，从头补全。
     // 重试：用户消息已经在库里（上一轮失败时写入），这里不再写一遍，只复用它的序号。
     // 写入用户消息与登记进行中的回合在同一把锁里完成：页面随时打开都能看到一致的状态。
-    let retry = retry.unwrap_or(false);
     let (user_seq, run) = live.start(conversation_id, channel, || {
         if retry {
             let seq = with_db(&db, |conn| history::retry_target_seq(conn, conversation_id, message)).flatten();
@@ -211,10 +228,16 @@ pub async fn chat(
             Ok(seq)
         } else {
             Ok(with_db(&db, |conn| {
-                history::insert_message(conn, conversation_id, "user", None, message, sessions::now_ms())
+                history::insert_user_message(conn, conversation_id, message, &attached, sessions::now_ms())
             }))
         }
     })?;
+    // 本轮附件：新消息用刚校验过的列表；重试沿用库里该条用户消息的附件
+    let attached = match (retry, user_seq) {
+        (true, Some(seq)) => with_db(&db, |conn| history::attachments_at(conn, conversation_id, seq)).unwrap_or_default(),
+        _ => attached,
+    };
+    let attachment_hint = attachments::prompt_hint(&attached);
     let mut base = history_base(&plan, stored.as_ref());
     let mut prompt = build_prompt_for(&db, conversation_id, base, user_seq, message);
 
@@ -232,6 +255,7 @@ pub async fn chat(
     let mut result = run_agent(
         agent_id, &prompt, &workspace, &plan, &extra_args, &run, &saw_text, &recorded, &cancel, &turn_key,
         &linked_hint,
+        &attachment_hint,
     )
     .await;
 
@@ -250,6 +274,7 @@ pub async fn chat(
         result = run_agent(
             agent_id, &prompt, &workspace, &plan, &extra_args, &run, &saw_text, &recorded, &cancel, &turn_key,
             &linked_hint,
+            &attachment_hint,
         )
         .await;
     }
@@ -362,10 +387,15 @@ async fn run_agent(
     cancel: &CancellationToken,
     turn_key: &str,
     linked_hint: &str,
+    attachment_hint: &str,
 ) -> Result<RunResult, String> {
     // 每轮的指令段：工作目录说明在前（与 OpenDesign 一致，位于用户请求之前），
-    // 然后是用户消息，最后是本轮的完成标记指令（稳定的系统提示词已经通过参数传入）
-    let message = format!("{linked_hint}{message}\n\n{}", chat_protocol::turn_instruction(turn_key));
+    // 然后是用户消息，附件列表紧随其后（与 OpenDesign 的 `projectAttachmentReferences` 位置一致），
+    // 最后是本轮的完成标记指令（稳定的系统提示词已经通过参数传入）
+    let message = format!(
+        "{linked_hint}{message}{attachment_hint}\n\n{}",
+        chat_protocol::turn_instruction(turn_key)
+    );
     // 扫描器：剥掉正文里的完成标记，并在第一次看到它时发出 Done 分界
     let scanner = Mutex::new(chat_protocol::DoneScanner::new(turn_key));
 

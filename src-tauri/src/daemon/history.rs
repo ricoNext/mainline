@@ -9,6 +9,7 @@
 use rusqlite::{Connection, Row, params};
 use serde::Serialize;
 
+use super::attachments::Attachment;
 use super::events::{self, StoredEvent};
 use super::sessions::{self, StoredSession};
 
@@ -23,6 +24,8 @@ pub struct HistoryMessage {
     pub events: Option<Vec<StoredEvent>>,
     /// 写入时刻（毫秒）：用户消息是发送时刻，助手消息是本轮结束时刻，用于还原每轮的耗时
     pub created_at: i64,
+    /// 用户消息随附的附件；没有附件时为空
+    pub attachments: Vec<Attachment>,
 }
 
 /// 写入一条消息，返回它在对话内分配到的序号。
@@ -34,9 +37,26 @@ pub fn insert_message(
     content: &str,
     now: i64,
 ) -> rusqlite::Result<i64> {
-    insert_row(conn, conversation_id, role, agent, content, None, now)
+    insert_row(conn, conversation_id, role, agent, content, None, None, now)
 }
 
+/// 写入用户消息及其附件（没有附件时不写入列）。
+pub fn insert_user_message(
+    conn: &Connection,
+    conversation_id: &str,
+    content: &str,
+    attachments: &[Attachment],
+    now: i64,
+) -> rusqlite::Result<i64> {
+    let attachments_json = if attachments.is_empty() {
+        None
+    } else {
+        serde_json::to_string(attachments).ok()
+    };
+    insert_row(conn, conversation_id, "user", None, content, None, attachments_json.as_deref(), now)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn insert_row(
     conn: &Connection,
     conversation_id: &str,
@@ -44,13 +64,14 @@ fn insert_row(
     agent: Option<&str>,
     content: &str,
     events_json: Option<&str>,
+    attachments_json: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<i64> {
     conn.query_row(
-        "INSERT INTO messages (id, conversation_id, seq, role, agent, content, events_json, created_at)
+        "INSERT INTO messages (id, conversation_id, seq, role, agent, content, events_json, attachments_json, created_at)
          VALUES (?1, ?2,
                  (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conversation_id = ?2),
-                 ?3, ?4, ?5, ?6, ?7)
+                 ?3, ?4, ?5, ?6, ?7, ?8)
          RETURNING seq",
         params![
             uuid::Uuid::new_v4().to_string(),
@@ -59,13 +80,24 @@ fn insert_row(
             agent,
             content,
             events_json,
+            attachments_json,
             now
         ],
         |row| row.get(0),
     )
 }
 
-/// 把一行查询结果转成 `HistoryMessage`。事件 JSON 损坏时只记录日志，降级为纯文字消息。
+/// 读取某条用户消息的附件（重试时沿用原消息的附件，不重复上传）。
+pub fn attachments_at(conn: &Connection, conversation_id: &str, seq: i64) -> rusqlite::Result<Vec<Attachment>> {
+    let json: Option<String> = conn.query_row(
+        "SELECT attachments_json FROM messages WHERE conversation_id = ?1 AND seq = ?2",
+        params![conversation_id, seq],
+        |row| row.get(0),
+    )?;
+    Ok(json.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default())
+}
+
+/// 把一行查询结果转成 `HistoryMessage`。事件 / 附件 JSON 损坏时只记录日志，降级为没有它的消息。
 fn from_row(row: &Row<'_>) -> rusqlite::Result<HistoryMessage> {
     let events_json: Option<String> = row.get(3)?;
     let events = events_json.and_then(|json| match serde_json::from_str::<Vec<StoredEvent>>(&json) {
@@ -75,12 +107,23 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<HistoryMessage> {
             None
         }
     });
+    let attachments_json: Option<String> = row.get(5)?;
+    let attachments = attachments_json
+        .and_then(|json| match serde_json::from_str::<Vec<Attachment>>(&json) {
+            Ok(list) => Some(list),
+            Err(err) => {
+                eprintln!("[mainline-daemon] 无法解析消息附件：{err}");
+                None
+            }
+        })
+        .unwrap_or_default();
     Ok(HistoryMessage {
         role: row.get(0)?,
         agent: row.get(1)?,
         content: row.get(2)?,
         events,
         created_at: row.get(4)?,
+        attachments,
     })
 }
 
@@ -92,7 +135,7 @@ pub fn load_between(
     before: i64,
 ) -> rusqlite::Result<Vec<HistoryMessage>> {
     let mut stmt = conn.prepare(
-        "SELECT role, agent, content, events_json, created_at FROM messages
+        "SELECT role, agent, content, events_json, created_at, attachments_json FROM messages
          WHERE conversation_id = ?1 AND seq > ?2 AND seq < ?3
          ORDER BY seq ASC",
     )?;
@@ -103,7 +146,7 @@ pub fn load_between(
 /// 读取对话内的全部消息，按序号升序（用于启动或切换项目时恢复界面）。
 pub fn load_all(conn: &Connection, conversation_id: &str) -> rusqlite::Result<Vec<HistoryMessage>> {
     let mut stmt = conn.prepare(
-        "SELECT role, agent, content, events_json, created_at FROM messages
+        "SELECT role, agent, content, events_json, created_at, attachments_json FROM messages
          WHERE conversation_id = ?1
          ORDER BY seq ASC",
     )?;
@@ -127,6 +170,10 @@ pub fn build_prompt(history: &[HistoryMessage], message: &str) -> String {
             (role, _) => prompt.push_str(&format!("## {role}\n")),
         }
         prompt.push_str(item.content.trim());
+        if !item.attachments.is_empty() {
+            let paths: Vec<String> = item.attachments.iter().map(|a| format!("`{}`", a.path)).collect();
+            prompt.push_str(&format!("\n（附件：{}）", paths.join("、")));
+        }
         prompt.push_str("\n\n");
     }
     prompt.push_str("## user（当前消息）\n");
@@ -147,7 +194,7 @@ pub fn record_failure(
     events_json: &str,
     now: i64,
 ) -> rusqlite::Result<()> {
-    insert_row(conn, conversation_id, "assistant", Some(agent), "", Some(events_json), now)?;
+    insert_row(conn, conversation_id, "assistant", Some(agent), "", Some(events_json), None, now)?;
     Ok(())
 }
 
@@ -197,6 +244,7 @@ pub fn record_reply(
         Some(agent),
         content,
         events_json,
+        None,
         now,
     )?;
     sessions::save_session(&tx, conversation_id, agent, &session, now)?;
@@ -263,13 +311,14 @@ mod tests {
         assert_eq!(
             all,
             vec![
-                HistoryMessage { role: "user".into(), agent: None, content: "u1".into(), events: None, created_at: 1 },
+                HistoryMessage { role: "user".into(), agent: None, content: "u1".into(), events: None, created_at: 1, attachments: Vec::new() },
                 HistoryMessage {
                     role: "assistant".into(),
                     agent: Some("codebuddy".into()),
                     content: "a1".into(),
                     events: None,
                     created_at: 2,
+                    attachments: Vec::new(),
                 },
             ]
         );
@@ -284,13 +333,14 @@ mod tests {
     #[test]
     fn build_prompt_marks_history_roles_and_agents() {
         let history = vec![
-            HistoryMessage { role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1 },
+            HistoryMessage { role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1, attachments: Vec::new() },
             HistoryMessage {
                 role: "assistant".into(),
                 agent: Some("codebuddy".into()),
                 content: "第一答\n".into(),
                 events: None,
                 created_at: 2,
+                attachments: Vec::new(),
             },
         ];
         let prompt = build_prompt(&history, "第二问");
@@ -401,8 +451,9 @@ mod tests {
             content: String::new(),
             events: Some(vec![StoredEvent::Error { message: "boom".into() }]),
             created_at: 2,
+            attachments: Vec::new(),
         };
-        let question = HistoryMessage { role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1 };
+        let question = HistoryMessage { role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1, attachments: Vec::new() };
 
         // 只有失败记录时，提示词就是当前消息本身
         assert_eq!(build_prompt(std::slice::from_ref(&failed), "第二问"), "第二问");
@@ -411,5 +462,43 @@ mod tests {
         let prompt = build_prompt(&[question, failed], "第二问");
         assert!(prompt.contains("## user\n第一问"));
         assert!(!prompt.contains("## assistant"));
+    }
+
+    fn attachment(path: &str) -> Attachment {
+        Attachment {
+            path: path.into(),
+            name: path.into(),
+            kind: crate::daemon::attachments::AttachmentKind::File,
+            size: Some(4),
+            order: None,
+        }
+    }
+
+    #[test]
+    fn user_attachments_round_trip_through_the_database() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        crate::projects::seed_conversation_for_test(&conn, "p1");
+        let seq = insert_user_message(&conn, "p1", "看看这个", &[attachment("brief.md")], 1).unwrap();
+        insert_user_message(&conn, "p1", "没有附件", &[], 2).unwrap();
+
+        let all = load_all(&conn, "p1").unwrap();
+        assert_eq!(all[0].attachments, vec![attachment("brief.md")]);
+        assert!(all[1].attachments.is_empty());
+        assert_eq!(attachments_at(&conn, "p1", seq).unwrap(), vec![attachment("brief.md")]);
+    }
+
+    #[test]
+    fn replayed_history_mentions_the_attachments_of_earlier_turns() {
+        let history = vec![HistoryMessage {
+            role: "user".into(),
+            agent: None,
+            content: "参考这个".into(),
+            events: None,
+            created_at: 1,
+            attachments: vec![attachment("brief.md"), attachment("hero.png")],
+        }];
+        let prompt = build_prompt(&history, "继续");
+        assert!(prompt.contains("## user\n参考这个\n（附件：`brief.md`、`hero.png`）\n\n"));
     }
 }
