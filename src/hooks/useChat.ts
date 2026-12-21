@@ -118,7 +118,9 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
       if (start < 0) return prev;
       const turn = list.slice(start + 1);
       const settled = doneSeen ? turn : settleNarration(turn);
-      const next = [...list.slice(0, start), { ...list[start], updatedAt: Date.now() }, ...settled];
+      // 已停止的回合：结束时刻已在停止时定格，不再覆盖
+      const endedAt = list[start].stopped ? list[start].updatedAt : Date.now();
+      const next = [...list.slice(0, start), { ...list[start], updatedAt: endedAt }, ...settled];
       return { ...prev, [projectId]: next };
     });
   }, []);
@@ -130,6 +132,28 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
     },
     [append],
   );
+
+  /**
+   * 回合被用户停止：最近的回合起点标记为已停止，秒数定格在此刻；
+   * 仍在运行的工具标记为已停止（中性显示，不是失败）。
+   */
+  const markTurnStopped = useCallback((projectId: string) => {
+    setChats((prev) => {
+      const list = prev[projectId] ?? [];
+      let start = list.length - 1;
+      while (start >= 0 && !isTurnAnchor(list[start])) start -= 1;
+      if (start < 0) return prev;
+      const now = Date.now();
+      const next = list.map((message, index) => {
+        if (index === start) return { ...message, stopped: true, updatedAt: now };
+        if (index > start && message.tool?.status === "running") {
+          return { ...message, tool: { ...message.tool, status: "stopped" as const }, updatedAt: now };
+        }
+        return message;
+      });
+      return { ...prev, [projectId]: next };
+    });
+  }, []);
 
   /** 重试开始：错误卡片成为本轮的起点，执行壳从此刻开始计时 */
   const markRetryStart = useCallback((projectId: string) => {
@@ -200,27 +224,6 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
             ...prev,
             [projectId]: [...list, { role: "assistant", text: delta, narration, startedAt: now, updatedAt: now }],
           };
-        });
-      };
-
-      const appendNote = (message: string) => {
-        setChats((prev) => {
-          const list = prev[projectId] ?? [];
-          const last = list[list.length - 1];
-          if (
-            last &&
-            last.role === "assistant" &&
-            !last.tool &&
-            !last.error &&
-            last.thinking === undefined &&
-            !last.narration
-          ) {
-            return {
-              ...prev,
-              [projectId]: [...list.slice(0, -1), { ...last, text: `${last.text}\n\n${message}` }],
-            };
-          }
-          return { ...prev, [projectId]: [...list, { role: "assistant", text: message }] };
         });
       };
 
@@ -295,7 +298,8 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
             console.log("[chat] end · artifactPaths:", event.data.artifactPaths, event.data);
             if (event.data.status === "cancelled") {
               state.cancelled = true;
-              appendNote("（已停止生成）");
+              // 停止的状态由执行壳头表达（「已停止」），不再在正文末尾追加说明
+              markTurnStopped(projectId);
             }
             onEnd?.();
             break;
@@ -304,7 +308,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
 
       return { handle, state };
     },
-    [append, appendError, finishTool, touchProcess, narrateTurn],
+    [append, appendError, finishTool, touchProcess, narrateTurn, markTurnStopped],
   );
 
   // 激活项目时从本地数据库恢复历史消息；若有进行中的回合，接管它并回放已错过的事件（C-09）

@@ -32,7 +32,7 @@ use tauri::Manager;
 use tauri::ipc::Channel;
 use tokio_util::sync::CancellationToken;
 
-use crate::storage;
+use crate::{linked_dirs, projects, storage};
 use events::{DaemonEvent, RunResult, StoredEvent, new_run_id};
 use live::Run;
 use sessions::{SessionPlan, StoredSession};
@@ -132,7 +132,7 @@ pub async fn chat(
 
     let agent_id = resolve_agent_id(agent)?;
     // 模型 / 推理强度必须在该渠道的目录内，否则在启动 CLI 前拒绝
-    let extra_args = catalog::cli_args(agent_id, model.as_deref(), effort.as_deref()).await?;
+    let mut extra_args = catalog::cli_args(agent_id, model.as_deref(), effort.as_deref()).await?;
     // 会话身份里的模型：未指定时记为 "default"，与前端约定一致
     let model_key = model
         .as_deref()
@@ -164,19 +164,24 @@ pub async fn chat(
 
     // 读取会话记录。数据库失败不影响对话本身，降级为新会话并记录日志。
     let now = sessions::now_ms();
-    let stored = {
+    let (stored, linked) = {
         let conn = db.connection();
         if let Err(err) = sessions::ensure_conversation(&conn, conversation_id, &project_id, now) {
             eprintln!("[mainline-daemon] ensure_conversation failed: {err}");
         }
-        match sessions::load_session(&conn, conversation_id, agent_id) {
+        let stored = match sessions::load_session(&conn, conversation_id, agent_id) {
             Ok(stored) => stored,
             Err(err) => {
                 eprintln!("[mainline-daemon] load_session failed: {err}");
                 None
             }
-        }
+        };
+        // 项目的本地工作目录：每轮重新校验，经 `--add-dir` 挂载，并把说明放进本轮指令
+        (stored, projects::load_linked_dirs(&conn, &project_id))
     };
+    // 挂载参数放在 CLI 固定参数之后、模型参数之后；续传与新会话都会带上
+    extra_args.extend(linked_dirs::add_dir_args(&linked));
+    let linked_hint = linked_dirs::prompt_hint(&linked);
     let mut plan = sessions::plan_session(
         stored.as_ref(),
         &model_key,
@@ -226,6 +231,7 @@ pub async fn chat(
     let turn_key = chat_protocol::new_turn_key();
     let mut result = run_agent(
         agent_id, &prompt, &workspace, &plan, &extra_args, &run, &saw_text, &recorded, &cancel, &turn_key,
+        &linked_hint,
     )
     .await;
 
@@ -243,14 +249,20 @@ pub async fn chat(
         }
         result = run_agent(
             agent_id, &prompt, &workspace, &plan, &extra_args, &run, &saw_text, &recorded, &cancel, &turn_key,
+            &linked_hint,
         )
         .await;
     }
-    let collected = recorded.into_inner().unwrap_or_default();
+    let mut collected = recorded.into_inner().unwrap_or_default();
 
     match result {
         Ok(out) => {
             let status = if out.cancelled { "cancelled" } else { "succeeded" };
+            // 被停止且已有输出：记录停止标记，重新打开后壳头仍显示「已停止」。
+            // 没有任何输出时不记录（与未记录的回合一致，用户消息留给下一轮补全）。
+            if out.cancelled && (!out.content.trim().is_empty() || events::has_structured_events(&collected)) {
+                collected.push(StoredEvent::Stopped);
+            }
             // 有内容（被停止时为已生成的部分内容）或有工具调用才写入历史并推进游标；
             // 两者都没有时不推进，用户消息留在库里，下一轮会补给该 agent
             // 写入回复与结束事件在同一把锁里完成（见 `live` 模块）
@@ -349,9 +361,11 @@ async fn run_agent(
     recorded: &Mutex<Vec<StoredEvent>>,
     cancel: &CancellationToken,
     turn_key: &str,
+    linked_hint: &str,
 ) -> Result<RunResult, String> {
-    // 每轮把本轮的完成标记指令附在用户消息末尾（稳定的系统提示词已经通过参数传入）
-    let message = format!("{message}\n\n{}", chat_protocol::turn_instruction(turn_key));
+    // 每轮的指令段：工作目录说明在前（与 OpenDesign 一致，位于用户请求之前），
+    // 然后是用户消息，最后是本轮的完成标记指令（稳定的系统提示词已经通过参数传入）
+    let message = format!("{linked_hint}{message}\n\n{}", chat_protocol::turn_instruction(turn_key));
     // 扫描器：剥掉正文里的完成标记，并在第一次看到它时发出 Done 分界
     let scanner = Mutex::new(chat_protocol::DoneScanner::new(turn_key));
 

@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use crate::linked_dirs::{self, RECENT_MAX};
 use crate::storage::Database;
 
 /// 新建项目时的默认类型与设备（与前端草稿项目的默认值一致）
@@ -74,6 +75,8 @@ pub struct ProjectRecord {
     pub kind: String,
     pub status: String,
     pub device: String,
+    /// 本地工作目录（经过校验的真实路径），agent 经 `--add-dir` 读取
+    pub linked_dirs: Vec<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -86,9 +89,17 @@ pub struct ProjectPatch {
     pub kind: Option<Kind>,
     pub status: Option<Status>,
     pub device: Option<Device>,
+    /// 整组替换工作目录；提供时在写入前校验
+    pub linked_dirs: Option<Vec<String>>,
 }
 
-const COLUMNS: &str = "id, name, kind, status, device, created_at, updated_at";
+const COLUMNS: &str = "id, name, kind, status, device, created_at, updated_at, linked_dirs_json";
+
+/// 解析 `linked_dirs_json`：空值或损坏的 JSON 都视为没有工作目录
+fn parse_linked_dirs(raw: Option<String>) -> Vec<String> {
+    raw.and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+        .unwrap_or_default()
+}
 
 fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<ProjectRecord> {
     Ok(ProjectRecord {
@@ -99,7 +110,55 @@ fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<ProjectRecord> {
         device: row.get(4)?,
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
+        linked_dirs: parse_linked_dirs(row.get(7)?),
     })
+}
+
+/// 读取项目的工作目录，并重新校验（目录可能已被删除或移动）。
+/// 与 OpenDesign 一致：任一目录无效时整组忽略，并记录日志；对话照常进行。
+pub fn load_linked_dirs(conn: &Connection, id: &str) -> Vec<String> {
+    // 项目不存在或读取失败都视为没有工作目录
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT linked_dirs_json FROM projects WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .unwrap_or(None);
+    let dirs = parse_linked_dirs(raw);
+    if dirs.is_empty() {
+        return dirs;
+    }
+    match linked_dirs::validate(&dirs) {
+        Ok(valid) => valid,
+        Err(err) => {
+            eprintln!("[mainline-daemon] linked dirs ignored: {err}");
+            Vec::new()
+        }
+    }
+}
+
+/// 记录最近使用的工作目录：同一路径刷新时间，只保留最近 `RECENT_MAX` 条
+fn remember_recent(conn: &Connection, dir: &str, now: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO recent_linked_dirs (path, used_at) VALUES (?1, ?2)
+         ON CONFLICT(path) DO UPDATE SET used_at = excluded.used_at",
+        params![dir, now],
+    )?;
+    conn.execute(
+        "DELETE FROM recent_linked_dirs WHERE path NOT IN (
+           SELECT path FROM recent_linked_dirs ORDER BY used_at DESC LIMIT ?1
+         )",
+        params![RECENT_MAX as i64],
+    )?;
+    Ok(())
+}
+
+/// 最近使用的工作目录，最近的在前
+fn list_recent(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT path FROM recent_linked_dirs ORDER BY used_at DESC LIMIT ?1")?;
+    let rows = stmt.query_map(params![RECENT_MAX as i64], |row| row.get::<_, String>(0))?;
+    rows.collect()
 }
 
 fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<ProjectRecord>> {
@@ -126,6 +185,7 @@ fn create(conn: &Connection, name: &str, now: i64) -> rusqlite::Result<ProjectRe
         kind: DEFAULT_KIND.as_str().to_string(),
         status: Status::Draft.as_str().to_string(),
         device: DEFAULT_DEVICE.as_str().to_string(),
+        linked_dirs: Vec::new(),
         created_at: now,
         updated_at: now,
     };
@@ -138,19 +198,30 @@ fn create(conn: &Connection, name: &str, now: i64) -> rusqlite::Result<ProjectRe
 }
 
 /// 更新项目；项目不存在时返回 `None`。`updated_at` 每次都会刷新。
+/// `patch.linked_dirs` 必须已经通过 `linked_dirs::validate`。
 fn update(
     conn: &Connection,
     id: &str,
     patch: &ProjectPatch,
     now: i64,
 ) -> rusqlite::Result<Option<ProjectRecord>> {
+    // 新增的目录才刷新“最近使用”，删除目录不改变最近使用的顺序
+    let previous = match patch.linked_dirs {
+        Some(_) => get(conn, id)?.map(|record| record.linked_dirs).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let linked_json = patch
+        .linked_dirs
+        .as_ref()
+        .map(|dirs| serde_json::to_string(dirs).unwrap_or_else(|_| "[]".to_string()));
     let changed = conn.execute(
         "UPDATE projects SET
            name = COALESCE(?2, name),
            kind = COALESCE(?3, kind),
            status = COALESCE(?4, status),
            device = COALESCE(?5, device),
-           updated_at = ?6
+           linked_dirs_json = COALESCE(?6, linked_dirs_json),
+           updated_at = ?7
          WHERE id = ?1",
         params![
             id,
@@ -158,11 +229,17 @@ fn update(
             patch.kind.map(Kind::as_str),
             patch.status.map(Status::as_str),
             patch.device.map(Device::as_str),
+            linked_json.as_deref(),
             now,
         ],
     )?;
     if changed == 0 {
         return Ok(None);
+    }
+    if let Some(dirs) = &patch.linked_dirs {
+        for dir in dirs.iter().filter(|dir| !previous.contains(dir)) {
+            remember_recent(conn, dir, now)?;
+        }
     }
     get(conn, id)
 }
@@ -205,10 +282,20 @@ pub fn update_project(
     if let Some(name) = patch.name.take() {
         patch.name = Some(normalize_name(&name)?);
     }
+    if let Some(dirs) = patch.linked_dirs.take() {
+        patch.linked_dirs = Some(linked_dirs::validate(&dirs)?);
+    }
     let conn = db.connection();
     update(&conn, &id, &patch, now_ms())
         .map_err(|err| format!("更新项目失败：{err}"))?
         .ok_or_else(|| format!("项目不存在：{id}"))
+}
+
+/// 最近使用过的工作目录（跨项目共享，最多 `RECENT_MAX` 条，最近的在前）
+#[tauri::command]
+pub fn list_recent_linked_dirs(db: State<'_, Database>) -> Result<Vec<String>, String> {
+    let conn = db.connection();
+    list_recent(&conn).map_err(|err| format!("读取最近使用的目录失败：{err}"))
 }
 
 /// 测试用：插入一个项目和一条同 ID 的对话，满足外键约束
@@ -248,6 +335,7 @@ mod tests {
             kind: Some(Kind::Mobile),
             status: Some(Status::Generated),
             device: Some(Device::Mobile),
+            linked_dirs: None,
         };
         let updated = update(&conn, &created.id, &patch, 200).unwrap().unwrap();
         assert_eq!(updated.name, "极简落地页");
@@ -268,6 +356,70 @@ mod tests {
         assert_eq!(updated.name, "a");
         assert_eq!(updated.status, "draft");
         assert_eq!(updated.updated_at, 5);
+    }
+
+    #[test]
+    fn linked_dirs_replace_as_a_group_and_survive_reload() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        let created = create(&conn, "p", 1).unwrap();
+        assert!(created.linked_dirs.is_empty());
+
+        let patch = ProjectPatch {
+            linked_dirs: Some(vec!["/a".into(), "/b".into()]),
+            ..Default::default()
+        };
+        let updated = update(&conn, &created.id, &patch, 2).unwrap().unwrap();
+        assert_eq!(updated.linked_dirs, vec!["/a", "/b"]);
+        // 不提供 linked_dirs 时保持原值
+        let kept = update(&conn, &created.id, &ProjectPatch::default(), 3).unwrap().unwrap();
+        assert_eq!(kept.linked_dirs, vec!["/a", "/b"]);
+        // 提供空数组表示清空
+        let cleared = update(
+            &conn,
+            &created.id,
+            &ProjectPatch { linked_dirs: Some(Vec::new()), ..Default::default() },
+            4,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(cleared.linked_dirs.is_empty());
+    }
+
+    #[test]
+    fn recent_dirs_keep_newest_first_and_are_capped() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        let created = create(&conn, "p", 1).unwrap();
+        for (i, dir) in ["/d1", "/d2", "/d3", "/d4", "/d5", "/d6"].iter().enumerate() {
+            let patch = ProjectPatch {
+                linked_dirs: Some(vec![dir.to_string()]),
+                ..Default::default()
+            };
+            update(&conn, &created.id, &patch, 10 + i as i64).unwrap();
+        }
+        // 最多保留 RECENT_MAX 条，最新的在前，最早的 /d1 被挤出
+        assert_eq!(list_recent(&conn).unwrap(), vec!["/d6", "/d5", "/d4", "/d3", "/d2"]);
+    }
+
+    #[test]
+    fn load_linked_dirs_ignores_missing_directories_as_a_group() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        let created = create(&conn, "p", 1).unwrap();
+        let dir = std::env::temp_dir().join(format!("mainline-proj-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let valid = dir.display().to_string();
+        let patch = ProjectPatch {
+            linked_dirs: Some(linked_dirs::validate(std::slice::from_ref(&valid)).unwrap()),
+            ..Default::default()
+        };
+        update(&conn, &created.id, &patch, 2).unwrap();
+        assert_eq!(load_linked_dirs(&conn, &created.id).len(), 1);
+
+        // 目录被删除后整组忽略（与 OpenDesign 一致）
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(load_linked_dirs(&conn, &created.id).is_empty());
     }
 
     #[test]

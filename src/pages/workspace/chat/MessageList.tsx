@@ -78,7 +78,8 @@ function renderRows(messages: ChatMessage[], busy: boolean, onRetry: () => void)
           <ExecutionShell
             key={`shell-${i}`}
             items={[]}
-            running={busy && i === messages.length}
+            running={busy && i === messages.length && !message.stopped}
+            stopped={message.stopped === true}
             startedAt={message.startedAt}
             endedAt={message.updatedAt}
           />,
@@ -88,11 +89,13 @@ function renderRows(messages: ChatMessage[], busy: boolean, onRetry: () => void)
     }
     let end = i;
     while (end < messages.length && isProcess(messages[end])) end += 1;
-    // 只有最后一段、并且本轮仍在生成时，这段执行过程才是进行中；之后出现文字即视为完成
-    const running = busy && end === messages.length;
     // 紧跟在回合起点（用户消息或重试的错误卡片）后的第一段，计时从它的开始时刻算起
     const previous = messages[i - 1];
     const anchored = previous !== undefined && isTurnAnchor(previous);
+    // 回合已被停止：不再是进行中，秒数定格在停止时刻
+    const stopped = anchored && previous.stopped === true;
+    // 只有最后一段、并且本轮仍在生成时，这段执行过程才是进行中；之后出现文字即视为完成
+    const running = busy && end === messages.length && !stopped;
     const startedAt = anchored ? previous.startedAt : undefined;
     // 结束时刻同样取本轮的结束时刻：过程之后的结论也属于这一轮的用时（历史消息只知道本轮结束时刻）
     const endedAt = anchored ? previous.updatedAt : undefined;
@@ -101,6 +104,7 @@ function renderRows(messages: ChatMessage[], busy: boolean, onRetry: () => void)
         key={`shell-${i}`}
         items={messages.slice(i, end)}
         running={running}
+        stopped={stopped}
         startedAt={startedAt}
         endedAt={endedAt}
       />,
@@ -330,13 +334,15 @@ function ErrorCard({
 interface ExecutionShellProps {
   items: ChatMessage[];
   running: boolean;
+  /** 本轮被用户停止：壳头显示「已停止」，秒数定格在结束时刻 */
+  stopped?: boolean;
   /** 本轮的发送时刻：有则计时从这里算；没有则从第一条过程消息算 */
   startedAt?: number;
   /** 本轮结束的时刻（仅用于没有过程消息的回复，显示「用时」） */
   endedAt?: number;
 }
 
-function ExecutionShell({ items, running, startedAt, endedAt }: ExecutionShellProps) {
+function ExecutionShell({ items, running, stopped = false, startedAt, endedAt }: ExecutionShellProps) {
   const now = useNow(running);
   const [open, setOpen] = useState(running);
   // 用户手动展开或收起过之后，就不再自动改变折叠状态
@@ -376,6 +382,9 @@ function ExecutionShell({ items, running, startedAt, endedAt }: ExecutionShellPr
             <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-accent" />
             进行中
           </span>
+        ) : stopped ? (
+          // 停住：不挂动画，秒数定格在停止时刻
+          <span className="flex-none font-medium text-muted">已停止</span>
         ) : (
           <span className="flex-none font-medium">用时</span>
         )}
@@ -519,6 +528,8 @@ const TOOL_STATUS: Record<ToolCall["status"], { label: string; tone: string }> =
   running: { label: "运行中", tone: "text-muted" },
   done: { label: "完成", tone: "text-success" },
   error: { label: "失败", tone: "text-danger" },
+  // 回合被停止时仍未结束：中性灰，不是失败
+  stopped: { label: "已停止", tone: "text-muted" },
 };
 
 /** 工具调用行：工具名 + 输入摘要 + 执行状态，点击展开查看完整输入与输出 */
@@ -561,7 +572,13 @@ function ToolRow({
             <div className="mb-1 text-xs font-medium text-muted">输出</div>
             <TerminalOutput
               text={tool.output ?? ""}
-              placeholder={tool.status === "running" ? "运行中，暂无输出" : "（无输出）"}
+              placeholder={
+                tool.status === "running"
+                  ? "运行中，暂无输出"
+                  : tool.status === "stopped"
+                    ? "已停止，暂无输出"
+                    : "（无输出）"
+              }
               failed={tool.status === "error"}
             />
           </div>

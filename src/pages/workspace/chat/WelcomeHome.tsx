@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { AgentPicker, type AgentControl } from "../../../components/AgentPicker";
 import { Icon } from "../../../icons";
+import { WorkingDirPicker, type WorkingDirControl } from "./WorkingDirPicker";
 
 const homeIcoCls =
   "inline-flex h-[34px] w-[34px] flex-none items-center justify-center rounded-full border border-border bg-white text-fg2 transition-[background-color,border-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm active:bg-accent-soft";
@@ -10,6 +11,8 @@ interface WelcomeHomeProps {
   canSend: boolean;
   /** 供应商 / 模型 / 推理强度控件（与项目对话输入区共用） */
   agentControl: AgentControl;
+  /** 工作目录（项目级，与项目对话输入区共用） */
+  workingDir: WorkingDirControl;
   onSend: (text: string) => void;
   /** 由页面提供的提示能力 */
   notify: (message: string) => void;
@@ -19,7 +22,7 @@ interface WelcomeHomeProps {
  * 新建对话欢迎区：草稿项目且尚无消息时展示（与原型 homeView 一致）。
  * 输入内容只属于本组件；切换项目时由外层 key 重新挂载，从而清空输入。
  */
-export function WelcomeHome({ canSend, agentControl, onSend, notify }: WelcomeHomeProps) {
+export function WelcomeHome({ canSend, agentControl, workingDir, onSend, notify }: WelcomeHomeProps) {
   const [value, setValue] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -110,15 +113,7 @@ export function WelcomeHome({ canSend, agentControl, onSend, notify }: WelcomeHo
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => notify("工作目录：mainline.design（原型示意）")}
-          className="flex w-full items-center gap-2 border-t border-border-soft px-5 pb-3 pt-1.5 text-left text-md font-medium text-fg2 max-[560px]:px-4 max-[560px]:pb-2.5"
-        >
-          <Icon name="folder" size={16} className="text-muted" />
-          <span>工作目录</span>
-          <Icon name="chevron-down" size={14} className="ml-0.5 text-muted" />
-        </button>
+        <WorkingDirPicker control={workingDir} notify={notify} variant="strip" />
       </div>
     </div>
   );

@@ -52,6 +52,8 @@ pub enum StoredEvent {
     Done,
     /// 本轮失败的原因：失败记录的最后一条，界面据此显示错误卡片
     Error { message: String },
+    /// 本轮被用户停止（仅在已有输出时记录）：界面据此在壳头显示「已停止」，重新打开后仍然保留
+    Stopped,
 }
 
 /// 把一个实时事件折叠进已记录的列表：相邻的文字片段合并，工具调用与结果按到达顺序追加。
@@ -280,6 +282,15 @@ mod record_tests {
             StoredEvent::ToolResult { tool_use_id: "t1".into(), is_error: false, content: "ok".into(), finished_at: Some(1200) }
         );
         assert_eq!(list.len(), 3);
+    }
+
+    #[test]
+    fn stopped_marker_serializes_as_plain_type_and_counts_as_structured() {
+        let stopped = serde_json::to_value(StoredEvent::Stopped).unwrap();
+        assert_eq!(stopped, json!({ "type": "stopped" }));
+        let parsed: StoredEvent = serde_json::from_value(stopped).unwrap();
+        assert_eq!(parsed, StoredEvent::Stopped);
+        assert!(has_structured_events(&[StoredEvent::Stopped]));
     }
 
     #[test]

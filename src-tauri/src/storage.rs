@@ -93,6 +93,14 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE messages ADD COLUMN events_json TEXT;
     "#,
+    // 005：项目的本地工作目录（JSON 数组，NULL 表示没有）；最近使用过的目录（跨项目，按使用时间排序）
+    r#"
+    ALTER TABLE projects ADD COLUMN linked_dirs_json TEXT;
+    CREATE TABLE recent_linked_dirs (
+        path     TEXT PRIMARY KEY,
+        used_at  INTEGER NOT NULL
+    );
+    "#,
 ];
 
 /// 应用级数据库句柄，以 Tauri managed state 的形式注入。

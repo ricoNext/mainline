@@ -10,6 +10,7 @@ import { useToast } from "../../hooks/useToast";
 import type { Prefs } from "../../types";
 import { CanvasPanel } from "./canvas/CanvasPanel";
 import { ChatPane } from "./chat/ChatPane";
+import type { WorkingDirControl } from "./chat/WorkingDirPicker";
 import { AccountEntry } from "./preferences/AccountEntry";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
 
@@ -37,6 +38,17 @@ export function Workspace() {
     effort: selection.effort,
     onError: () => toast.show("请求 daemon 失败"),
   });
+
+  // 工作目录：属于当前项目，项目内所有对话共享；后端校验，失败由选择器提示
+  const workingDir: WorkingDirControl = {
+    dirs: projects.current?.linkedDirs ?? [],
+    disabled: projects.current === null,
+    onChange: async (dirs) => {
+      const id = projects.current?.id;
+      if (!id) return;
+      await projects.setLinkedDirs(id, dirs);
+    },
+  };
 
   const agentControl: AgentControl = {
     agent: prefs.agent,
@@ -136,6 +148,7 @@ export function Workspace() {
           onRetry={handleRetry}
           notify={toast.show}
           agentControl={agentControl}
+          workingDir={workingDir}
         />
         <CanvasPanel
           project={projects.current}

@@ -1,6 +1,7 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 mod app_icon;
 mod daemon;
+mod linked_dirs;
 mod projects;
 mod storage;
 
@@ -13,6 +14,7 @@ fn greet(name: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(daemon::RunningSessions::default())
         .manage(daemon::LiveRuns::default())
         .setup(|app| {
@@ -30,6 +32,7 @@ pub fn run() {
             projects::list_projects,
             projects::create_project,
             projects::update_project,
+            projects::list_recent_linked_dirs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -13,6 +13,8 @@ export interface ProjectRecord {
   kind: ProjectKind;
   status: ProjectStatus;
   device: Device;
+  /** 本地工作目录（后端校验后的真实路径） */
+  linkedDirs: string[];
   createdAt: number;
   updatedAt: number;
 }
@@ -23,6 +25,8 @@ export interface ProjectPatch {
   kind?: ProjectKind;
   status?: ProjectStatus;
   device?: Device;
+  /** 整组替换工作目录；后端会校验，失败时返回错误信息 */
+  linkedDirs?: string[];
 }
 
 /** 持久化的有序事件（Rust `StoredEvent` 的镜像） */
@@ -35,7 +39,8 @@ type StoredEvent =
   | { type: "tool_result"; toolUseId: string; isError: boolean; content: string; finishedAt?: number }
   | { type: "done" }
   /** 失败记录的最后一条：本轮的失败原因 */
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  | { type: "stopped" };
 
 /** daemon `open_chat` 返回的单条消息（Rust `HistoryMessage` 的镜像） */
 interface StoredMessage {
@@ -113,6 +118,11 @@ export function updateProject(id: string, patch: ProjectPatch): Promise<ProjectR
   return invoke<ProjectRecord>("update_project", { id, patch });
 }
 
+/** 最近使用过的工作目录（跨项目，最近的在前，最多 5 条） */
+export function listRecentLinkedDirs(): Promise<string[]> {
+  return invoke<string[]>("list_recent_linked_dirs");
+}
+
 /**
  * 把一条已保存消息还原成界面上的消息列表。
  * 带工具事件的助手消息按事件顺序拆成文字气泡和工具行，与运行时的显示一致；
@@ -127,6 +137,7 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
   // 完成标记之前的文字是过程叙述（收进执行壳），之后的是结论；与实时显示的规则一致
   let doneSeen = false;
   let failed: string | null = null;
+  let stopped = false;
   for (const event of events) {
     if (event.type === "text") {
       if (event.text) messages.push({ role: "assistant", text: event.text, narration: !doneSeen });
@@ -135,6 +146,8 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
     } else if (event.type === "error") {
       // 失败记录：错误卡片位于本轮过程之后，可以重试
       failed = event.message;
+    } else if (event.type === "stopped") {
+      stopped = true;
     } else if (event.type === "thinking") {
       if (event.text) {
         messages.push({
@@ -171,9 +184,10 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
       }
     }
   }
+  // 回合被停止时，没有结果的工具是被中断的（中性显示）；其他情况下回合已结束，视为完成
   for (const message of messages) {
     if (message.tool?.status === "running") {
-      message.tool = { ...message.tool, status: "done" };
+      message.tool = { ...message.tool, status: stopped ? "stopped" : "done" };
     }
   }
   // 失败的回合不做结论提升：过程保持原样，错误卡片接在其后（与实时显示一致）
@@ -218,7 +232,17 @@ function toChatMessageList(rows: StoredMessage[], live: boolean): ChatMessage[] 
         ? [{ role: "user", text: row.content, startedAt: row.createdAt }]
         : toChatMessages(row);
     }
-    return [{ role: "user", text: row.content, startedAt: row.createdAt, updatedAt: reply.createdAt }];
+    // 回合被停止：壳头显示「已停止」，结束时刻即停止时刻（与实时一致）
+    const stopped = reply.events?.some((event) => event.type === "stopped") ?? false;
+    return [
+      {
+        role: "user",
+        text: row.content,
+        startedAt: row.createdAt,
+        updatedAt: reply.createdAt,
+        ...(stopped ? { stopped: true } : {}),
+      },
+    ];
   });
 }
 

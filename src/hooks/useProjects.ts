@@ -42,6 +42,7 @@ function toProject(record: ProjectRecord): Project {
     draft: record.status === "draft",
     device: record.device,
     updatedAt: record.updatedAt,
+    linkedDirs: record.linkedDirs,
   };
 }
 
@@ -167,5 +168,19 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
     [projects, persist],
   );
 
-  return { projects, activeId, current, select, create, setDevice, finishGeneration };
+  /**
+   * 整组替换某个项目的工作目录。与 OpenDesign 一致：后端校验，失败时抛出错误（由调用方提示），
+   * 成功后以后端返回的规范化路径更新界面。
+   */
+  const setLinkedDirs = useCallback(
+    async (id: string, dirs: string[]) => {
+      const record = await updateProject(id, { linkedDirs: dirs });
+      setProjects((prev) =>
+        prev.map((p) => (p.id === id ? { ...p, linkedDirs: record.linkedDirs, updatedAt: record.updatedAt } : p)),
+      );
+    },
+    [],
+  );
+
+  return { projects, activeId, current, select, create, setDevice, finishGeneration, setLinkedDirs };
 }

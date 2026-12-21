@@ -4,6 +4,7 @@ import { Icon } from "../../../icons";
 import type { ChatMessage } from "../../../types";
 import { MessageList } from "./MessageList";
 import { WelcomeHome } from "./WelcomeHome";
+import { WorkingDirPicker, type WorkingDirControl } from "./WorkingDirPicker";
 
 interface ChatPaneProps {
   /** 当前项目 id（欢迎区用它作为 key，切换项目时清空输入） */
@@ -26,6 +27,8 @@ interface ChatPaneProps {
   notify: (message: string) => void;
   /** 供应商 / 模型 / 推理强度控件（欢迎区与输入区共用同一份） */
   agentControl: AgentControl;
+  /** 项目的工作目录（欢迎区与输入区共用） */
+  workingDir: WorkingDirControl;
 }
 
 /** 对话栏：布局组件，自身不持有状态 */
@@ -43,6 +46,7 @@ export function ChatPane({
   onRetry,
   notify,
   agentControl,
+  workingDir,
 }: ChatPaneProps) {
   return (
     <section
@@ -55,6 +59,7 @@ export function ChatPane({
             key={projectId ?? "none"}
             canSend={canSend}
             agentControl={agentControl}
+            workingDir={workingDir}
             onSend={onSend}
             notify={notify}
           />
@@ -75,6 +80,7 @@ export function ChatPane({
               onSend={onSend}
               onStop={onStop}
               agentControl={agentControl}
+              workingDir={workingDir}
               notify={notify}
             />
           </>
@@ -91,6 +97,7 @@ interface PromptComposerProps {
   onSend: (text: string) => void;
   onStop: () => void;
   agentControl: AgentControl;
+  workingDir: WorkingDirControl;
   notify: (message: string) => void;
 }
 
@@ -102,6 +109,7 @@ function PromptComposer({
   onSend,
   onStop,
   agentControl,
+  workingDir,
   notify,
 }: PromptComposerProps) {
   const [prompt, setPrompt] = useState("");
@@ -148,6 +156,7 @@ function PromptComposer({
         <div className="flex items-center gap-2">
           <span className="text-xs text-muted">Enter 发送 · Shift+Enter 换行</span>
           <span className="min-w-0 flex-1" />
+          <WorkingDirPicker control={workingDir} notify={notify} variant="pill" />
           <AgentPicker control={agentControl} notify={notify} />
           {busy ? (
             <button

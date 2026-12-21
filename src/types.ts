@@ -14,6 +14,8 @@ export interface Project {
   /** 最后更新时间（毫秒时间戳），展示时再换算为相对时间 */
   updatedAt: number;
   draft?: boolean;
+  /** 本地工作目录（绝对路径）：agent 经 `--add-dir` 读取，项目内所有对话共享 */
+  linkedDirs: string[];
 }
 
 /** 一次工具调用的展示信息（仅实时展示，暂不入库） */
@@ -26,7 +28,8 @@ export interface ToolCall {
   input: string;
   /** 工具输出，运行中时为 undefined */
   output?: string;
-  status: "running" | "done" | "error";
+  /** stopped：回合被停止时仍未结束的工具（中性显示，不是失败） */
+  status: "running" | "done" | "error" | "stopped";
 }
 
 export interface ChatMessage {
@@ -43,6 +46,10 @@ export interface ChatMessage {
    * retryable 表示可以重试（失败的回合已记录在库中，重试沿用同一条用户消息）
    */
   error?: { message: string; retryable: boolean };
+  /**
+   * 仅用于回合的起点（用户消息）：本轮被用户停止。执行壳头显示「已停止」，秒数定格在停止时刻。
+   */
+  stopped?: boolean;
   /** 本消息开始出现的时刻（毫秒时间戳）；仅实时产生的消息有，历史消息没有 */
   startedAt?: number;
   /** 最近一次收到该消息相关事件的时刻（毫秒时间戳），用于计算执行过程的耗时 */
