@@ -130,7 +130,7 @@ function PromptComposer({
   };
 
   return (
-    <div className="@container flex-none border-t border-border-soft bg-white px-5 pb-5 pt-4 max-[760px]:p-3">
+    <div className="flex-none border-t border-border-soft bg-white px-5 pb-5 pt-4 max-[760px]:p-3">
       <div className="flex flex-col gap-2 rounded-lg border border-border bg-white px-3 pb-2.5 pt-3 transition-[border-color,box-shadow] duration-[180ms] ease-out focus-within:border-accent focus-within:shadow-[0_0_0_3px_rgba(26,115,232,.22)]">
         <label htmlFor="promptInput" className="absolute h-px w-px overflow-hidden [clip:rect(0_0_0_0)]">
           描述你想生成的设计
@@ -154,7 +154,6 @@ function PromptComposer({
           className="max-h-[132px] min-h-[46px] w-full resize-none border-0 bg-transparent px-0.5 pt-0.5 text-base leading-[1.55] outline-none placeholder:text-meta"
         />
         <div className="flex items-center gap-2">
-          <span className="hidden whitespace-nowrap text-xs text-muted @min-[520px]:inline">Enter 发送 · Shift+Enter 换行</span>
           <span className="min-w-0 flex-1" />
           <WorkingDirPicker control={workingDir} notify={notify} variant="pill" />
           <AgentPicker control={agentControl} notify={notify} />
