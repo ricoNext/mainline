@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import type { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { importAttachmentBytes, importAttachmentPaths } from "../daemon/api";
 import type { ChatAttachment } from "../types";
@@ -110,11 +111,13 @@ export function useAttachments(projectId: string | null) {
 
   const addItem = useCallback(
     (item: Omit<StagedAttachment, "id" | "order" | "state">, source: Source) => {
+      // 没有项目时无处保存：直接忽略，避免卡在「上传中」
+      if (!projectId) return;
       seq.current += 1;
       const id = `att-${seq.current}`;
       sources.current.set(id, source);
       setItems((prev) => [...prev, { ...item, id, order: seq.current, state: "uploading" }]);
-      if (projectId) enqueueUpload(id, projectId);
+      enqueueUpload(id, projectId);
     },
     [enqueueUpload, projectId],
   );
@@ -177,16 +180,65 @@ export function useAttachments(projectId: string | null) {
     return ready;
   }, [items]);
 
-  // 拖拽进窗口的文件：与选择器一样按路径复制进工作目录
-  const addPathsRef = useRef(addPaths);
-  addPathsRef.current = addPaths;
+  const uploading = items.some((item) => item.state === "uploading");
+  const readyCount = items.filter((item) => item.state === "ready").length;
+
+  return { items, addPaths, addFiles, retry, remove, consume, uploading, readyCount };
+}
+
+/**
+ * 把原生拖放坐标换算成 CSS 像素（相对 webview 左上角）。
+ *
+ * 坐标的单位因平台而异，Tauri 统一标成「物理像素」，但实际来源不同（见 wry 的实现）：
+ * - macOS（WKWebView）：NSView 的逻辑点，未乘缩放比例，按 1:1 使用。
+ *   Retina 屏上若再除以 devicePixelRatio，坐标会缩小一半，命中判断全部失效。
+ * - Linux（WebKitGTK）：GTK 的逻辑坐标，按 1:1 使用。
+ * - Windows（WebView2）：经 `ScreenToClient` 得到的窗口客户区物理像素，需要除以 devicePixelRatio。
+ */
+function dragPointToCss(position: PhysicalPosition): { x: number; y: number } {
+  const isWindows = /Windows/i.test(navigator.userAgent);
+  const scale = isWindows ? window.devicePixelRatio || 1 : 1;
+  return { x: position.x / scale, y: position.y / scale };
+}
+
+/**
+ * 拖入文件：只接收落在 `zoneRef`（输入区）内的文件，与 OpenDesign 的输入区 `onDrop` 一致。
+ *
+ * Tauri 的拖放事件由原生层发出（浏览器自己的 DnD 拿不到磁盘路径），坐标相对 webview
+ * 左上角，换算后与输入区的矩形比对。返回是否正拖着文件悬停在输入区内，供输入区显示高亮。
+ */
+export function useAttachmentDrop(zoneRef: RefObject<HTMLElement | null>, onDropPaths: (paths: string[]) => void): boolean {
+  const [active, setActive] = useState(false);
+  const onDropRef = useRef(onDropPaths);
+  onDropRef.current = onDropPaths;
+
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
+
+    const insideZone = (position: PhysicalPosition): boolean => {
+      const el = zoneRef.current;
+      if (!el) return false;
+      const point = dragPointToCss(position);
+      const rect = el.getBoundingClientRect();
+      return point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
+    };
+
     try {
       getCurrentWebview()
         .onDragDropEvent((event) => {
-          if (event.payload.type === "drop") addPathsRef.current(event.payload.paths);
+          const payload = event.payload;
+          if (payload.type === "leave") {
+            setActive(false);
+            return;
+          }
+          if (payload.type === "drop") {
+            setActive(false);
+            if (insideZone(payload.position)) onDropRef.current(payload.paths);
+            return;
+          }
+          // enter / over：只有指针位于输入区内时才高亮
+          setActive(insideZone(payload.position));
         })
         .then((stop) => {
           if (cancelled) stop();
@@ -196,14 +248,12 @@ export function useAttachments(projectId: string | null) {
     } catch {
       // 不在 Tauri 窗口中（例如浏览器预览）：没有拖拽能力
     }
+
     return () => {
       cancelled = true;
       unlisten?.();
     };
-  }, []);
+  }, [zoneRef]);
 
-  const uploading = items.some((item) => item.state === "uploading");
-  const readyCount = items.filter((item) => item.state === "ready").length;
-
-  return { items, addPaths, addFiles, retry, remove, consume, uploading, readyCount };
+  return active;
 }

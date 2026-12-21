@@ -1,7 +1,7 @@
-import { useEffect, useState, type ClipboardEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent, type RefObject } from "react";
 import { AgentPicker, type AgentControl } from "../../../components/AgentPicker";
 import { pickAttachmentPaths } from "../../../daemon/dialog";
-import { useAttachments } from "../../../hooks/useAttachments";
+import { useAttachmentDrop, useAttachments } from "../../../hooks/useAttachments";
 import { Icon } from "../../../icons";
 import type { ChatAttachment, ChatMessage } from "../../../types";
 import { AttachmentTray } from "./Attachments";
@@ -124,6 +124,9 @@ function PromptComposer({
 }: PromptComposerProps) {
   const [prompt, setPrompt] = useState("");
   const staging = useAttachments(projectId);
+  // 输入区本身是拖入的落点：只有落在它上面才接收，悬停时高亮
+  const zoneRef = useRef<HTMLDivElement>(null);
+  const dragActive = useAttachmentDrop(zoneRef, staging.addPaths);
   // 附件还在上传时不能发送：否则消息里会缺少尚未就绪的文件
   const sendable = canSend && !staging.uploading && (prompt.trim().length > 0 || staging.readyCount > 0);
 
@@ -160,7 +163,11 @@ function PromptComposer({
 
   return (
     <div className="flex-none border-t border-border-soft bg-white px-5 pb-5 pt-4 max-[760px]:p-3">
-      <div className="flex flex-col gap-2 rounded-lg border border-border bg-white px-3 pb-2.5 pt-3 transition-[border-color,box-shadow] duration-[180ms] ease-out focus-within:border-accent focus-within:shadow-[0_0_0_3px_rgba(26,115,232,.22)]">
+      <div
+        ref={zoneRef}
+        data-drag-active={dragActive}
+        className={`flex flex-col gap-2 rounded-lg border border-border bg-white px-3 pb-2.5 pt-3 transition-[border-color,box-shadow] duration-[180ms] ease-out focus-within:border-accent focus-within:shadow-[0_0_0_3px_rgba(26,115,232,.22)] ${dragActive ? "outline-2 outline-dashed outline-accent -outline-offset-4 bg-accent-soft" : ""}`}
+      >
         <AttachmentTray
           projectId={projectId}
           items={staging.items}

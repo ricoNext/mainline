@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { AgentPicker, type AgentControl } from "../../../components/AgentPicker";
 import { pickAttachmentPaths } from "../../../daemon/dialog";
-import { useAttachments } from "../../../hooks/useAttachments";
+import { useAttachmentDrop, useAttachments } from "../../../hooks/useAttachments";
 import { Icon } from "../../../icons";
 import type { ChatAttachment } from "../../../types";
 import { AttachmentTray } from "./Attachments";
@@ -33,6 +33,9 @@ export function WelcomeHome({ projectId, canSend, agentControl, workingDir, onSe
   const [value, setValue] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const staging = useAttachments(projectId);
+  // 输入区本身是拖入的落点：只有落在它上面才接收，悬停时高亮
+  const zoneRef = useRef<HTMLDivElement>(null);
+  const dragActive = useAttachmentDrop(zoneRef, staging.addPaths);
 
   // 输入框自适应高度（与原型 autoGrowHome 一致，最高 180px）
   useEffect(() => {
@@ -87,7 +90,11 @@ export function WelcomeHome({ projectId, canSend, agentControl, workingDir, onSe
       </h1>
       <p className="mb-0 mt-2.5 text-center text-sm text-muted">好的作品，从这里开始</p>
 
-      <div className="mt-8 w-[min(680px,100%)] rounded-2xl border border-border-soft bg-white shadow-[0_1px_2px_rgba(16,24,40,.04),0_2px_8px_rgba(16,24,40,.05)] transition-[border-color,box-shadow] duration-[180ms] ease-out focus-within:border-border focus-within:shadow-[0_2px_4px_rgba(16,24,40,.05),0_6px_18px_rgba(16,24,40,.08)] max-[760px]:mt-6 max-[560px]:rounded-[14px]">
+      <div
+        ref={zoneRef}
+        data-drag-active={dragActive}
+        className={`mt-8 w-[min(680px,100%)] rounded-2xl border border-border-soft bg-white shadow-[0_1px_2px_rgba(16,24,40,.04),0_2px_8px_rgba(16,24,40,.05)] transition-[border-color,box-shadow] duration-[180ms] ease-out focus-within:border-border focus-within:shadow-[0_2px_4px_rgba(16,24,40,.05),0_6px_18px_rgba(16,24,40,.08)] max-[760px]:mt-6 max-[560px]:rounded-[14px] ${dragActive ? "outline-2 outline-dashed outline-accent -outline-offset-4 bg-accent-soft" : ""}`}
+      >
         {staging.items.length > 0 && (
           <div className="px-4 pt-4">
             <AttachmentTray projectId={projectId} items={staging.items} onRemove={staging.remove} onRetry={staging.retry} />
