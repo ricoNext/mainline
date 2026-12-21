@@ -4,6 +4,8 @@ export type PaletteKey = "blue" | "green" | "ink" | "sky";
 export type ExportFmt = "html" | "png" | "pdf";
 export type CanvasMode = "preview" | "code";
 export type AgentChannel = "claude" | "codebuddy";
+/** 发送模式：普通对话，或按原型生成（输入区的「原型」开关决定） */
+export type ChatMode = "chat" | "prototype";
 
 export interface Project {
   id: string;

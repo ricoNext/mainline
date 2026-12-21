@@ -3,7 +3,8 @@ import { AgentPicker, type AgentControl } from "../../../components/AgentPicker"
 import { pickAttachmentPaths } from "../../../daemon/dialog";
 import { useAttachmentDrop, useAttachments } from "../../../hooks/useAttachments";
 import { Icon } from "../../../icons";
-import type { ChatAttachment, ChatMessage } from "../../../types";
+import type { ChatAttachment, ChatMessage, ChatMode } from "../../../types";
+import { ChatModeSwitch } from "./ChatModeSwitch";
 import { AttachmentTray } from "./Attachments";
 import { MessageList } from "./MessageList";
 import { WelcomeHome } from "./WelcomeHome";
@@ -33,6 +34,9 @@ interface ChatPaneProps {
   agentControl: AgentControl;
   /** 项目的工作目录（欢迎区与输入区共用） */
   workingDir: WorkingDirControl;
+  /** 发送模式（普通对话 / 原型），欢迎区与输入区共用 */
+  chatMode: ChatMode;
+  onChatModeChange: (mode: ChatMode) => void;
 }
 
 /** 对话栏：布局组件，自身不持有状态 */
@@ -51,6 +55,8 @@ export function ChatPane({
   notify,
   agentControl,
   workingDir,
+  chatMode,
+  onChatModeChange,
 }: ChatPaneProps) {
   return (
     <section
@@ -67,6 +73,8 @@ export function ChatPane({
             workingDir={workingDir}
             onSend={onSend}
             notify={notify}
+            chatMode={chatMode}
+            onChatModeChange={onChatModeChange}
           />
         ) : (
           <>
@@ -90,6 +98,8 @@ export function ChatPane({
               agentControl={agentControl}
               workingDir={workingDir}
               notify={notify}
+              chatMode={chatMode}
+              onChatModeChange={onChatModeChange}
             />
           </>
         )}
@@ -108,6 +118,8 @@ interface PromptComposerProps {
   agentControl: AgentControl;
   workingDir: WorkingDirControl;
   notify: (message: string) => void;
+  chatMode: ChatMode;
+  onChatModeChange: (mode: ChatMode) => void;
 }
 
 /** 输入区：输入内容只属于输入框本身，因此由它自己持有 */
@@ -121,6 +133,8 @@ function PromptComposer({
   agentControl,
   workingDir,
   notify,
+  chatMode,
+  onChatModeChange,
 }: PromptComposerProps) {
   const [prompt, setPrompt] = useState("");
   const staging = useAttachments(projectId);
@@ -233,6 +247,7 @@ function PromptComposer({
           )}
         </div>
       </div>
+      <ChatModeSwitch value={chatMode} onChange={onChatModeChange} />
     </div>
   );
 }

@@ -35,6 +35,8 @@ pub fn run() {
             projects::list_projects,
             projects::create_project,
             projects::update_project,
+            projects::duplicate_project,
+            projects::delete_project,
             projects::list_recent_linked_dirs,
         ])
         .run(tauri::generate_context!())

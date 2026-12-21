@@ -3,12 +3,18 @@
 //! 前端的项目列表以这里为准：启动时 `list_projects` 读取；新建、改名、改设备、草稿转已生成
 //! 都通过命令写回。项目 ID 由后端生成（UUID），它同时是工作目录名，也是对话的外键。
 
+use std::path::Path;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, State};
 
+use crate::daemon::project_workspace_path;
 use crate::linked_dirs::{self, RECENT_MAX};
 use crate::storage::Database;
+
+/// 项目名称的最大长度（字符数），与 OpenDesign 的复制名一致
+const NAME_MAX_CHARS: usize = 160;
 
 /// 新建项目时的默认类型与设备（与前端草稿项目的默认值一致）
 const DEFAULT_KIND: Kind = Kind::Landing;
@@ -298,6 +304,116 @@ pub fn list_recent_linked_dirs(db: State<'_, Database>) -> Result<Vec<String>, S
     list_recent(&conn).map_err(|err| format!("读取最近使用的目录失败：{err}"))
 }
 
+/// 未指定名称时的复制名：「原名 Copy」，超长时截断
+fn default_copy_name(source_name: &str) -> String {
+    format!("{source_name} Copy").chars().take(NAME_MAX_CHARS).collect()
+}
+
+/// 写入一条复制出来的项目：类型、状态、设备与工作目录沿用源项目，但没有对话记录
+fn insert_copy(
+    conn: &Connection,
+    source: &ProjectRecord,
+    new_id: &str,
+    name: &str,
+    now: i64,
+) -> rusqlite::Result<ProjectRecord> {
+    let record = ProjectRecord {
+        id: new_id.to_string(),
+        name: name.to_string(),
+        kind: source.kind.clone(),
+        status: source.status.clone(),
+        device: source.device.clone(),
+        linked_dirs: source.linked_dirs.clone(),
+        created_at: now,
+        updated_at: now,
+    };
+    let linked_json = serde_json::to_string(&record.linked_dirs).unwrap_or_else(|_| "[]".to_string());
+    conn.execute(
+        "INSERT INTO projects (id, name, kind, status, device, linked_dirs_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![record.id, record.name, record.kind, record.status, record.device, linked_json, now],
+    )?;
+    Ok(record)
+}
+
+/// 递归复制目录（工作目录里只有普通文件与子目录；符号链接不跟随、不复制）
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// 复制项目：工作目录文件整体复制到新 ID 下，数据库写入新记录。
+/// 写库失败时删除已复制的目录，不留下孤立文件。
+#[tauri::command]
+pub fn duplicate_project(
+    app: AppHandle,
+    db: State<'_, Database>,
+    id: String,
+    name: Option<String>,
+) -> Result<ProjectRecord, String> {
+    let conn = db.connection();
+    let source = get(&conn, &id)
+        .map_err(|err| format!("读取项目失败：{err}"))?
+        .ok_or_else(|| format!("项目不存在：{id}"))?;
+    let name = match name.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()) {
+        Some(explicit) => normalize_name(&explicit)?.chars().take(NAME_MAX_CHARS).collect(),
+        None => default_copy_name(&source.name),
+    };
+    let new_id = uuid::Uuid::new_v4().to_string();
+    let src_dir = project_workspace_path(&app, &id)?;
+    let dst_dir = project_workspace_path(&app, &new_id)?;
+
+    let copied = if src_dir.is_dir() {
+        if let Err(err) = copy_dir_all(&src_dir, &dst_dir) {
+            let _ = std::fs::remove_dir_all(&dst_dir);
+            return Err(format!("复制工作目录失败：{err}"));
+        }
+        true
+    } else {
+        false
+    };
+    match insert_copy(&conn, &source, &new_id, &name, now_ms()) {
+        Ok(record) => Ok(record),
+        Err(err) => {
+            if copied {
+                let _ = std::fs::remove_dir_all(&dst_dir);
+            }
+            Err(format!("复制项目失败：{err}"))
+        }
+    }
+}
+
+/// 删除项目：数据库记录先删除，对话与消息随外键级联删除；工作目录随后清理。
+/// 目录清理失败只记录日志，不影响删除结果（数据库中已不再有这个项目）。
+#[tauri::command]
+pub fn delete_project(app: AppHandle, db: State<'_, Database>, id: String) -> Result<(), String> {
+    let removed = {
+        let conn = db.connection();
+        conn.execute("DELETE FROM projects WHERE id = ?1", params![id])
+            .map_err(|err| format!("删除项目失败：{err}"))?
+    };
+    if removed == 0 {
+        return Err(format!("项目不存在：{id}"));
+    }
+    let dir = project_workspace_path(&app, &id)?;
+    if dir.exists() {
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            eprintln!("[mainline] 清理项目工作目录失败（{}）：{err}", dir.display());
+        }
+    }
+    Ok(())
+}
+
 /// 测试用：插入一个项目和一条同 ID 的对话，满足外键约束
 #[cfg(test)]
 pub fn seed_conversation_for_test(conn: &Connection, id: &str) {
@@ -455,5 +571,53 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM conversations", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn default_copy_name_appends_copy_and_caps_length() {
+        assert_eq!(default_copy_name("落地页"), "落地页 Copy");
+        let long = "长".repeat(200);
+        assert_eq!(default_copy_name(&long).chars().count(), NAME_MAX_CHARS);
+    }
+
+    #[test]
+    fn copy_keeps_kind_status_device_and_dirs_but_not_conversations() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        seed_conversation_for_test(&conn, "src");
+        update(
+            &conn,
+            "src",
+            &ProjectPatch {
+                kind: Some(Kind::Mobile),
+                status: Some(Status::Generated),
+                device: Some(Device::Mobile),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+        let source = get(&conn, "src").unwrap().unwrap();
+        assert_eq!(source.id, "src");
+        assert_eq!(source.created_at, 1);
+
+        let copy = insert_copy(&conn, &source, "copy", "原项目 Copy", 3).unwrap();
+        assert_eq!(copy.id, "copy");
+        assert_eq!(copy.name, "原项目 Copy");
+        assert_eq!(copy.kind, "mobile");
+        assert_eq!(copy.status, "generated");
+        assert_eq!(copy.device, "mobile");
+        assert_eq!(copy.created_at, 3);
+
+        // 源项目保持不变，且复制品没有对话记录
+        assert_eq!(list(&conn).unwrap().len(), 2);
+        let copy_conversations: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM conversations WHERE project_id = 'copy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(copy_conversations, 0);
     }
 }

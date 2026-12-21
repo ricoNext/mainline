@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   createProject,
+  deleteProject,
+  duplicateProject,
   listProjects,
   updateProject,
   type ProjectPatch,
@@ -182,5 +184,56 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
     [],
   );
 
-  return { projects, activeId, current, select, create, setDevice, finishGeneration, setLinkedDirs };
+  /**
+   * 重命名：去掉首尾空白后与原名相同或为空时不写库（返回 false）。
+   * 与 setLinkedDirs 一样等待后端结果，失败时抛出错误由调用方提示。
+   */
+  const rename = useCallback(
+    async (id: string, name: string) => {
+      const target = projects.find((p) => p.id === id);
+      const next = name.trim();
+      if (!target || !next || next === target.name) return false;
+      const record = await updateProject(id, { name: next });
+      setProjects((prev) =>
+        prev.map((p) => (p.id === id ? { ...p, name: record.name, updatedAt: record.updatedAt } : p)),
+      );
+      return true;
+    },
+    [projects],
+  );
+
+  /** 复制项目：新项目插入列表顶部（与后端的创建时间排序一致），当前选中项不变 */
+  const duplicate = useCallback(async (id: string) => {
+    const record = await duplicateProject(id);
+    const project = toProject(record);
+    setProjects((prev) => [project, ...prev]);
+    return project;
+  }, []);
+
+  /**
+   * 删除项目：后端成功后再更新界面。删除的是当前项目时，选中列表中的第一个（没有则为空）。
+   */
+  const remove = useCallback(
+    async (id: string) => {
+      await deleteProject(id);
+      const remaining = projects.filter((p) => p.id !== id);
+      setProjects(remaining);
+      if (activeId === id) setActiveId(remaining[0]?.id ?? null);
+    },
+    [projects, activeId],
+  );
+
+  return {
+    projects,
+    activeId,
+    current,
+    select,
+    create,
+    setDevice,
+    finishGeneration,
+    setLinkedDirs,
+    rename,
+    duplicate,
+    remove,
+  };
 }

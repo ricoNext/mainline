@@ -12,6 +12,7 @@
 
 pub(crate) mod attachments;
 mod catalog;
+mod chat_mode;
 mod chat_protocol;
 mod claude;
 mod codebuddy;
@@ -54,13 +55,26 @@ pub fn health() -> Value {
     health_payload()
 }
 
-/// 项目的工作目录：`app_data/workspaces/<项目 ID>`，不存在时创建。agent 的工作目录与附件都在这里。
-pub(crate) fn workspace_dir(app: &tauri::AppHandle, project_id: &str) -> Result<PathBuf, String> {
+/// 项目工作目录的路径（`app_data/workspaces/<项目 ID>`），不创建目录。
+/// ID 会拼进路径，因此拒绝空值、路径分隔符与 `.` / `..`。
+pub(crate) fn project_workspace_path(app: &tauri::AppHandle, project_id: &str) -> Result<PathBuf, String> {
+    if project_id.is_empty()
+        || project_id.contains(['/', '\\'])
+        || project_id == "."
+        || project_id == ".."
+    {
+        return Err(format!("非法的项目 ID：{project_id}"));
+    }
     let data_dir = app
         .path()
         .app_data_dir()
         .map_err(|err| format!("无法定位应用数据目录：{err}"))?;
-    let workspace = data_dir.join("workspaces").join(project_id);
+    Ok(data_dir.join("workspaces").join(project_id))
+}
+
+/// 项目的工作目录：`app_data/workspaces/<项目 ID>`，不存在时创建。agent 的工作目录与附件都在这里。
+pub(crate) fn workspace_dir(app: &tauri::AppHandle, project_id: &str) -> Result<PathBuf, String> {
+    let workspace = project_workspace_path(app, project_id)?;
     std::fs::create_dir_all(&workspace)
         .map_err(|err| format!("创建工作区失败（{}）：{err}", workspace.display()))?;
     Ok(workspace)
@@ -138,10 +152,14 @@ pub async fn chat(
     channel: Channel<DaemonEvent>,
     retry: Option<bool>,
     attachments: Option<Vec<attachments::Attachment>>,
+    mode: Option<String>,
 ) -> Result<Value, String> {
     let message = message.trim();
     let retry = retry.unwrap_or(false);
     let requested = attachments.unwrap_or_default();
+    // 发送模式：未知值在启动 CLI 前拒绝
+    let mode = chat_mode::parse(mode.as_deref())?;
+    let mode_hint = chat_mode::turn_hint(mode);
     // 允许只发附件不写文字；重试时消息内容沿用库里的记录
     if message.is_empty() && requested.is_empty() && !retry {
         return Err("message is required".to_string());
@@ -256,6 +274,7 @@ pub async fn chat(
         agent_id, &prompt, &workspace, &plan, &extra_args, &run, &saw_text, &recorded, &cancel, &turn_key,
         &linked_hint,
         &attachment_hint,
+        mode_hint,
     )
     .await;
 
@@ -275,6 +294,7 @@ pub async fn chat(
             agent_id, &prompt, &workspace, &plan, &extra_args, &run, &saw_text, &recorded, &cancel, &turn_key,
             &linked_hint,
             &attachment_hint,
+            mode_hint,
         )
         .await;
     }
@@ -388,12 +408,13 @@ async fn run_agent(
     turn_key: &str,
     linked_hint: &str,
     attachment_hint: &str,
+    mode_hint: &str,
 ) -> Result<RunResult, String> {
     // 每轮的指令段：工作目录说明在前（与 OpenDesign 一致，位于用户请求之前），
     // 然后是用户消息，附件列表紧随其后（与 OpenDesign 的 `projectAttachmentReferences` 位置一致），
-    // 最后是本轮的完成标记指令（稳定的系统提示词已经通过参数传入）
+    // 再是本轮的模式指令（普通对话为空），最后是本轮的完成标记指令（稳定的系统提示词已经通过参数传入）
     let message = format!(
-        "{linked_hint}{message}{attachment_hint}\n\n{}",
+        "{linked_hint}{message}{attachment_hint}{mode_hint}\n\n{}",
         chat_protocol::turn_instruction(turn_key)
     );
     // 扫描器：剥掉正文里的完成标记，并在第一次看到它时发出 Done 分界

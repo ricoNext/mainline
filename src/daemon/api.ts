@@ -1,5 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { AgentCatalog, AgentChannel, ChatAttachment, ChatMessage, Device, ProjectKind } from "../types";
+import type { AgentCatalog, AgentChannel, ChatAttachment, ChatMessage, ChatMode, Device, ProjectKind } from "../types";
 import { settleNarration } from "../narration";
 import { formatToolInput, summarizeToolInput } from "../toolSummary";
 import type { DaemonEvent } from "./events";
@@ -76,6 +76,8 @@ export interface ChatOptions {
   retry?: boolean;
   /** 随消息发送的附件（已复制进工作目录，按用户选择的顺序排列） */
   attachments?: ChatAttachment[];
+  /** 发送模式：不传或 `chat` 为普通对话，`prototype` 走原型生成 */
+  mode?: ChatMode;
 }
 
 /**
@@ -99,6 +101,7 @@ export async function chat(
     effort: options.effort,
     retry: options.retry,
     attachments: options.attachments ?? [],
+    mode: options.mode ?? "chat",
     channel,
   });
 }
@@ -150,6 +153,16 @@ export function createProject(name: string): Promise<ProjectRecord> {
 /** 更新项目的部分字段，`updatedAt` 由后端刷新 */
 export function updateProject(id: string, patch: ProjectPatch): Promise<ProjectRecord> {
   return invoke<ProjectRecord>("update_project", { id, patch });
+}
+
+/** 复制项目（工作目录文件一并复制，不含对话）；不传名称时后端生成「原名 Copy」 */
+export function duplicateProject(id: string, name?: string): Promise<ProjectRecord> {
+  return invoke<ProjectRecord>("duplicate_project", { id, name: name ?? null });
+}
+
+/** 删除项目：对话与工作目录一并删除，不可恢复 */
+export function deleteProject(id: string): Promise<void> {
+  return invoke<void>("delete_project", { id });
 }
 
 /** 最近使用过的工作目录（跨项目，最近的在前，最多 5 条） */

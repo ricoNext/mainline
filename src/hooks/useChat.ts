@@ -3,7 +3,7 @@ import { chat as requestChat, openChat, stopChat } from "../daemon/api";
 import type { DaemonEvent } from "../daemon/events";
 import { isTurnAnchor, settleNarration } from "../narration";
 import { formatToolInput, summarizeToolInput } from "../toolSummary";
-import type { AgentChannel, ChatAttachment, ChatMessage, Chats, ToolCall } from "../types";
+import type { AgentChannel, ChatAttachment, ChatMessage, ChatMode, Chats, ToolCall } from "../types";
 
 interface UseChatOptions {
   /** 当前激活的项目 id，没有则为 null */
@@ -14,6 +14,8 @@ interface UseChatOptions {
   model?: string;
   /** 已解析为目录内的推理强度（`default` 表示不指定） */
   effort?: string;
+  /** 发送模式（输入区的「原型」开关）；重试时沿用当前模式 */
+  mode?: ChatMode;
   /** 请求失败时的回调（由上层决定如何提示用户） */
   onError?: (error: unknown) => void;
 }
@@ -31,7 +33,7 @@ interface TurnState {
 }
 
 /** 对话状态：按项目维度保存消息，并负责发送与流式接收（输入框内容由组件自己管理） */
-export function useChat({ activeProjectId, agent = "claude", model, effort, onError }: UseChatOptions) {
+export function useChat({ activeProjectId, agent = "claude", model, effort, mode = "chat", onError }: UseChatOptions) {
   const [chats, setChats] = useState<Chats>({});
   const [busy, setBusy] = useState(false);
   const [thinking, setThinking] = useState(false);
@@ -376,7 +378,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
       try {
         const res = await requestChat(
           text,
-          { projectId: pid, agent, model, effort, retry, attachments },
+          { projectId: pid, agent, model, effort, retry, attachments, mode },
           turn.handle,
         );
         console.log("[chat] agent 返回：", res);
@@ -409,6 +411,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, onEr
       agent,
       model,
       effort,
+      mode,
       append,
       appendError,
       markRetryStart,

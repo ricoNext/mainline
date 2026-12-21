@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Toast } from "../../components/Toast";
 import { detectKind, makeProjectName } from "../../data";
 import type { AgentControl } from "../../components/AgentPicker";
@@ -8,7 +8,7 @@ import { useColumnWidths, useMediaQuery } from "../../hooks/useColumnWidths";
 import { usePreferences } from "../../hooks/usePreferences";
 import { useProjects } from "../../hooks/useProjects";
 import { useToast } from "../../hooks/useToast";
-import type { ChatAttachment, Prefs } from "../../types";
+import type { ChatAttachment, ChatMode, Prefs } from "../../types";
 import { CanvasPanel } from "./canvas/CanvasPanel";
 import { ColumnDivider } from "./ColumnDivider";
 import { ChatPane } from "./chat/ChatPane";
@@ -33,11 +33,15 @@ export function Workspace() {
   const { catalog, status: catalogStatus } = useAgentCatalog(prefs.agent);
   const selection = resolveSelection(catalog, prefs.agentSelections[prefs.agent]);
 
+  // 发送模式：输入区的「原型」开关，欢迎区与对话区共用同一份状态
+  const [chatMode, setChatMode] = useState<ChatMode>("chat");
+
   const chat = useChat({
     activeProjectId: projects.current?.id ?? null,
     agent: prefs.agent,
     model: selection.model,
     effort: selection.effort,
+    mode: chatMode,
     onError: () => toast.show("请求 daemon 失败"),
   });
 
@@ -97,6 +101,40 @@ export function Workspace() {
     }
   };
 
+  // 项目更多操作：生成中禁用（与切换、新建的策略一致）
+  const handleRename = async (id: string, name: string) => {
+    if (chat.busy) return;
+    try {
+      if (await projects.rename(id, name)) toast.show("已重命名");
+    } catch (err) {
+      console.error("[projects] 重命名失败：", err);
+      toast.show("重命名失败");
+    }
+  };
+
+  const handleDuplicate = async (id: string) => {
+    if (chat.busy) return;
+    try {
+      const copy = await projects.duplicate(id);
+      toast.show(`已复制为「${copy.name}」`);
+    } catch (err) {
+      console.error("[projects] 复制项目失败：", err);
+      toast.show("复制项目失败");
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    if (chat.busy) return;
+    const name = projects.projects.find((p) => p.id === id)?.name ?? "";
+    try {
+      await projects.remove(id);
+      toast.show(`已删除「${name}」`);
+    } catch (err) {
+      console.error("[projects] 删除项目失败：", err);
+      toast.show("删除项目失败");
+    }
+  };
+
   // 发送：首轮成功后，草稿项目按内容命名并转为已生成（与原型一致）
   const handleSend = async (text: string, attachments: ChatAttachment[]) => {
     const id = current?.id;
@@ -153,6 +191,10 @@ export function Workspace() {
             activeId={projects.activeId}
             onSelect={handleSelect}
             onCreate={handleCreate}
+            onRename={handleRename}
+            onDuplicate={handleDuplicate}
+            onDelete={handleDelete}
+            actionsDisabled={chat.busy}
             footer={<AccountEntry prefs={prefs} onSave={handleSaveSettings} />}
           />
         </div>
@@ -182,6 +224,8 @@ export function Workspace() {
             notify={toast.show}
             agentControl={agentControl}
             workingDir={workingDir}
+            chatMode={chatMode}
+            onChatModeChange={setChatMode}
             />
           </div>
         <ColumnDivider

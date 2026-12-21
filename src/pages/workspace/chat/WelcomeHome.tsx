@@ -3,8 +3,9 @@ import { AgentPicker, type AgentControl } from "../../../components/AgentPicker"
 import { pickAttachmentPaths } from "../../../daemon/dialog";
 import { useAttachmentDrop, useAttachments } from "../../../hooks/useAttachments";
 import { Icon } from "../../../icons";
-import type { ChatAttachment } from "../../../types";
+import type { ChatAttachment, ChatMode } from "../../../types";
 import { AttachmentTray } from "./Attachments";
+import { ChatModeSwitch } from "./ChatModeSwitch";
 import { WorkingDirPicker, type WorkingDirControl } from "./WorkingDirPicker";
 
 const homeIcoCls =
@@ -23,13 +24,25 @@ interface WelcomeHomeProps {
   onSend: (text: string, attachments: ChatAttachment[]) => void;
   /** 由页面提供的提示能力 */
   notify: (message: string) => void;
+  /** 发送模式（普通对话 / 原型），与项目对话输入区共用 */
+  chatMode: ChatMode;
+  onChatModeChange: (mode: ChatMode) => void;
 }
 
 /**
  * 新建对话欢迎区：草稿项目且尚无消息时展示（与原型 homeView 一致）。
  * 输入内容只属于本组件；切换项目时由外层 key 重新挂载，从而清空输入。
  */
-export function WelcomeHome({ projectId, canSend, agentControl, workingDir, onSend, notify }: WelcomeHomeProps) {
+export function WelcomeHome({
+  projectId,
+  canSend,
+  agentControl,
+  workingDir,
+  onSend,
+  notify,
+  chatMode,
+  onChatModeChange,
+}: WelcomeHomeProps) {
   const [value, setValue] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const staging = useAttachments(projectId);
@@ -153,6 +166,7 @@ export function WelcomeHome({ projectId, canSend, agentControl, workingDir, onSe
 
         <WorkingDirPicker control={workingDir} notify={notify} variant="strip" />
       </div>
+      <ChatModeSwitch value={chatMode} onChange={onChatModeChange} />
     </div>
   );
 }
