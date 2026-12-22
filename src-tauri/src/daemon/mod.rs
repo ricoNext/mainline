@@ -21,6 +21,7 @@ mod events;
 mod history;
 mod live;
 pub(crate) mod prototype;
+pub(crate) mod export;
 mod lint_artifact;
 mod prompts;
 mod sessions;
@@ -78,7 +79,57 @@ pub(crate) fn project_workspace_path(app: &tauri::AppHandle, project_id: &str) -
     Ok(data_dir.join("workspaces").join(project_id))
 }
 
-/// 项目的工作目录：`app_data/workspaces/<项目 ID>`，不存在时创建。agent 的工作目录与附件都在这里。
+/// 允许 asset 协议读取某个项目目录（外部 baseDir 不在默认 $APPDATA/workspaces 作用域内）
+pub(crate) fn allow_asset_scope(app: &tauri::AppHandle, path: &Path) {
+    if let Err(err) = app.asset_protocol_scope().allow_directory(path, true) {
+        eprintln!("[mainline-daemon] allow asset scope failed ({}): {err}", path.display());
+    }
+}
+
+/// 按项目元数据解析实际工作目录：配置了 `metadata.baseDir` 时使用外部根目录，
+/// 否则使用 `app_data/workspaces/<项目 ID>` 托管目录。
+pub(crate) fn project_workspace_path_with_metadata(
+    app: &tauri::AppHandle,
+    project_id: &str,
+    metadata: &projects::ProjectMetadata,
+) -> Result<PathBuf, String> {
+    if let Some(base_dir) = metadata.base_dir.as_deref().map(str::trim).filter(|dir| !dir.is_empty()) {
+        let path = PathBuf::from(base_dir);
+        let real = std::fs::canonicalize(&path)
+            .map_err(|err| format!("项目目录不存在或无法访问（{base_dir}）：{err}"))?;
+        if !real.is_dir() {
+            return Err(format!("项目目录不是文件夹：{base_dir}"));
+        }
+        allow_asset_scope(app, &real);
+        Ok(real)
+    } else {
+        project_workspace_path(app, project_id)
+    }
+}
+
+/// 从数据库读取项目元数据后解析其工作目录。
+pub(crate) fn project_workspace_path_for(
+    app: &tauri::AppHandle,
+    conn: &Connection,
+    project_id: &str,
+) -> Result<PathBuf, String> {
+    let metadata = projects::load_metadata(conn, project_id);
+    project_workspace_path_with_metadata(app, project_id, &metadata)
+}
+
+/// 项目的工作目录（按 baseDir 解析），不存在时创建。agent 的工作目录与附件都在这里。
+pub(crate) fn workspace_dir_for(
+    app: &tauri::AppHandle,
+    conn: &Connection,
+    project_id: &str,
+) -> Result<PathBuf, String> {
+    let workspace = project_workspace_path_for(app, conn, project_id)?;
+    std::fs::create_dir_all(&workspace)
+        .map_err(|err| format!("创建工作区失败（{}）：{err}", workspace.display()))?;
+    Ok(workspace)
+}
+
+/// 兼容旧调用：托管目录不存在时创建。
 pub(crate) fn workspace_dir(app: &tauri::AppHandle, project_id: &str) -> Result<PathBuf, String> {
     let workspace = project_workspace_path(app, project_id)?;
     std::fs::create_dir_all(&workspace)
@@ -187,8 +238,11 @@ pub async fn chat(
     // 当前每个项目只有一条对话，对话 ID 临时等于项目 ID
     let conversation_id = project_id.as_str();
 
-    // 按项目隔离的工作目录：同一项目的会话才能续传
-    let workspace = workspace_dir(&app, &project_id)?;
+    // 按项目隔离的工作目录：同一项目的会话才能续传；项目设置 baseDir 时以外部目录为准
+    let workspace = {
+        let conn = db.connection();
+        workspace_dir_for(&app, &conn, &project_id)?
+    };
     // 原型模式：把两套只读模板物化到工作区的 `.mainline/templates/`（隐藏目录，不进入产物 diff）
     if mode == ChatMode::Prototype {
         prompts::stage_templates(&workspace)?;
@@ -282,7 +336,12 @@ pub async fn chat(
     let recorded = Mutex::new(Vec::<StoredEvent>::new());
     // 稳定的系统提示词：普通对话只用 UI 协议；原型模式追加裁剪资产、模板指引与 Craft 规则；
     // 用户设置的全局规则（来自设置弹窗）追加在末尾
-    let system_prompt = prompts::system_prompt_with_instructions(mode, instructions.as_deref());
+    let metadata = {
+        let conn = db.connection();
+        projects::load_metadata(&conn, &project_id)
+    };
+    let system_prompt =
+        prompts::system_prompt_with_project(mode, instructions.as_deref(), &metadata);
     // 本轮的完成标记 key：每轮不同，用来区分正文里真正的标记
     let turn_key = chat_protocol::new_turn_key();
     // 原型规划轮的生产就绪标记 key（普通对话不需要）
@@ -489,7 +548,7 @@ pub async fn chat(
     }
 }
 
-/// 生成下一轮的原型 lint 提醒：只有在工作区已有 `index.html` 且存在 P0 问题时
+/// 生成下一轮的原型 lint 提醒：只有在工作区已有 HTML 且存在 P0 问题时
 /// 才返回 `<artifact-lint>` 块，避免把 P1/P2 建议反复塞进提示词。
 fn lint_feedback_hint(workspace: &Path) -> String {
     let report = match lint_artifact::lint_workspace(workspace) {

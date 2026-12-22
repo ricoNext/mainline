@@ -1,54 +1,66 @@
 import { useEffect, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { prototypeArtifact, prototypeSource, type PrototypeArtifact } from "../../../daemon/api";
+import {
+  prototypeProject,
+  prototypeSource,
+  type PrototypeFile,
+  type PrototypeProject,
+} from "../../../daemon/api";
 
 /**
- * 原型预览地址：用 asset 协议加载工作目录里的 `index.html`。
+ * 原型预览地址：用 asset 协议加载工作目录里的文件。
  *
  * `convertFileSrc` 会把整条路径编码成一段，相对引用（css / js / 图片）就解析不到同目录的文件。
  * 这里只编码开头的 `/`，其余路径段各自编码，相对引用才会落在同一目录下。
  * `revision` 作为查询参数：每轮产物变化后递增，迫使 iframe 重新加载最新文件。
  */
 export function prototypeFrameSrc(absolutePath: string, revision: string | number): string {
-  // 非 POSIX 路径（Windows）退回标准写法
   if (!absolutePath.startsWith("/")) return `${convertFileSrc(absolutePath)}?rev=${revision}`;
   const root = convertFileSrc("/"); // asset://localhost/%2F
   const rest = absolutePath.slice(1).split("/").map(encodeURIComponent).join("/");
   return `${root}${rest}?rev=${revision}`;
 }
 
-/** 原型的当前文件信息；`version` 由 mtime 与大小拼成，变化即表示文件被改写 */
-export interface PrototypeArtifactInfo extends PrototypeArtifact {
+/** 原型项目状态；`version` 由跨文件 revision 与入口 mtime 拼成，变化即重新加载 */
+export interface PrototypeProjectInfo extends PrototypeProject {
   version: string;
 }
 
-/** 运行中轮询原型文件的间隔（毫秒）：每个写盘批次后尽快刷新构建预览 */
+/** 入口文件信息（保留旧名称，供预览/构建/演示组件使用） */
+export interface PrototypeArtifactInfo extends PrototypeFile {
+  version: string;
+}
+
+/** 运行中轮询原型项目的间隔（毫秒）：每个写盘批次后尽快刷新构建预览 */
 const POLL_MS = 400;
 
-/** 两次结果是否指同一份文件内容（路径、mtime、大小都没变） */
-function sameArtifact(a: PrototypeArtifactInfo | null, b: PrototypeArtifactInfo | null): boolean {
+function sameProject(a: PrototypeProjectInfo | null, b: PrototypeProjectInfo | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  return a.path === b.path && a.mtimeMs === b.mtimeMs && a.size === b.size;
+  return a.revision === b.revision;
 }
 
 /**
- * 项目原型入口的状态。返回值：
- * - `PrototypeArtifactInfo`：已生成，路径可用；
- * - `null`：还没有生成原型；
+ * 原型项目的状态。返回值：
+ * - `PrototypeProjectInfo`：已有文件，入口/文件列表可用；
+ * - `null`：还没有原型文件；
  * - `undefined`：尚未读到（切换项目后的第一次读取）。
  *
- * 回合运行中按固定间隔轮询：文件一出现或每次改写都会更新 `version`，
+ * 回合运行中按固定间隔轮询：任一文件出现或改写都会更新 `version`，
  * 构建预览据此实时重载；回合结束后停止轮询（由 `revision` 触发最后一次读取）。
  */
-export function usePrototypeArtifact(
+export function usePrototypeProject(
   projectId: string | null,
   revision: number,
   running: boolean,
-): PrototypeArtifactInfo | null | undefined {
+  entryFile?: string | null,
+  baseDir?: string | null,
+): PrototypeProjectInfo | null | undefined {
+  const baseKey = baseDir ?? "";
   const [entry, setEntry] = useState<{
     projectId: string;
-    artifact: PrototypeArtifactInfo | null;
+    baseKey: string;
+    project: PrototypeProjectInfo | null;
   } | null>(null);
 
   useEffect(() => {
@@ -57,24 +69,35 @@ export function usePrototypeArtifact(
     let timer: number | undefined;
 
     const load = () => {
-      prototypeArtifact(projectId)
+      prototypeProject(projectId, entryFile)
         .then((record) => {
           if (!alive) return;
-          const artifact: PrototypeArtifactInfo | null = record
-            ? { ...record, version: `${Math.round(record.mtimeMs)}-${record.size}` }
-            : null;
+          const project: PrototypeProjectInfo | null =
+            record && record.files.length > 0
+              ? {
+                  ...record,
+                  version: `${record.revision}-${record.entry?.mtimeMs ?? 0}-${record.entry?.size ?? 0}`,
+                }
+              : null;
           setEntry((prev) => {
-            if (prev && prev.projectId === projectId && sameArtifact(prev.artifact, artifact)) {
+            if (
+              prev &&
+              prev.projectId === projectId &&
+              prev.baseKey === baseKey &&
+              sameProject(prev.project, project)
+            ) {
               return prev;
             }
-            return { projectId, artifact };
+            return { projectId, baseKey, project };
           });
         })
         .catch((err) => {
           console.error("[prototype] 读取原型信息失败：", err);
           if (!alive) return;
           setEntry((prev) =>
-            prev && prev.projectId === projectId ? prev : { projectId, artifact: null },
+            prev && prev.projectId === projectId && prev.baseKey === baseKey
+              ? prev
+              : { projectId, baseKey, project: null },
           );
         });
     };
@@ -85,10 +108,11 @@ export function usePrototypeArtifact(
       alive = false;
       if (timer !== undefined) window.clearInterval(timer);
     };
-  }, [projectId, revision, running]);
+  }, [projectId, revision, running, entryFile, baseKey]);
 
-  // 只采用同一项目的结果：切换项目时先显示未读取状态，避免串用上一个项目的路径
-  return entry && entry.projectId === projectId ? entry.artifact : undefined;
+  return entry && entry.projectId === projectId && entry.baseKey === baseKey
+    ? entry.project
+    : undefined;
 }
 
 interface PrototypePreviewProps {
@@ -97,7 +121,7 @@ interface PrototypePreviewProps {
   mobile: boolean;
 }
 
-/** 原型预览：iframe 加载工作目录里的 index.html，原型内的按钮、链接、表单可以直接操作 */
+/** 原型预览：iframe 加载工作目录里的 HTML，原型内的按钮、链接、表单可以直接操作 */
 export function PrototypePreview({ path, revision, mobile }: PrototypePreviewProps) {
   return (
     <iframe
@@ -112,16 +136,26 @@ export function PrototypePreview({ path, revision, mobile }: PrototypePreviewPro
 
 interface PrototypeCodeProps {
   projectId: string;
+  /** 要查看的文件（相对路径）；缺省为入口 HTML */
+  file?: string | null;
   revision: string | number;
+  /** 用于展示的非文本文件信息（图片等） */
+  fileInfo?: PrototypeFile | null;
 }
 
-/** 代码视图：显示 index.html 的源码；读取失败时显示原因 */
-export function PrototypeCode({ projectId, revision }: PrototypeCodeProps) {
+/** 文件视图：HTML/CSS/JS 等显示源码，图片直接按 asset 地址展示 */
+export function PrototypeCode({ projectId, file, revision, fileInfo }: PrototypeCodeProps) {
   const [state, setState] = useState<{ source: string | null; error: string | null } | null>(null);
+  const isImage = fileInfo?.kind === "image";
 
   useEffect(() => {
+    if (isImage) {
+      setState({ source: null, error: null });
+      return;
+    }
     let alive = true;
-    prototypeSource(projectId)
+    setState(null);
+    prototypeSource(projectId, file)
       .then((source) => {
         if (alive) setState({ source, error: null });
       })
@@ -131,7 +165,22 @@ export function PrototypeCode({ projectId, revision }: PrototypeCodeProps) {
     return () => {
       alive = false;
     };
-  }, [projectId, revision]);
+  }, [projectId, file, revision, isImage]);
+
+  if (isImage && fileInfo) {
+    return (
+      <div className="flex flex-col items-center gap-3">
+        <img
+          src={prototypeFrameSrc(fileInfo.path, revision)}
+          alt={fileInfo.name}
+          className="max-h-[min(760px,78vh)] max-w-full rounded-lg border border-border-soft bg-[repeating-conic-gradient(#f3f4f6_0%_25%,#fff_0%_50%)] bg-[length:16px_16px] object-contain"
+        />
+        <p className="m-0 text-sm text-muted">
+          {fileInfo.relativePath} · {fileInfo.mime} · {Math.max(1, Math.round(fileInfo.size / 1024))} KB
+        </p>
+      </div>
+    );
+  }
 
   if (!state) return <p className="m-0 text-sm text-muted">正在读取源码…</p>;
   if (state.error) return <p className="m-0 text-sm text-danger">{state.error}</p>;

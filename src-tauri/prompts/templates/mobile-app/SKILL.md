@@ -18,7 +18,7 @@ triggers:
 
 # Mobile App Skill
 
-Produce a single mobile-app screen mockup, framed inside a real-feeling iPhone 15 Pro device.
+Produce a mobile-app prototype, framed inside a real-feeling iPhone 15 Pro device. A single-screen request may be one `index.html`; multi-screen or multi-platform requests use one semantic HTML file per screen (for example `feed.html`, `detail.html`, `checkout.html`) with `index.html` as a launcher/overview and shared assets in `css/` / `js/` / `assets/`.
 
 ## Resource map
 
@@ -42,7 +42,9 @@ mobile-app/
 
 ### Step 1 — Copy the seed
 
-Copy `assets/template.html` to the project root as `index.html`. Replace the six `:root` variables with the palette chosen for the request (keep the seed's serif/sans/mono pairing unless the brief calls for another). Replace the page `<title>` and the caption above the device.
+Copy `assets/template.html` to the project root as the entry/screen file
+(`index.html` for a single-screen prototype; semantic screen names with an
+`index.html` launcher for multi-screen work). Replace the six `:root` variables with the palette chosen for the request (keep the seed's serif/sans/mono pairing unless the brief calls for another). Replace the page `<title>` and the caption above the device.
 
 ### Step 2 — Pick exactly one archetype
 
@@ -69,14 +71,19 @@ Run through `references/checklist.md`. Pay extra attention to:
 - One accent, used ≤ 2× on the screen
 - Display headings still use `var(--font-display)` (serif)
 
-### Step 5 — Write the project file
+### Step 5 — Write the project files
 
-Write the completed HTML to the canonical project file, normally `index.html` in the project root. Then send one short ordinary assistant summary naming the file and describing what's there. Do not output the full HTML source in chat.
+Write the completed HTML to the canonical project file(s), using semantic file
+names for additional screens and preserving any existing entry. For multi-file
+deliverables write `<entry>.artifact.json` with `entry`, `primary`, and
+`supportingFiles`. Then send one short ordinary assistant summary naming the file and describing what's there. Do not output the full HTML source in chat.
 
 ## Hard rules
 
 - **The phone is real.** Dynamic Island gap, SVG status icons, home indicator. The seed protects all three — don't rewrite the frame.
-- **Single screen, single job.** No multi-tab tours, no spliced flows.
+- **Single screen, single job per file.** When the request needs several screens,
+  give each its own semantic HTML file and link them from an `index.html`
+  launcher; each individual screen still does one job.
 - **Accent budget = 2.** One active tab + one primary action is the default.
 - **Numerics in mono** via `.num` class.
 - **Display in serif** via `var(--font-display)`.

@@ -1,8 +1,8 @@
 //! 原型模式的提示词资产与模板 staging。
 //!
 //! 普通对话只使用 `chat_protocol::SYSTEM_PROMPT`；原型模式在其后追加裁剪自
-//! OpenDesign OD Next 的核心策略、通用编排、原型任务档案、6 个 Craft 规则文件，
-//! 并在项目工作区 `.mainline/templates/` 下物化两套只读原型模板（Skill 与种子文件）。
+//! OpenDesign OD Next 的核心策略、通用编排、原型任务档案（含多文件/语义命名规则）、
+//! 6 个 Craft 规则文件，并在项目工作区 `.mainline/templates/` 下物化两套只读原型模板。
 //! 所有资产通过 `include_str!` 编入二进制，不依赖运行时外部路径。
 
 use std::path::Path;
@@ -37,7 +37,8 @@ Prototype mode runs as up to two turns started by Mainline:
   final line. Mainline detects the marker, hides it from the user, and starts
   the production turn automatically in the same conversation session.
 - Production turn: Mainline sends a short instruction to execute the approved
-  plan. Build and write the prototype deliverable (`index.html`) now. Do not
+  plan. Build and write the complete prototype deliverable (single-screen
+  `index.html` or the multi-file structure approved in the plan) now. Do not
   emit the production-ready marker again.
 - If the request is plan-only, a question, an ordinary answer, or a direct edit
   you already completed, omit the production-ready marker.
@@ -55,7 +56,7 @@ transcript by Mainline just like `<od-done>`.";
 
 /// 生产轮由 Mainline 注入的简短指令；不重复用户原文，依赖同一 CLI 会话的上下文。
 pub const PRODUCTION_TURN_INSTRUCTION: &str = "\
-Execute the plan from your previous reply now. The plan is accepted; build the prototype deliverable in the project workspace (normally `index.html`). Follow the selected template, read its reference files if you have not already, and write the complete file. Do not emit the production-ready marker again.";
+Execute the plan from your previous reply now. The plan is accepted; build the prototype deliverable in the project workspace (single-screen `index.html`, or the multi-file semantic screen structure from the plan). Follow the selected template, read its reference files if you have not already, and write all required files (including shared css/js/assets and the `.artifact.json` manifest for multi-file deliverables). Do not emit the production-ready marker again.";
 
 struct TemplateFile {
     /// 模板包内的相对路径
@@ -170,6 +171,53 @@ pub fn system_prompt_with_instructions(mode: ChatMode, instructions: Option<&str
     prompt
 }
 
+/// 原型项目元数据提示：把创建时选择的平台/交付参数放进系统提示词，
+/// 驱动跨平台拆分、落地页与 OS 小组件等 OpenDesign 规则。
+pub fn project_metadata_hint(metadata: &crate::projects::ProjectMetadata) -> String {
+    let mut lines = Vec::new();
+    if let Some(platform) = metadata.platform.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        lines.push(format!("- platform: {platform}"));
+    }
+    if !metadata.platform_targets.is_empty() {
+        lines.push(format!("- platformTargets: {}", metadata.platform_targets.join(", ")));
+    }
+    if metadata.include_landing_page {
+        lines.push("- includeLandingPage: true (include `landing.html` as the entry overview)".to_string());
+    }
+    if metadata.include_os_widgets {
+        lines.push("- includeOsWidgets: true (include requested OS widget/home-screen treatments)".to_string());
+    }
+    if let Some(entry) = metadata.entry_file.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        lines.push(format!("- entryFile: {entry} (preserve this entry unless the user asks to change it)"));
+    }
+    if let Some(intent) = metadata.intent.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        lines.push(format!("- intent: {intent}"));
+    }
+    if let Some(fidelity) = metadata.fidelity.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        lines.push(format!("- fidelity: {fidelity}"));
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\n---\n\n# Project Metadata\n\nApply these project-level prototype parameters together with the Multi-file prototype rules:\n\n{}\n",
+        lines.join("\n")
+    )
+}
+
+/// 原型模式下把项目元数据追加到系统提示词末尾；普通对话忽略。
+pub fn system_prompt_with_project(
+    mode: ChatMode,
+    instructions: Option<&str>,
+    metadata: &crate::projects::ProjectMetadata,
+) -> String {
+    let mut prompt = system_prompt_with_instructions(mode, instructions);
+    if mode == ChatMode::Prototype {
+        prompt.push_str(&project_metadata_hint(metadata));
+    }
+    prompt
+}
+
 /// 把两套模板包写到项目工作区的 `.mainline/templates/<id>/...`。
 /// 每轮原型开始时覆盖写入，保证内容与当前应用版本一致；隐藏目录不会进入产物 diff。
 pub fn stage_templates(workspace: &Path) -> Result<(), String> {
@@ -239,6 +287,10 @@ mod tests {
         assert!(prompt.contains("web-prototype"));
         assert!(prompt.contains("mobile-app"));
         assert!(prompt.contains("production-ready marker"));
+        assert!(prompt.contains("Multi-file prototype rules"));
+        assert!(prompt.contains("Semantic output file names"));
+        assert!(prompt.contains("Screen-file-first"));
+        assert!(prompt.contains("platformTargets"));
         assert!(prompt.contains("Mainline question-form protocol"));
         assert!(prompt.contains("<question-form id=\"discovery\""));
         // 适配后的资产不应再引用 OpenDesign 的专有文件或宿主

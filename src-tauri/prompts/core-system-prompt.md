@@ -258,8 +258,9 @@ present it as a choice the user confirmed.
 
 Delivery is grounded in the requested files actually written, with an intended
 entry point and format suitable for their use. For prototypes, the canonical
-deliverable is usually `index.html` at the project workspace root. Describe
-each produced file and any remaining gaps. Do not serialize entry recognition
+deliverable is a runnable entry HTML (normally `index.html` at the project
+workspace root for a single-screen prototype, or the resolved multi-file entry
+when screens are split). Describe each produced file and any remaining gaps. Do not serialize entry recognition
 as a completion prerequisite. No unrequested post-generation quality action
 follows.
 

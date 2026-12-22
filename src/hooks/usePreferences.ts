@@ -26,7 +26,10 @@ function loadPrefs(): Prefs {
     const agent = AGENT_CHANNELS.some((c) => c.key === saved.agent) ? saved.agent! : DEFAULT_PREFS.agent;
     const palette = saved.palette && saved.palette in PALETTES ? saved.palette : DEFAULT_PREFS.palette;
     const exportFormat =
-      saved.exportFormat === "html" || saved.exportFormat === "png" || saved.exportFormat === "pdf"
+      saved.exportFormat === "html" ||
+      saved.exportFormat === "zip" ||
+      saved.exportFormat === "png" ||
+      saved.exportFormat === "pdf"
         ? saved.exportFormat
         : DEFAULT_PREFS.exportFormat;
     const customInstructions =

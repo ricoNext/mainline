@@ -3,7 +3,7 @@ import { AgentPicker, type AgentControl } from "../../../components/AgentPicker"
 import { pickAttachmentPaths } from "../../../daemon/dialog";
 import { useAttachmentDrop, useAttachments } from "../../../hooks/useAttachments";
 import { Icon } from "../../../icons";
-import type { ChatAttachment, ChatMessage, ChatMode } from "../../../types";
+import type { ChatAttachment, ChatMessage, ChatMode, ProjectMetadata } from "../../../types";
 import { ThinkingOrb } from "../canvas/ThinkingOrb";
 import { AttachmentTray } from "./Attachments";
 import { MessageList } from "./MessageList";
@@ -41,6 +41,9 @@ interface ChatPaneProps {
   /** 发送模式（普通对话 / 原型），欢迎区与输入区共用 */
   chatMode: ChatMode;
   onChatModeChange: (mode: ChatMode) => void;
+  /** 原型元数据（欢迎区新建原型时选择） */
+  prototypeMetadata?: ProjectMetadata;
+  onPrototypeMetadataChange?: (metadata: ProjectMetadata) => void;
 }
 
 /** 对话栏：布局组件，自身不持有状态 */
@@ -63,6 +66,8 @@ export function ChatPane({
   workingDir,
   chatMode,
   onChatModeChange,
+  prototypeMetadata = {},
+  onPrototypeMetadataChange,
 }: ChatPaneProps) {
   return (
     <section
@@ -82,6 +87,8 @@ export function ChatPane({
             notify={notify}
             chatMode={chatMode}
             onChatModeChange={onChatModeChange}
+            prototypeMetadata={prototypeMetadata}
+            onPrototypeMetadataChange={onPrototypeMetadataChange}
           />
         ) : (
           <>

@@ -3,7 +3,7 @@ import { AgentPicker, type AgentControl } from "../../../components/AgentPicker"
 import { pickAttachmentPaths } from "../../../daemon/dialog";
 import { useAttachmentDrop, useAttachments } from "../../../hooks/useAttachments";
 import { Icon } from "../../../icons";
-import type { ChatAttachment, ChatMode } from "../../../types";
+import type { ChatAttachment, ChatMode, ProjectMetadata } from "../../../types";
 import { AttachmentTray } from "./Attachments";
 import { ModeChip, ModePillRow } from "./ChatModeSwitch";
 import { WorkingDirPicker, type WorkingDirControl } from "./WorkingDirPicker";
@@ -60,6 +60,9 @@ interface WelcomeHomeProps {
   /** 发送模式（普通对话 / 原型），与项目对话输入区共用 */
   chatMode: ChatMode;
   onChatModeChange: (mode: ChatMode) => void;
+  /** 原型项目元数据（平台目标 / 落地页 / OS 小组件），新建原型时随首条消息保存 */
+  prototypeMetadata?: ProjectMetadata;
+  onPrototypeMetadataChange?: (metadata: ProjectMetadata) => void;
 }
 
 /**
@@ -76,6 +79,8 @@ export function WelcomeHome({
   notify,
   chatMode,
   onChatModeChange,
+  prototypeMetadata = {},
+  onPrototypeMetadataChange,
 }: WelcomeHomeProps) {
   const isNewProject = projectId === null;
   const [value, setValue] = useState(() => (isNewProject ? readDraft() : ""));
@@ -153,6 +158,22 @@ export function WelcomeHome({
     }
   };
 
+  const metadata = prototypeMetadata;
+  const targets = metadata.platformTargets ?? ["responsive"];
+  const selectedTargets = targets.filter((target) => target !== "responsive");
+  const updateMetadata = (patch: Partial<ProjectMetadata>) => {
+    onPrototypeMetadataChange?.({ ...metadata, ...patch });
+  };
+  const toggleTarget = (target: string) => {
+    const next = selectedTargets.includes(target)
+      ? selectedTargets.filter((item) => item !== target)
+      : [...selectedTargets, target];
+    updateMetadata({
+      platformTargets: next.length > 0 ? next : ["responsive"],
+      platform: next.length > 1 ? "multi-platform" : next.length === 1 ? next[0] : "responsive",
+    });
+  };
+
   return (
     <div
       aria-label="新建对话"
@@ -226,6 +247,61 @@ export function WelcomeHome({
             <Icon name="arrow-up" size={22} strokeWidth={2.4} />
           </button>
         </div>
+
+        {chatMode === "prototype" && onPrototypeMetadataChange ? (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-border-soft px-4 py-2.5 text-xs text-muted">
+            <span className="mr-0.5 font-semibold text-fg2">平台目标</span>
+            {[
+              { id: "desktop", label: "桌面端" },
+              { id: "mobile", label: "移动端" },
+              { id: "tablet", label: "平板" },
+            ].map((target) => {
+              const active = selectedTargets.includes(target.id);
+              return (
+                <button
+                  key={target.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => toggleTarget(target.id)}
+                  className={`rounded-full border px-2.5 py-1 font-medium transition-colors ${
+                    active
+                      ? "border-accent-border bg-accent-soft-2 text-fg"
+                      : "border-border-soft bg-surface-warm text-fg2 hover:border-border"
+                  }`}
+                >
+                  {target.label}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              aria-pressed={Boolean(metadata.includeLandingPage)}
+              onClick={() => updateMetadata({ includeLandingPage: !metadata.includeLandingPage })}
+              className={`rounded-full border px-2.5 py-1 font-medium transition-colors ${
+                metadata.includeLandingPage
+                  ? "border-accent-border bg-accent-soft-2 text-fg"
+                  : "border-border-soft bg-surface-warm text-fg2 hover:border-border"
+              }`}
+            >
+              落地页
+            </button>
+            <button
+              type="button"
+              aria-pressed={Boolean(metadata.includeOsWidgets)}
+              onClick={() => updateMetadata({ includeOsWidgets: !metadata.includeOsWidgets })}
+              className={`rounded-full border px-2.5 py-1 font-medium transition-colors ${
+                metadata.includeOsWidgets
+                  ? "border-accent-border bg-accent-soft-2 text-fg"
+                  : "border-border-soft bg-surface-warm text-fg2 hover:border-border"
+              }`}
+            >
+              OS 小组件
+            </button>
+            <span className="w-full text-[11px] text-meta">
+              不选平台时默认响应式单页；选择多个平台时提示词会按目标拆分 HTML 文件。
+            </span>
+          </div>
+        ) : null}
 
         <WorkingDirPicker control={workingDir} notify={notify} variant="strip" />
       </div>

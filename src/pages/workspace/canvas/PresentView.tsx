@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { createPortal } from "react-dom";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { prototypeSource } from "../../../daemon/api";
+import { prototypeSource, type PrototypeFile } from "../../../daemon/api";
 import { Icon } from "../../../icons";
 import {
   buildPresentDocument,
@@ -113,7 +113,7 @@ export function PresentMenu({ available, resetKey, onPresent }: PresentMenuProps
             wrapRef.current?.querySelector<HTMLButtonElement>(".present-menu__item")?.focus();
           });
         }}
-        className={`inline-flex h-[34px] w-[34px] flex-none items-center justify-center rounded-[10px] border-0 text-fg2 transition-[background-color,color] duration-[180ms] ease-out disabled:cursor-not-allowed disabled:opacity-45 ${
+        className={`inline-flex h-7 w-7 flex-none items-center justify-center rounded-lg border-0 text-fg2 transition-[background-color,color] duration-[180ms] ease-out disabled:cursor-not-allowed disabled:opacity-45 ${
           menuOpen
             ? "bg-[#eef0f3] text-fg"
             : "bg-surface-warm hover:bg-[#eef0f3] hover:text-fg"
@@ -158,6 +158,8 @@ interface PrototypePresentProps {
   fullscreen: boolean;
   projectId: string;
   artifact: PrototypeArtifactInfo;
+  /** 当前演示的文件（缺省为入口 HTML） */
+  file?: PrototypeFile | null;
   /** 外部刷新键：变化时重新读取源码并刷新演示内容 */
   revision: string | number;
   onClose: () => void;
@@ -176,9 +178,11 @@ export function PrototypePresent({
   fullscreen,
   projectId,
   artifact,
+  file,
   revision,
   onClose,
 }: PrototypePresentProps) {
+  const target = file ?? artifact;
   const overlayRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const onCloseRef = useRef(onClose);
@@ -194,7 +198,7 @@ export function PrototypePresent({
     let alive = true;
     setDoc(null);
     setFailed(false);
-    prototypeSource(projectId)
+    prototypeSource(projectId, target.relativePath)
       .then((source) => {
         if (!alive) return;
         if (source === null) setFailed(true);
@@ -207,17 +211,17 @@ export function PrototypePresent({
     return () => {
       alive = false;
     };
-  }, [projectId, version]);
+  }, [projectId, version, target.relativePath]);
 
   const srcDoc = useMemo(
     () =>
       doc
         ? buildPresentDocument(doc.html, {
-            baseHref: prototypeBaseHref(artifact.path),
+            baseHref: prototypeBaseHref(target.path),
             version: doc.version,
           })
         : null,
-    [doc, artifact.path],
+    [doc, target.path],
   );
 
   // 顶部「按 Esc 退出演示」提示：打开 3.6 秒后收起
@@ -308,7 +312,7 @@ export function PrototypePresent({
         <iframe
           ref={frameRef}
           title="原型演示"
-          src={prototypeFrameSrc(artifact.path, revision)}
+          src={prototypeFrameSrc(target.path, revision)}
           sandbox="allow-scripts allow-forms allow-same-origin"
           className="block h-full w-full flex-1 border-0 bg-white"
         />

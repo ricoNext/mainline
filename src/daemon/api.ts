@@ -1,5 +1,14 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { AgentCatalog, AgentChannel, ChatAttachment, ChatMessage, ChatMode, Device, ProjectKind } from "../types";
+import type {
+  AgentCatalog,
+  AgentChannel,
+  ChatAttachment,
+  ChatMessage,
+  ChatMode,
+  Device,
+  ProjectKind,
+  ProjectMetadata,
+} from "../types";
 import { pinPlan, settleNarration } from "../narration";
 import { hasQuestionFormContent } from "../questionForm";
 import { anchorFromToolInput, formatToolInput, summarizeToolInput } from "../toolSummary";
@@ -20,6 +29,8 @@ export interface ProjectRecord {
   linkedDirs: string[];
   /** 是否有进行中的回合（后端按 LiveRuns 计算） */
   running: boolean;
+  /** 原型项目元数据 */
+  metadata: ProjectMetadata;
   createdAt: number;
   updatedAt: number;
 }
@@ -32,6 +43,8 @@ export interface ProjectPatch {
   device?: Device;
   /** 整组替换工作目录；后端会校验，失败时返回错误信息 */
   linkedDirs?: string[];
+  /** 整组替换原型项目元数据 */
+  metadata?: ProjectMetadata;
 }
 
 /** 持久化的有序事件（Rust `StoredEvent` 的镜像） */
@@ -160,8 +173,9 @@ export function createProject(
   name: string,
   mode: ChatMode = "chat",
   linkedDirs: string[] = [],
+  metadata: ProjectMetadata = {},
 ): Promise<ProjectRecord> {
-  return invoke<ProjectRecord>("create_project", { name, mode, linkedDirs });
+  return invoke<ProjectRecord>("create_project", { name, mode, linkedDirs, metadata });
 }
 
 /** 校验并规范化工作目录；新建项目前用于即时反馈非法目录 */
@@ -362,24 +376,92 @@ export async function openChat(projectId: string, onEvent: (event: DaemonEvent) 
   };
 }
 
-/** 项目原型入口 `index.html` 的状态（Rust `PrototypeArtifact` 的镜像）；还没有生成时为 null */
-export interface PrototypeArtifact {
-  /** 入口文件的绝对路径 */
+/** 单个原型文件（Rust `PrototypeFile` 的镜像） */
+export interface PrototypeFile {
+  /** 绝对路径（asset 协议预览用） */
   path: string;
-  /** 最后修改时刻（毫秒时间戳） */
-  mtimeMs: number;
-  /** 字节数，与 mtime 一起判断是否被改写 */
+  /** 相对工作目录的 POSIX 路径，例如 `pages/login.html` */
+  relativePath: string;
+  name: string;
   size: number;
+  mtimeMs: number;
+  /** html / css / js / json / image / font / markdown / text / binary */
+  kind: string;
+  mime: string;
+  manifest?: ArtifactManifest;
 }
 
-/** 轮询原型入口的状态；还没有生成时为 null */
-export function prototypeArtifact(projectId: string): Promise<PrototypeArtifact | null> {
-  return invoke<PrototypeArtifact | null>("prototype_artifact", { projectId });
+/** `.artifact.json` sidecar 的常用字段 */
+export interface ArtifactManifest {
+  kind?: string;
+  title?: string;
+  entry?: string;
+  renderer?: string;
+  status?: string;
+  exports?: string[];
+  primary?: boolean | string;
+  supportingFiles?: string[];
+  metadata?: unknown;
+  [key: string]: unknown;
 }
 
-/** 原型入口的源码文本（代码视图）；还没有生成时为 null，超过 2 MB 时返回错误 */
-export function prototypeSource(projectId: string): Promise<string | null> {
-  return invoke<string | null>("prototype_source", { projectId });
+/** 原型项目状态：入口 + 文件列表 + 跨文件 revision */
+export interface PrototypeProject {
+  entry: PrototypeFile | null;
+  files: PrototypeFile[];
+  revision: string;
+}
+
+/** 扫描原型项目：入口、文件列表与 revision */
+export function prototypeProject(
+  projectId: string,
+  entryFile?: string | null,
+): Promise<PrototypeProject> {
+  return invoke<PrototypeProject>("prototype_project", {
+    projectId,
+    entryFile: entryFile ?? null,
+  });
+}
+
+/** 读取指定文件（缺省为入口文件）的源码文本；不存在时为 null，超过 2 MB 时返回错误 */
+export function prototypeSource(projectId: string, file?: string | null): Promise<string | null> {
+  return invoke<string | null>("prototype_source", { projectId, file: file ?? null });
+}
+
+/** 新建（或覆盖）一个原型文本文件 */
+export function prototypeFileCreate(
+  projectId: string,
+  file: string,
+  content = "",
+): Promise<PrototypeProject> {
+  return invoke<PrototypeProject>("prototype_file_create", { projectId, file, content });
+}
+
+/** 重命名原型文件，并同步 manifest 引用 */
+export function prototypeFileRename(
+  projectId: string,
+  from: string,
+  to: string,
+): Promise<PrototypeProject> {
+  return invoke<PrototypeProject>("prototype_file_rename", { projectId, from, to });
+}
+
+/** 上传外部文件到项目（缺省放到 assets/） */
+export function prototypeFileUpload(
+  projectId: string,
+  sourcePath: string,
+  targetPath?: string | null,
+): Promise<PrototypeProject> {
+  return invoke<PrototypeProject>("prototype_file_upload", {
+    projectId,
+    sourcePath,
+    targetPath: targetPath ?? null,
+  });
+}
+
+/** 删除原型文件及其 sidecar */
+export function prototypeFileDelete(projectId: string, file: string): Promise<PrototypeProject> {
+  return invoke<PrototypeProject>("prototype_file_delete", { projectId, file });
 }
 
 /** 原型 HTML 文件的版本来源 */
@@ -412,22 +494,60 @@ export interface ProjectFileVersionContent {
   content: string;
 }
 
-/** 列出原型文件的历史版本（按时间从旧到新） */
-export function prototypeVersions(projectId: string): Promise<ProjectFileVersion[]> {
-  return invoke<ProjectFileVersion[]>("prototype_versions", { projectId });
+/** 列出某个原型 HTML 文件的历史版本（按时间从旧到新） */
+export function prototypeVersions(projectId: string, file: string): Promise<ProjectFileVersion[]> {
+  return invoke<ProjectFileVersion[]>("prototype_versions", { projectId, file });
 }
 
 /** 读取某个历史版本的元数据与完整内容 */
-export function prototypeVersion(projectId: string, versionId: string): Promise<ProjectFileVersionContent> {
-  return invoke<ProjectFileVersionContent>("prototype_version", { projectId, versionId });
+export function prototypeVersion(
+  projectId: string,
+  file: string,
+  versionId: string,
+): Promise<ProjectFileVersionContent> {
+  return invoke<ProjectFileVersionContent>("prototype_version", { projectId, file, versionId });
 }
 
-/** 回退到指定版本：写回 index.html 并生成一个 restore 来源的新版本 */
+/** 回退到指定版本：写回对应文件并生成一个 restore 来源的新版本 */
 export function restorePrototypeVersion(
   projectId: string,
+  file: string,
   versionId: string,
 ): Promise<{ version: ProjectFileVersion }> {
-  return invoke<{ version: ProjectFileVersion }>("prototype_version_restore", { projectId, versionId });
+  return invoke<{ version: ProjectFileVersion }>("prototype_version_restore", {
+    projectId,
+    file,
+    versionId,
+  });
+}
+
+/** 导出清单：文件角色、入口、revision */
+export function prototypeExportManifest(projectId: string, name?: string): Promise<unknown> {
+  return invoke<unknown>("prototype_export_manifest", { projectId, name: name ?? null });
+}
+
+/** 导出 ZIP（完整文件树 + design-handoff.md / design-manifest.json） */
+export function exportProjectZip(
+  projectId: string,
+  destination: string,
+  name?: string,
+): Promise<string> {
+  return invoke<string>("export_project_zip", { projectId, destination, name: name ?? null });
+}
+
+/** 导出独立 HTML（内联本地 CSS / JS / 图片 / 字体） */
+export function exportProjectHtml(
+  projectId: string,
+  destination: string,
+  file?: string | null,
+  title?: string | null,
+): Promise<string> {
+  return invoke<string>("export_project_html", {
+    projectId,
+    destination,
+    file: file ?? null,
+    title: title ?? null,
+  });
 }
 
 /** 反 AI 味检查的严重级别（Rust `LintSeverity` 的镜像） */

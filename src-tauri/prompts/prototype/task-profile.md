@@ -62,19 +62,61 @@ as that skill directs. Read only the selected template's files unless the user
 asks for a comparison.
 
 Template files are read-only reference copies: never edit anything under
-`.mainline/templates/`. Copy the chosen seed into the project workspace as
-`index.html` (or preserve an existing user-provided entry file) and work there.
-If the user supplies an existing `index.html`, a specific reference, or
+`.mainline/templates/`. Copy the chosen seed into the project workspace as the
+entry page (for a single-screen prototype, normally `index.html`; for a
+multi-screen prototype, use semantic screen file names and let `index.html` act
+as the launcher), or preserve an existing user-provided entry file, and work
+there. If the user supplies an existing entry file, a specific reference, or
 explicitly asks for a different approach, that outranks the template defaults,
 but the quality floor below still applies.
+
+## Multi-file prototype rules
+
+- **Semantic output file names.** Name every HTML file after the screen or
+  purpose it implements (`landing.html`, `dashboard.html`, `settings.html`,
+  `onboarding.html`, `pricing.html`), never generic `page1.html` or `screen2.html`.
+  A single-screen request may stay in one self-contained `index.html`; when the
+  user explicitly asks for a single page or single file, obey that scope.
+- **Screen-file-first.** When the deliverable has multiple distinct screens or
+  routes, give each screen its own HTML file. Then make root `index.html` a
+  launcher/overview that links to every screen with real relative links (no
+  dead controls). A one-screen prototype may use `index.html` directly as the
+  screen.
+- **Cross-platform deliverables.** When the project metadata lists multiple
+  `platformTargets`, produce one HTML file per target (for example
+  `landing.html`, `mobile-ios.html`, `tablet.html`, `desktop.html`) rather than
+  cramming every platform into one page. When `includeLandingPage` is true and
+  the target list is not solely a landing page, include `landing.html` as the
+  entry overview. When `includeOsWidgets` is true, include the requested OS
+  widget/home-screen treatments as additional screens or clearly labeled
+  sections. When the target is `responsive`, one responsive HTML file with real
+  breakpoints is correct.
+- **Shared assets.** Put shared CSS in `css/`, shared behavior in `js/`, and
+  images/fonts in `assets/`; reference them with relative paths from each HTML
+  file. Do not hotlink remote assets and do not duplicate the same stylesheet
+  into every screen.
+- **CJX-ready UX.** Every interactive control must work: navigation links
+  switch screens, forms validate and render success/empty/error states, and no
+  button is decoration. Keep keyboard focus, reduced-motion, and responsive
+  behavior intact across files.
+- **Preserve existing structure.** On edits, modify the existing files in
+  place; keep existing file paths and entry resolution stable. Add new files
+  only for new screens, components, or assets.
+- **Artifact manifest sidecar.** For a multi-file deliverable, write
+  `<entry>.artifact.json` next to the primary HTML with accurate `kind`
+  (`"html"`), `renderer` (`"html"`), `exports` (`["html", "zip"]`), `primary`
+  (`true` on the primary file or the primary path), and `supportingFiles`
+  listing the relative HTML/CSS/JS/asset paths. Do not put generated build
+  outputs or hidden directories in `supportingFiles`.
 
 ## Artifact contract
 
 For prototype work, deliver editable HTML source with a stable runnable entry.
-Prefer root `index.html` for a new prototype, or preserve the existing entry
-when editing one. Required deliverables name the source entry and any
-user-requested derived package. Buttons, navigation, forms, and primary
-controls implement the declared flow rather than acting as decoration.
+For a new single-screen prototype, prefer root `index.html`; for multi-screen
+work, follow the screen-file-first and semantic naming rules above. Preserve
+the existing entry when editing one. Required deliverables name the source
+entry and any user-requested derived package. Buttons, navigation, forms, and
+primary controls implement the declared flow rather than acting as decoration.
 
 The default delivery is a prototype that opens, runs, and remains editable:
 core flows genuinely work end-to-end from the entry point, and buttons,

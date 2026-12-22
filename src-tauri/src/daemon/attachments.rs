@@ -210,17 +210,25 @@ fn header(headers: &tauri::http::HeaderMap, name: &str) -> Result<String, String
 #[tauri::command]
 pub async fn import_attachment_paths(
     app: tauri::AppHandle,
+    db: tauri::State<'_, crate::storage::Database>,
     project_id: String,
     paths: Vec<String>,
 ) -> Result<Vec<Attachment>, String> {
     let project_id = sessions::validate_id(project_id.trim())?.to_string();
-    let workspace = super::workspace_dir(&app, &project_id)?;
+    let workspace = {
+        let conn = db.connection();
+        super::workspace_dir_for(&app, &conn, &project_id)?
+    };
     import_paths(&workspace, &paths)
 }
 
 /// 粘贴：字节以原始请求体发送，`x-project-id` 与 `x-file-name` 放在请求头中。
 #[tauri::command]
-pub fn import_attachment_bytes(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> Result<Attachment, String> {
+pub fn import_attachment_bytes(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, crate::storage::Database>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Attachment, String> {
     let headers = request.headers();
     let project_id = header(headers, "x-project-id")?;
     let file_name = header(headers, "x-file-name")?;
@@ -229,15 +237,23 @@ pub fn import_attachment_bytes(app: tauri::AppHandle, request: tauri::ipc::Reque
         _ => return Err("附件内容必须以原始字节发送".to_string()),
     };
     let project_id = sessions::validate_id(project_id.trim())?.to_string();
-    let workspace = super::workspace_dir(&app, &project_id)?;
+    let workspace = {
+        let conn = db.connection();
+        super::workspace_dir_for(&app, &conn, &project_id)?
+    };
     import_bytes(&workspace, &file_name, bytes)
 }
 
 /// 项目工作目录的绝对路径，前端用它拼出缩略图地址。
 #[tauri::command]
-pub fn attachment_workspace_dir(app: tauri::AppHandle, project_id: String) -> Result<String, String> {
+pub fn attachment_workspace_dir(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, crate::storage::Database>,
+    project_id: String,
+) -> Result<String, String> {
     let project_id = sessions::validate_id(project_id.trim())?.to_string();
-    Ok(super::workspace_dir(&app, &project_id)?.display().to_string())
+    let conn = db.connection();
+    Ok(super::workspace_dir_for(&app, &conn, &project_id)?.display().to_string())
 }
 
 #[cfg(test)]

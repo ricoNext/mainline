@@ -1,10 +1,13 @@
 ---
 name: web-prototype
 description: |
-  General-purpose desktop web prototype. Single self-contained HTML file built
-  by copying the seed `assets/template.html` and pasting section layouts from
-  `references/layouts.md`. Default for any landing / marketing / docs / SaaS
-  page when no more specific skill matches.
+  General-purpose web prototype built by copying the seed
+  `assets/template.html` and pasting section layouts from
+  `references/layouts.md`. A single-screen prototype may be one self-contained
+  HTML file; multi-screen deliverables use one semantic HTML file per screen
+  plus `index.html` as launcher and shared `css/` / `js/` / `assets/` files.
+  Default for any landing / marketing / docs / SaaS page when no more specific
+  skill matches.
 triggers:
   - "prototype"
   - "mockup"
@@ -16,7 +19,7 @@ triggers:
 
 # Web Prototype Skill
 
-Produce a single, self-contained HTML prototype using the bundled seed and layout library — **not** by writing CSS from scratch. The seed already encodes good defaults (typography, spacing, accent budget). Your job is to compose it.
+Produce an HTML prototype using the bundled seed and layout library — **not** by writing CSS from scratch. The seed already encodes good defaults (typography, spacing, accent budget). A single-screen request may be one self-contained HTML file; multi-screen or multi-platform requests must use semantic file names and one HTML file per screen (with root `index.html` as launcher/overview and shared assets in `css/`, `js/`, `assets/`).
 
 ## Resource map
 
@@ -38,9 +41,13 @@ web-prototype/
 2. **Read `references/layouts.md`** so you know which section skeletons exist. Don't write a section type that isn't covered — pick the closest layout and adapt.
 3. **Decide the visual direction from the request and conversation.** No design-system file is provided: choose a palette and type personality that fit the product, set them on the six `:root` variables in the seed, and don't introduce new tokens.
 
-### Step 1 — Prepare `index.html` from the seed
+### Step 1 — Prepare the entry and screen files from the seed
 
-Use `assets/template.html` as the seed for the canonical project file, normally `index.html`.
+Use `assets/template.html` as the seed. For a single-screen prototype write the
+entry (`index.html`); for multi-screen work create semantic screen files (for
+example `landing.html`, `pricing.html`, `dashboard.html`) and turn `index.html`
+into a launcher that links to them, keeping shared styles/scripts in `css/` and
+`js/`.
 
 Replace the six `:root` variables with the palette chosen for the request (keep the seed's serif/sans/mono pairing unless the brief calls for another). Replace the page `<title>` and the topnav brand.
 
@@ -65,9 +72,13 @@ For each chosen layout, copy the `<section>` block from `layouts.md` into `<main
 
 Run through `references/checklist.md` top to bottom. Every P0 item must pass before you move on. P1 items should pass; P2 are bonus.
 
-### Step 5 — Write the project file
+### Step 5 — Write the project files
 
-Write the completed HTML to the canonical project file, normally `index.html`. Then send one short ordinary assistant summary naming the file and describing what's there. Do not output the full HTML source in chat.
+Write the completed HTML to the canonical project file(s), using semantic names
+and preserving the existing entry when editing. For multi-file deliverables also
+write `<entry>.artifact.json` with `entry`, `primary`, and `supportingFiles`.
+Then send one short ordinary assistant summary naming the files and describing
+what's there. Do not output the full HTML source in chat.
 
 ## Hard rules (the seed protects most of these — don't fight it)
 
@@ -83,9 +94,16 @@ Write the completed HTML to the canonical project file, normally `index.html`. T
 Filesystem runs use project files as the source of truth:
 
 ```
-index.html
+index.html                # single screen, or launcher for multiple screens
+<screen>.html             # one semantic file per additional screen
+css/<shared>.css          # shared styles when the prototype has multiple files
+js/<shared>.js            # shared behavior when needed
+assets/<images/fonts>     # local assets, relative references only
+<entry>.artifact.json     # multi-file manifest sidecar
 ```
 
-Mainline serves the preview directly from the written project file. Put the complete HTML in `index.html`; do not also paste the full source into the chat reply.
+Mainline serves the preview directly from the written project files. Put the
+complete HTML in the entry/screen files; do not also paste the full source into
+the chat reply.
 
 One short summary after writing the file. Nothing after.

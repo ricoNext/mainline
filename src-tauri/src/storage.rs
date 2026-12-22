@@ -208,9 +208,25 @@ fn migrate(conn: &mut Connection) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// 补齐原型项目元数据列（与 `ensure_project_mode` 同属 schema 修复）
+fn ensure_project_metadata(conn: &Connection) -> Result<(), Box<dyn Error>> {
+    let mut stmt = conn.prepare("PRAGMA table_info(projects)")?;
+    let has_column = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .any(|name| name == "metadata_json");
+    drop(stmt);
+    if !has_column {
+        conn.execute_batch("ALTER TABLE projects ADD COLUMN metadata_json TEXT;")?;
+    }
+    Ok(())
+}
+
 fn apply_repair(conn: &mut Connection, index: usize) -> Result<(), Box<dyn Error>> {
     let tx = conn.transaction()?;
     ensure_project_mode(&tx)?;
+    ensure_project_metadata(&tx)?;
     let has_violation = {
         let mut stmt = tx.prepare("PRAGMA foreign_key_check")?;
         stmt.exists([])?

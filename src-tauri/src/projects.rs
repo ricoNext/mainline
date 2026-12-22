@@ -9,7 +9,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
-use crate::daemon::{LiveRuns, RunningSessions, project_workspace_path};
+use crate::daemon::{
+    LiveRuns, RunningSessions, allow_asset_scope, project_workspace_path,
+    project_workspace_path_with_metadata,
+};
 use crate::linked_dirs::{self, RECENT_MAX};
 use crate::storage::Database;
 
@@ -93,6 +96,49 @@ impl Device {
     }
 }
 
+/// 原型项目元数据（对齐 OpenDesign 的 ProjectMetadata 常用字段）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platform_targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_landing_page: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_os_widgets: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fidelity: Option<String>,
+    /// 项目主目录（外部目录）；为空时使用应用托管的 workspaces/<projectId>
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_dir: Option<String>,
+}
+
+/// 校验并规范化项目主目录（对齐 OpenDesign metadata.baseDir）
+fn validate_metadata(mut metadata: ProjectMetadata) -> Result<ProjectMetadata, String> {
+    if let Some(raw) = metadata.base_dir.take() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            metadata.base_dir = None;
+        } else {
+            let mut dirs = linked_dirs::validate(&[trimmed.to_string()])
+                .map_err(|err| err.replace("工作目录", "项目目录"))?;
+            metadata.base_dir = dirs.pop();
+        }
+    }
+    Ok(metadata)
+}
+
+fn parse_metadata(raw: Option<String>) -> ProjectMetadata {
+    raw.and_then(|json| serde_json::from_str::<ProjectMetadata>(&json).ok())
+        .unwrap_or_default()
+}
+
 /// 一条项目记录（返回给前端）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,6 +154,8 @@ pub struct ProjectRecord {
     pub linked_dirs: Vec<String>,
     /// 是否有进行中的回合（由 `list_projects` 按 `LiveRuns` 填充，侧栏据此显示「生成中」）
     pub running: bool,
+    /// 原型项目元数据
+    pub metadata: ProjectMetadata,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -124,9 +172,12 @@ pub struct ProjectPatch {
     pub linked_dirs: Option<Vec<String>>,
     /// 项目类型（普通对话 / 原型）。只在首轮发送时写入一次，之后不再修改
     pub mode: Option<Mode>,
+    /// 原型项目元数据（整组替换）
+    pub metadata: Option<ProjectMetadata>,
 }
 
-const COLUMNS: &str = "id, name, kind, status, device, created_at, updated_at, linked_dirs_json, mode";
+const COLUMNS: &str =
+    "id, name, kind, status, device, created_at, updated_at, linked_dirs_json, mode, metadata_json";
 
 /// 解析 `linked_dirs_json`：空值或损坏的 JSON 都视为没有工作目录
 fn parse_linked_dirs(raw: Option<String>) -> Vec<String> {
@@ -145,6 +196,7 @@ fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<ProjectRecord> {
         updated_at: row.get(6)?,
         linked_dirs: parse_linked_dirs(row.get(7)?),
         mode: row.get(8)?,
+        metadata: parse_metadata(row.get(9)?),
         running: false,
     })
 }
@@ -225,6 +277,17 @@ fn create_with_linked_dirs(
     linked_dirs: &[String],
     now: i64,
 ) -> rusqlite::Result<ProjectRecord> {
+    create_with_options(conn, name, mode, linked_dirs, &ProjectMetadata::default(), now)
+}
+
+fn create_with_options(
+    conn: &Connection,
+    name: &str,
+    mode: Mode,
+    linked_dirs: &[String],
+    metadata: &ProjectMetadata,
+    now: i64,
+) -> rusqlite::Result<ProjectRecord> {
     let record = ProjectRecord {
         id: uuid::Uuid::new_v4().to_string(),
         name: name.to_string(),
@@ -234,13 +297,15 @@ fn create_with_linked_dirs(
         mode: mode.as_str().to_string(),
         linked_dirs: linked_dirs.to_vec(),
         running: false,
+        metadata: metadata.clone(),
         created_at: now,
         updated_at: now,
     };
     let linked_json = serde_json::to_string(&record.linked_dirs).unwrap_or_else(|_| "[]".to_string());
+    let metadata_json = serde_json::to_string(&record.metadata).unwrap_or_else(|_| "{}".to_string());
     conn.execute(
-        "INSERT INTO projects (id, name, kind, status, device, mode, linked_dirs_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        "INSERT INTO projects (id, name, kind, status, device, mode, linked_dirs_json, metadata_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
         params![
             record.id,
             record.name,
@@ -249,6 +314,7 @@ fn create_with_linked_dirs(
             record.device,
             record.mode,
             linked_json,
+            metadata_json,
             now
         ],
     )?;
@@ -276,6 +342,10 @@ fn update(
         .linked_dirs
         .as_ref()
         .map(|dirs| serde_json::to_string(dirs).unwrap_or_else(|_| "[]".to_string()));
+    let metadata_json = patch
+        .metadata
+        .as_ref()
+        .map(|metadata| serde_json::to_string(metadata).unwrap_or_else(|_| "{}".to_string()));
     let changed = conn.execute(
         "UPDATE projects SET
            name = COALESCE(?2, name),
@@ -284,7 +354,8 @@ fn update(
            device = COALESCE(?5, device),
            linked_dirs_json = COALESCE(?6, linked_dirs_json),
            mode = COALESCE(?7, mode),
-           updated_at = ?8
+           metadata_json = COALESCE(?8, metadata_json),
+           updated_at = ?9
          WHERE id = ?1",
         params![
             id,
@@ -294,6 +365,7 @@ fn update(
             patch.device.map(Device::as_str),
             linked_json.as_deref(),
             patch.mode.map(Mode::as_str),
+            metadata_json.as_deref(),
             now,
         ],
     )?;
@@ -326,11 +398,20 @@ fn now_ms() -> i64 {
 
 #[tauri::command]
 pub fn list_projects(
+    app: tauri::AppHandle,
     db: State<'_, Database>,
     live: State<'_, LiveRuns>,
 ) -> Result<Vec<ProjectRecord>, String> {
     let conn = db.connection();
     let mut records = list(&conn).map_err(|err| format!("读取项目失败：{err}"))?;
+    // 启动/刷新列表时把已有 baseDir 加入 asset 作用域，外部目录里的原型才能直接预览
+    for record in &records {
+        if let Some(base_dir) = record.metadata.base_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            if let Ok(real) = std::fs::canonicalize(base_dir) {
+                allow_asset_scope(&app, &real);
+            }
+        }
+    }
     // 进行中的回合在后端内存中：项目只要有一条对话在运行就标记为「生成中」
     let running = live.running_ids();
     if !running.is_empty() {
@@ -351,10 +432,12 @@ pub fn list_projects(
 
 #[tauri::command]
 pub fn create_project(
+    app: tauri::AppHandle,
     db: State<'_, Database>,
     name: String,
     mode: Option<Mode>,
     linked_dirs: Option<Vec<String>>,
+    metadata: Option<ProjectMetadata>,
 ) -> Result<ProjectRecord, String> {
     let name = normalize_name(&name)?;
     let mode = mode.unwrap_or(DEFAULT_MODE);
@@ -363,9 +446,27 @@ pub fn create_project(
         Some(dirs) => linked_dirs::validate(&dirs)?,
         None => Vec::new(),
     };
+    let metadata = validate_metadata(metadata.unwrap_or_default())?;
+    if let Some(base_dir) = metadata.base_dir.as_deref() {
+        allow_asset_scope(&app, Path::new(base_dir));
+    }
     let conn = db.connection();
-    create_with_linked_dirs(&conn, &name, mode, &dirs, now_ms())
+    create_with_options(&conn, &name, mode, &dirs, &metadata, now_ms())
         .map_err(|err| format!("创建项目失败：{err}"))
+}
+
+/// 读取项目元数据（对话构建系统提示词时使用）
+pub fn load_metadata(conn: &Connection, id: &str) -> ProjectMetadata {
+    conn.query_row(
+        "SELECT metadata_json FROM projects WHERE id = ?1",
+        params![id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .map(parse_metadata)
+    .unwrap_or_default()
 }
 
 /// 校验并规范化工作目录（供尚无项目的欢迎区在新建前即时校验）
@@ -376,6 +477,7 @@ pub fn validate_linked_dirs(dirs: Vec<String>) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 pub fn update_project(
+    app: tauri::AppHandle,
     db: State<'_, Database>,
     id: String,
     mut patch: ProjectPatch,
@@ -385,6 +487,13 @@ pub fn update_project(
     }
     if let Some(dirs) = patch.linked_dirs.take() {
         patch.linked_dirs = Some(linked_dirs::validate(&dirs)?);
+    }
+    if let Some(metadata) = patch.metadata.take() {
+        let metadata = validate_metadata(metadata)?;
+        if let Some(base_dir) = metadata.base_dir.as_deref() {
+            allow_asset_scope(&app, Path::new(base_dir));
+        }
+        patch.metadata = Some(metadata);
     }
     let conn = db.connection();
     update(&conn, &id, &patch, now_ms())
@@ -404,7 +513,8 @@ fn default_copy_name(source_name: &str) -> String {
     format!("{source_name} Copy").chars().take(NAME_MAX_CHARS).collect()
 }
 
-/// 写入一条复制出来的项目：类型、状态、设备与工作目录沿用源项目，但没有对话记录
+/// 写入一条复制出来的项目：类型、状态、设备与工作目录沿用源项目，但没有对话记录。
+/// 副本文件会复制进自己的托管工作目录，因此不再沿用源项目的外部 baseDir。
 fn insert_copy(
     conn: &Connection,
     source: &ProjectRecord,
@@ -412,6 +522,8 @@ fn insert_copy(
     name: &str,
     now: i64,
 ) -> rusqlite::Result<ProjectRecord> {
+    let mut metadata = source.metadata.clone();
+    metadata.base_dir = None;
     let record = ProjectRecord {
         id: new_id.to_string(),
         name: name.to_string(),
@@ -421,13 +533,15 @@ fn insert_copy(
         mode: source.mode.clone(),
         linked_dirs: source.linked_dirs.clone(),
         running: false,
+        metadata,
         created_at: now,
         updated_at: now,
     };
     let linked_json = serde_json::to_string(&record.linked_dirs).unwrap_or_else(|_| "[]".to_string());
+    let metadata_json = serde_json::to_string(&record.metadata).unwrap_or_else(|_| "{}".to_string());
     conn.execute(
-        "INSERT INTO projects (id, name, kind, status, device, mode, linked_dirs_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        "INSERT INTO projects (id, name, kind, status, device, mode, linked_dirs_json, metadata_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
         params![
             record.id,
             record.name,
@@ -436,6 +550,7 @@ fn insert_copy(
             record.device,
             record.mode,
             linked_json,
+            metadata_json,
             now
         ],
     )?;
@@ -476,7 +591,7 @@ pub fn duplicate_project(
         None => default_copy_name(&source.name),
     };
     let new_id = uuid::Uuid::new_v4().to_string();
-    let src_dir = project_workspace_path(&app, &id)?;
+    let src_dir = project_workspace_path_with_metadata(&app, &id, &source.metadata)?;
     let dst_dir = project_workspace_path(&app, &new_id)?;
 
     let copied = if src_dir.is_dir() {
@@ -509,8 +624,12 @@ pub fn delete_project(
     running: State<'_, RunningSessions>,
     id: String,
 ) -> Result<(), String> {
-    let removed = {
+    let (removed, external_base) = {
         let conn = db.connection();
+        let base_dir = get(&conn, &id)
+            .ok()
+            .flatten()
+            .and_then(|record| record.metadata.base_dir);
         // 正在生成的对话先停止：避免项目删除后 CLI 继续写入已删除的目录/记录
         let ids: Vec<String> = conn
             .prepare("SELECT id FROM conversations WHERE project_id = ?1")
@@ -521,16 +640,21 @@ pub fn delete_project(
         for conversation_id in &ids {
             running.cancel_conversation(conversation_id);
         }
-        conn.execute("DELETE FROM projects WHERE id = ?1", params![id])
-            .map_err(|err| format!("删除项目失败：{err}"))?
+        let removed = conn
+            .execute("DELETE FROM projects WHERE id = ?1", params![id])
+            .map_err(|err| format!("删除项目失败：{err}"))?;
+        (removed, base_dir)
     };
     if removed == 0 {
         return Err(format!("项目不存在：{id}"));
     }
-    let dir = project_workspace_path(&app, &id)?;
-    if dir.exists() {
-        if let Err(err) = std::fs::remove_dir_all(&dir) {
-            eprintln!("[mainline] 清理项目工作目录失败（{}）：{err}", dir.display());
+    // baseDir 是用户的外部目录，删除项目时不能删除用户文件；只清理应用托管目录
+    if external_base.is_none() {
+        let dir = project_workspace_path(&app, &id)?;
+        if dir.exists() {
+            if let Err(err) = std::fs::remove_dir_all(&dir) {
+                eprintln!("[mainline] 清理项目工作目录失败（{}）：{err}", dir.display());
+            }
         }
     }
     Ok(())
@@ -576,6 +700,7 @@ mod tests {
             device: Some(Device::Mobile),
             mode: Some(Mode::Prototype),
             linked_dirs: None,
+            metadata: None,
         };
         let updated = update(&conn, &created.id, &patch, 200).unwrap().unwrap();
         assert_eq!(updated.name, "极简落地页");

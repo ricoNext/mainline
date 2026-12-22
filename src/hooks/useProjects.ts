@@ -8,7 +8,7 @@ import {
   type ProjectPatch,
   type ProjectRecord,
 } from "../daemon/api";
-import type { ChatMode, Device, Project, ProjectKind } from "../types";
+import type { ChatMode, Device, Project, ProjectKind, ProjectMetadata } from "../types";
 
 /** 当前激活项目的 ID 存在 localStorage 中，与偏好设置保持一致 */
 const ACTIVE_KEY = "mainline.activeProjectId";
@@ -47,6 +47,7 @@ function toProject(record: ProjectRecord): Project {
     updatedAt: record.updatedAt,
     linkedDirs: record.linkedDirs,
     running: record.running ?? false,
+    metadata: record.metadata ?? {},
   };
 }
 
@@ -122,8 +123,12 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
 
   /** 首次发送时才写库创建草稿项目；`mode` 是项目类型（普通对话或原型），`linkedDirs` 是欢迎区已选的工作目录。只返回记录，不改界面（由 `adopt` 决定何时切入） */
   const createDraft = useCallback(
-    async (name: string, mode: ChatMode, linkedDirs: string[] = []): Promise<Project> =>
-      toProject(await createProject(name, mode, linkedDirs)),
+    async (
+      name: string,
+      mode: ChatMode,
+      linkedDirs: string[] = [],
+      metadata: ProjectMetadata = {},
+    ): Promise<Project> => toProject(await createProject(name, mode, linkedDirs, metadata)),
     [],
   );
 
@@ -206,6 +211,27 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
     [commitProjects, persist],
   );
 
+  /** 设置或清除项目主目录 baseDir（外部文件夹）；后端会校验目录有效性 */
+  const setBaseDir = useCallback(
+    async (id: string, baseDir: string | null) => {
+      const target = projectsRef.current.find((p) => p.id === id);
+      if (!target) throw new Error("项目不存在");
+      const metadata: ProjectMetadata = { ...target.metadata };
+      if (baseDir && baseDir.trim()) metadata.baseDir = baseDir.trim();
+      else delete metadata.baseDir;
+      const record = await updateProject(id, { metadata });
+      commitProjects(
+        projectsRef.current.map((p) =>
+          p.id === id
+            ? { ...p, metadata: record.metadata ?? {}, updatedAt: record.updatedAt }
+            : p,
+        ),
+      );
+      return record;
+    },
+    [commitProjects],
+  );
+
   /**
    * 整组替换某个项目的工作目录。与 OpenDesign 一致：后端校验，失败时抛出错误（由调用方提示），
    * 成功后以后端返回的规范化路径更新界面。
@@ -238,13 +264,17 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
     [projects],
   );
 
-  /** 复制项目：新项目插入列表顶部（与后端的创建时间排序一致），当前选中项不变 */
-  const duplicate = useCallback(async (id: string) => {
-    const record = await duplicateProject(id);
-    const project = toProject(record);
-    setProjects((prev) => [project, ...prev]);
-    return project;
-  }, []);
+  /** 复制项目：新项目插入列表顶部（与后端的创建时间排序一致），可按需切换到副本 */
+  const duplicate = useCallback(
+    async (id: string, options?: { name?: string; select?: boolean }) => {
+      const record = await duplicateProject(id, options?.name);
+      const project = toProject(record);
+      setProjects((prev) => [project, ...prev]);
+      if (options?.select) setActiveId(project.id);
+      return project;
+    },
+    [],
+  );
 
   /**
    * 删除项目：后端成功后再更新界面。删除的是当前项目时，选中列表中的第一个（没有则为空）。
@@ -272,6 +302,7 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
     setDevice,
     finishGeneration,
     setLinkedDirs,
+    setBaseDir,
     rename,
     duplicate,
     remove,

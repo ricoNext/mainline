@@ -1,11 +1,26 @@
 export type ProjectKind = "landing" | "mobile" | "slide";
 export type Device = "desktop" | "tablet" | "mobile";
 export type PaletteKey = "blue" | "green" | "ink" | "sky";
-export type ExportFmt = "html" | "png" | "pdf";
+export type ExportFmt = "html" | "zip" | "png" | "pdf";
 export type CanvasMode = "preview" | "code";
 export type AgentChannel = "claude" | "codebuddy";
 /** 发送模式：普通对话，或按原型生成（输入区的「原型」开关决定） */
 export type ChatMode = "chat" | "prototype";
+
+/** 原型项目元数据（与 OpenDesign 的 ProjectMetadata 常用字段对齐） */
+export interface ProjectMetadata {
+  /** 目标平台：responsive / web / mobile / desktop / multi-platform 等 */
+  platform?: string;
+  /** 多平台目标列表；多个目标时提示词会按目标拆分 HTML 文件 */
+  platformTargets?: string[];
+  includeLandingPage?: boolean;
+  includeOsWidgets?: boolean;
+  entryFile?: string;
+  intent?: string;
+  fidelity?: string;
+  /** 项目主目录（外部文件夹）；缺省时使用应用托管目录 */
+  baseDir?: string;
+}
 
 export interface Project {
   id: string;
@@ -22,6 +37,8 @@ export interface Project {
   running?: boolean;
   /** 本地工作目录（绝对路径）：agent 经 `--add-dir` 读取，项目内所有对话共享 */
   linkedDirs: string[];
+  /** 原型项目元数据（平台目标、落地页、OS 小组件等） */
+  metadata: ProjectMetadata;
 }
 
 /** 一次工具调用的展示信息（仅实时展示，暂不入库） */

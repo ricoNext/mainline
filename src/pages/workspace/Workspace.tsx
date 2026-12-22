@@ -14,7 +14,7 @@ import { usePreferences } from "../../hooks/usePreferences";
 import { useUpdater } from "../../hooks/useUpdater";
 import { useProjects } from "../../hooks/useProjects";
 import { useToast } from "../../hooks/useToast";
-import type { ChatAttachment, ChatMode, ProjectKind } from "../../types";
+import type { ChatAttachment, ChatMode, ProjectKind, ProjectMetadata } from "../../types";
 import { CanvasPanel } from "./canvas/CanvasPanel";
 import { ColumnDivider } from "./ColumnDivider";
 import { ChatPane } from "./chat/ChatPane";
@@ -93,9 +93,9 @@ export function Workspace() {
 
   const current = projects.current;
 
-  // 尚无项目时选好的工作目录先留在本地草稿，首次发送创建项目时一并写入；
-  // 已有项目时属于项目记录，由后端校验并整组替换
+  // 尚无项目时选好的工作目录与原型元数据先留在本地草稿，首次发送创建项目时一并写入
   const [pendingLinkedDirs, setPendingLinkedDirs] = useState<string[]>([]);
+  const [pendingMetadata, setPendingMetadata] = useState<ProjectMetadata>({});
   const workingDir: WorkingDirControl = current
     ? {
         dirs: current.linkedDirs,
@@ -203,6 +203,7 @@ export function Workspace() {
   const handleCreate = () => {
     projects.startNew();
     setPendingLinkedDirs([]);
+    setPendingMetadata({});
   };
 
   // 项目更多操作：生成中不再禁用（删除正在生成的项目时后端会先取消其运行）
@@ -222,6 +223,62 @@ export function Workspace() {
     } catch (err) {
       console.error("[projects] 复制项目失败：", err);
       toast.show("复制项目失败");
+    }
+  };
+
+  // 项目栏「复制项目」：复制后切换到新项目（对齐 OpenDesign）
+  const handleDuplicateFromPanel = async (id: string) => {
+    try {
+      const copy = await projects.duplicate(id, { select: true });
+      setPendingLinkedDirs([]);
+      toast.show(`已复制为「${copy.name}」`);
+    } catch (err) {
+      console.error("[projects] 复制项目失败：", err);
+      toast.show("复制项目失败");
+    }
+  };
+
+  // 项目栏「项目目录」：切换 baseDir（外部文件夹）或恢复默认托管目录
+  const handleChangeBaseDir = async (id: string, baseDir: string | null) => {
+    try {
+      const record = await projects.setBaseDir(id, baseDir);
+      const label = record.metadata.baseDir?.split(/[/\\]/).filter(Boolean).pop();
+      toast.show(baseDir ? `项目目录已切换：${label ?? baseDir}` : "已恢复默认项目目录");
+    } catch (err) {
+      console.error("[projects] 切换项目目录失败：", err);
+      toast.show(`切换项目目录失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  // 项目栏「基于此项目创建设计系统」：复制源项目文件，并在副本中自动发起设计系统生成
+  const handleCreateDesignSystem = async (id: string) => {
+    const source = projects.projects.find((p) => p.id === id);
+    if (!source) return;
+    const name = /设计系统|design system/i.test(source.name)
+      ? source.name
+      : `${source.name} 设计系统`;
+    let copy;
+    try {
+      copy = await projects.duplicate(id, { name, select: true });
+    } catch (err) {
+      console.error("[projects] 创建设计系统项目失败：", err);
+      toast.show("创建设计系统失败");
+      return;
+    }
+    setPendingLinkedDirs([]);
+    const prompt = [
+      `基于当前工作目录中已复制的「${source.name}」项目文件，创建一套完整的设计系统。`,
+      "请先阅读现有文件，提炼真实的视觉语言、颜色、字体、间距、组件、交互模式和文案语气。",
+      "直接开始生成，不要询问澄清问题。",
+      "输出包括：DESIGN.md（产品背景、视觉基础、颜色、字体、间距、布局、组件、动效、语气与反模式）、可复用的设计 tokens（CSS 变量）、组件规范和必要的预览文件。",
+      "尽量复用源项目中的真实素材与组件实现，不要把内容替换成占位文本。",
+    ].join("\n");
+    const ok = await chat.send(prompt, { attachments: [], projectId: copy.id });
+    if (ok) {
+      projects.finishGeneration(copy.id, { kind: source.kind, name: copy.name });
+      toast.show(`已创建「${copy.name}」`);
+    } else {
+      toast.show("设计系统生成失败");
     }
   };
 
@@ -264,10 +321,11 @@ export function Workspace() {
     // 项目类型由首次发送时的发送模式决定：普通对话项目不做原型类型识别
     const kind: ProjectKind = chatMode === "prototype" ? detectKind(basis) : "landing";
     const name = makeProjectName(basis, kind);
+    const metadata = chatMode === "prototype" ? pendingMetadata : {};
 
     let project;
     try {
-      project = await projects.createDraft(name, chatMode, pendingLinkedDirs);
+      project = await projects.createDraft(name, chatMode, pendingLinkedDirs, metadata);
     } catch (err) {
       console.error("[projects] 新建项目失败：", err);
       toast.show("新建项目失败");
@@ -288,6 +346,7 @@ export function Workspace() {
     // 项目与附件都就绪：切入新项目，并在同一批更新中发出第一条消息
     projects.adopt(project);
     setPendingLinkedDirs([]);
+    setPendingMetadata({});
     const ok = await chat.send(text, { attachments, projectId: project.id });
     // 发送失败时项目保留在列表中，对话里有可重试的错误卡片
     if (ok) {
@@ -412,6 +471,8 @@ export function Workspace() {
             workingDir={workingDir}
             chatMode={chatMode}
             onChatModeChange={setChatMode}
+            prototypeMetadata={pendingMetadata}
+            onPrototypeMetadataChange={setPendingMetadata}
             />
           </div>
         {showCanvas && (
@@ -431,6 +492,9 @@ export function Workspace() {
               running={!!projects.current && chat.runningIds.has(projects.current.id)}
               messages={chat.messages}
               prototypeFlow={chatMode === "prototype"}
+              onCreateDesignSystem={handleCreateDesignSystem}
+              onDuplicateProject={handleDuplicateFromPanel}
+              onChangeBaseDir={handleChangeBaseDir}
             />
           </>
         )}

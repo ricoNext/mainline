@@ -1,4 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import {
+  exportProjectHtml,
+  exportProjectZip,
+} from "../../../daemon/api";
+import { pickSavePath } from "../../../daemon/dialog";
 import { DEVICE_TEXT, FMT_LABEL, KIND_META } from "../../../data";
 import { Icon } from "../../../icons";
 import {
@@ -19,74 +24,83 @@ interface ExportDialogProps {
   open: boolean;
   project: Project | null;
   prefs: Prefs;
+  /** 当前选中的 HTML 文件（相对工作目录）；独立 HTML 导出使用它，缺省为入口 */
+  htmlFile?: string | null;
   onClose: () => void;
 }
 
-interface ProgressState {
-  visible: boolean;
-  step: number;
-  stage: string;
+const FORMATS: ExportFmt[] = ["html", "zip", "png", "pdf"];
+
+const FORMAT_DESC: Record<ExportFmt, string> = {
+  html: "单文件内联",
+  zip: "完整项目",
+  png: "高清图片",
+  pdf: "打印分享",
+};
+
+const FORMAT_EXT: Record<ExportFmt, string> = {
+  html: "html",
+  zip: "zip",
+  png: "png",
+  pdf: "pdf",
+};
+
+function safeFileName(name: string): string {
+  const trimmed = name.trim().replace(/[\\/:*?"<>|]+/g, "-").replace(/\s+/g, " ").trim();
+  return trimmed || "prototype";
 }
 
-/** 导出弹窗：导出进度是弹窗自己的状态，关闭 / 打开时重置 */
-export function ExportDialog({ open, project, prefs, onClose }: ExportDialogProps) {
+/** 导出弹窗：调用 Rust 导出命令真实写盘（HTML / ZIP），进度与结果显示在弹窗内 */
+export function ExportDialog({ open, project, prefs, htmlFile, onClose }: ExportDialogProps) {
   const [fmt, setFmt] = useState<ExportFmt>(prefs.exportFormat || "html");
-  const [progress, setProgress] = useState<ProgressState>({
-    visible: false,
-    step: 0,
-    stage: "准备导出…",
-  });
-  const [done, setDone] = useState<ExportFmt | null>(null);
+  const [stage, setStage] = useState("");
   const [exporting, setExporting] = useState(false);
-  const timersRef = useRef<number[]>([]);
+  const [done, setDone] = useState<{ fmt: ExportFmt; path: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const clearTimers = () => {
-    timersRef.current.forEach((id) => window.clearTimeout(id));
-    timersRef.current = [];
-  };
-
-  // 打开时重置状态
   useEffect(() => {
     if (!open) return;
-    clearTimers();
     setFmt(prefs.exportFormat || "html");
-    setProgress({ visible: false, step: 0, stage: "准备导出…" });
+    setStage("");
     setDone(null);
+    setError(null);
     setExporting(false);
   }, [open, prefs.exportFormat]);
 
-  useEffect(() => clearTimers, []);
-
   const meta = project ? KIND_META[project.kind] || KIND_META.landing : null;
 
-  const handleConfirm = () => {
-    if (!project) return;
+  const handleConfirm = async () => {
+    if (!project || exporting) return;
     setDone(null);
-    setProgress({ visible: true, step: 1, stage: `正在准备 ${FMT_LABEL[fmt]}…` });
+    setError(null);
+    if (fmt === "png" || fmt === "pdf") {
+      setError("PNG / PDF 导出需要系统 WebView 原生渲染，当前版本暂未接入；请先使用 HTML 或 ZIP 导出。");
+      return;
+    }
+    const extension = FORMAT_EXT[fmt];
+    const destination = await pickSavePath(`${safeFileName(project.name)}.${extension}`, [
+      { name: FMT_LABEL[fmt], extensions: [extension] },
+    ]);
+    if (!destination) return;
     setExporting(true);
-    clearTimers();
-    timersRef.current.push(
-      window.setTimeout(() => {
-        setProgress({ visible: true, step: 2, stage: "正在渲染当前设备…" });
-      }, 500),
-    );
-    timersRef.current.push(
-      window.setTimeout(() => {
-        setProgress({ visible: true, step: 3, stage: "正在打包文件…" });
-      }, 1000),
-    );
-    timersRef.current.push(
-      window.setTimeout(() => {
-        setProgress((p) => ({ ...p, visible: false }));
-        setDone(fmt);
-        setExporting(false);
-      }, 1500),
-    );
+    setStage(fmt === "html" ? "正在内联依赖并生成 HTML…" : "正在扫描文件并打包 ZIP…");
+    try {
+      const path =
+        fmt === "html"
+          ? await exportProjectHtml(project.id, destination, htmlFile, project.name)
+          : await exportProjectZip(project.id, destination, project.name);
+      setStage("");
+      setDone({ fmt, path });
+    } catch (err) {
+      console.error("[export] 导出失败：", err);
+      setStage("");
+      setError(`导出失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setExporting(false);
+    }
   };
 
   const confirmLabel = exporting ? "导出中…" : done ? "再次导出" : "开始导出";
-  const barScale =
-    progress.step === 1 ? 0.35 : progress.step === 2 ? 0.7 : progress.step === 3 ? 1 : 0;
 
   return (
     <DialogShell open={open} onClose={onClose} labelledBy="dlg-export-title">
@@ -107,16 +121,18 @@ export function ExportDialog({ open, project, prefs, onClose }: ExportDialogProp
         </div>
         <p id="export-target" className="m-0 text-sm text-fg2">
           {project && meta
-            ? `将导出：${project.name} · ${meta.label} · ${DEVICE_TEXT[project.device] || "桌面端"}`
+            ? `将导出：${project.name} · ${meta.label} · ${DEVICE_TEXT[project.device] || "桌面端"}${
+                htmlFile ? ` · ${htmlFile}` : ""
+              }`
             : ""}
         </p>
         <div
           role="group"
           aria-label="导出格式"
           id="export-format"
-          className="grid grid-cols-3 gap-2 max-[560px]:grid-cols-1"
+          className="grid grid-cols-2 gap-2 max-[560px]:grid-cols-1"
         >
-          {(["html", "png", "pdf"] as ExportFmt[]).map((f) => (
+          {FORMATS.map((f) => (
             <button
               key={f}
               type="button"
@@ -129,43 +145,43 @@ export function ExportDialog({ open, project, prefs, onClose }: ExportDialogProp
                   : "border-border"
               }`}
             >
-              <b className="text-md font-semibold">
-                {f === "html" ? "HTML" : f === "png" ? "PNG" : "PDF"}
-              </b>
-              <span className="text-xs text-muted">
-                {f === "html" ? "可直接打开" : f === "png" ? "高清图片" : "打印分享"}
-              </span>
+              <b className="text-md font-semibold">{FMT_LABEL[f]}</b>
+              <span className="text-xs text-muted">{FORMAT_DESC[f]}</span>
             </button>
           ))}
         </div>
 
-        {progress.visible && (
-          <div id="exportProgress" data-step={progress.step} className="flex flex-col gap-1.5">
+        {exporting ? (
+          <div id="exportProgress" className="flex flex-col gap-1.5">
             <div className="relative h-1.5 overflow-hidden rounded-full bg-border-soft">
-              <i
-                className="absolute inset-0 origin-left bg-accent transition-transform duration-[260ms] ease-out"
-                style={{ transform: `scaleX(${barScale})` }}
-              />
+              <i className="absolute inset-0 origin-left animate-pulse bg-accent" />
             </div>
             <p id="exportStage" className={hintCls}>
-              {progress.stage}
+              {stage}
             </p>
           </div>
-        )}
+        ) : null}
 
-        {done && (
+        {error ? (
+          <p
+            role="alert"
+            className="m-0 rounded-lg border border-accent-border bg-accent-soft-2 px-3 py-2 text-md leading-[1.5] text-fg"
+          >
+            {error}
+          </p>
+        ) : null}
+
+        {done ? (
           <div
             id="exportDone"
             className="flex flex-col gap-1.5 rounded-md bg-success-bg p-3 text-md font-medium text-[#178a2d]"
           >
             <span>
-              已导出 <strong>{FMT_LABEL[done]}</strong> 文件
+              已导出 <strong>{FMT_LABEL[done.fmt]}</strong> 文件
             </span>
-            <small className="text-xs font-normal opacity-85">
-              {project?.name} · {FMT_LABEL[done]}（原型示意，未写入磁盘）
-            </small>
+            <small className="break-all text-xs font-normal opacity-85">{done.path}</small>
           </div>
-        )}
+        ) : null}
       </div>
       <div className={dlgFoot}>
         <button type="button" className={btnCls} onClick={onClose}>
@@ -175,7 +191,7 @@ export function ExportDialog({ open, project, prefs, onClose }: ExportDialogProp
           type="button"
           id="dlg-export-confirm"
           disabled={exporting}
-          onClick={handleConfirm}
+          onClick={() => void handleConfirm()}
           className={`${btnCls} ${btnPrimary}`}
         >
           {confirmLabel}

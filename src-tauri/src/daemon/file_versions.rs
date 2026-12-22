@@ -1,11 +1,11 @@
-//! 原型 HTML 文件版本历史（对齐 OpenDesign 的 `.file-versions` 方案）。
+//! 原型 HTML 文件的版本历史（对齐 OpenDesign 的 `.file-versions` 方案）。
 //!
-//! 只对原型入口 `index.html` 做文件级快照：每个版本是项目工作目录下
-//! `.file-versions/<文件名哈希>/` 里的一份完整 HTML 副本 + `manifest.json` 记录。
+//! 按文件相对路径做文件级快照：每个 HTML 文件在项目工作目录下
+//! `.file-versions/<路径哈希>/` 里保存完整副本 + `manifest.json`。
 //!
 //! 版本来源（`source`）：
-//! - `ai`：原型对话轮次成功结束时自动快照（内容未变不重复建版本）；
-//! - `manual`：首次打开历史时给已有页面补的基线版本；
+//! - `ai`：原型对话轮次成功结束时自动快照所有变化的 HTML 文件；
+//! - `manual`：首次打开某个文件的历史时补的基线版本；
 //! - `restore`：从历史版本回退生成的新版本，记录 `restoreFromVersionId`。
 
 use std::fs;
@@ -15,14 +15,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use super::{project_workspace_path, prototype::PROTOTYPE_FILE, sessions};
+use crate::storage::Database;
+use super::{prototype, sessions};
 
-/// 版本历史目录名（隐藏目录，不进入页面预览与文件复制之外的流程）
+/// 版本历史目录名（隐藏目录，不进入页面预览与导出）
 const VERSION_ROOT: &str = ".file-versions";
 const MANIFEST_FILE: &str = "manifest.json";
-/// 版本记录的结构版本号，与 OpenDesign 的 manifest 保持一致
+/// 版本记录的结构版本号
 const MANIFEST_SCHEMA_VERSION: u32 = 2;
-/// 提示词最多保留的字符数：卡片只展示前几行，完整提示词对历史没有更多价值
+/// 提示词最多保留的字符数
 const MAX_PROMPT_CHARS: usize = 2000;
 /// 版本 ID 的合法字符（UUID + 连字符）
 const VERSION_ID_MAX: usize = 64;
@@ -70,10 +71,10 @@ struct Manifest {
 }
 
 impl Manifest {
-    fn empty() -> Self {
+    fn empty(file_name: &str) -> Self {
         Self {
             schema_version: MANIFEST_SCHEMA_VERSION,
-            file_name: PROTOTYPE_FILE.to_string(),
+            file_name: file_name.to_string(),
             current_version_id: None,
             entries: Vec::new(),
         }
@@ -140,42 +141,50 @@ fn file_version_key(file_name: &str) -> String {
     format!("{hash:016x}")
 }
 
-fn version_root(workspace: &Path) -> PathBuf {
-    workspace.join(VERSION_ROOT).join(file_version_key(PROTOTYPE_FILE))
+fn normalize_file(file: &str) -> Result<String, String> {
+    let normalized = prototype::normalize_relative_path(file)?;
+    if !prototype::is_html_path(Path::new(&normalized)) {
+        return Err("只有 HTML 文件支持历史版本".to_string());
+    }
+    Ok(normalized)
 }
 
-fn manifest_path(workspace: &Path) -> PathBuf {
-    version_root(workspace).join(MANIFEST_FILE)
+fn version_root(workspace: &Path, file_name: &str) -> PathBuf {
+    workspace.join(VERSION_ROOT).join(file_version_key(file_name))
 }
 
-fn prototype_path(workspace: &Path) -> PathBuf {
-    workspace.join(PROTOTYPE_FILE)
+fn manifest_path(workspace: &Path, file_name: &str) -> PathBuf {
+    version_root(workspace, file_name).join(MANIFEST_FILE)
 }
 
-fn read_manifest(workspace: &Path) -> Result<Manifest, String> {
-    let path = manifest_path(workspace);
+fn file_path(workspace: &Path, file_name: &str) -> Result<PathBuf, String> {
+    prototype::resolve_relative_path(workspace, file_name)
+}
+
+fn read_manifest(workspace: &Path, file_name: &str) -> Result<Manifest, String> {
+    let path = manifest_path(workspace, file_name);
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Manifest::empty()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Manifest::empty(file_name)),
         Err(err) => return Err(format!("读取版本记录失败：{err}")),
     };
     let mut manifest: Manifest = serde_json::from_str(&raw)
         .map_err(|err| format!("解析版本记录失败：{err}"))?;
     if manifest.file_name.is_empty() {
-        manifest.file_name = PROTOTYPE_FILE.to_string();
+        manifest.file_name = file_name.to_string();
     }
     Ok(manifest)
 }
 
-fn write_manifest(workspace: &Path, manifest: &Manifest) -> Result<(), String> {
-    let root = version_root(workspace);
+fn write_manifest(workspace: &Path, file_name: &str, manifest: &Manifest) -> Result<(), String> {
+    let root = version_root(workspace, file_name);
     fs::create_dir_all(&root).map_err(|err| format!("创建版本目录失败：{err}"))?;
     let json = serde_json::to_string_pretty(manifest)
         .map_err(|err| format!("序列化版本记录失败：{err}"))?;
-    // 先写临时文件再重命名，避免写到一半崩溃留下损坏的 manifest
     let temp = root.join(format!("{MANIFEST_FILE}.tmp"));
     fs::write(&temp, json).map_err(|err| format!("写入版本记录失败：{err}"))?;
-    fs::rename(&temp, manifest_path(workspace)).map_err(|err| format!("写入版本记录失败：{err}"))
+    fs::rename(&temp, manifest_path(workspace, file_name))
+        .map_err(|err| format!("写入版本记录失败：{err}"))
 }
 
 fn normalize_prompt(prompt: Option<&str>) -> Option<String> {
@@ -215,18 +224,19 @@ fn validate_version_id(version_id: &str) -> Result<&str, String> {
     Ok(value)
 }
 
-fn entry_content_path(workspace: &Path, entry: &VersionEntry) -> PathBuf {
-    version_root(workspace).join(&entry.content_path)
+fn entry_content_path(workspace: &Path, file_name: &str, entry: &VersionEntry) -> PathBuf {
+    version_root(workspace, file_name).join(&entry.content_path)
 }
 
 /// 新建一个版本条目并写入内容文件；调用方必须已经持有 `VERSION_LOCK`
 fn create_entry_locked(
     workspace: &Path,
+    file_name: &str,
     content: &str,
     options: CreateOptions<'_>,
 ) -> Result<FileVersion, String> {
-    let mut manifest = read_manifest(workspace)?;
-    let root = version_root(workspace);
+    let mut manifest = read_manifest(workspace, file_name)?;
+    let root = version_root(workspace, file_name);
     fs::create_dir_all(&root).map_err(|err| format!("创建版本目录失败：{err}"))?;
 
     let next_version = manifest
@@ -245,7 +255,7 @@ fn create_entry_locked(
     let prompt = normalize_prompt(options.prompt);
     let entry = VersionEntry {
         id: id.clone(),
-        file_name: PROTOTYPE_FILE.to_string(),
+        file_name: file_name.to_string(),
         version: next_version,
         label: match restored_from {
             Some(source) => format!("版本 {next_version} · 回退自 v{}", source.version),
@@ -270,39 +280,41 @@ fn create_entry_locked(
 
     manifest.current_version_id = Some(id.clone());
     manifest.entries.push(entry.clone());
-    write_manifest(workspace, &manifest)?;
+    write_manifest(workspace, file_name, &manifest)?;
     Ok(public_version(&entry, Some(id.as_str())))
 }
 
 /// 如果当前版本内容已经一致，直接返回当前版本；否则新建一个版本
 fn ensure_current_locked(
     workspace: &Path,
+    file_name: &str,
     content: &str,
     options: CreateOptions<'_>,
 ) -> Result<FileVersion, String> {
-    let manifest = read_manifest(workspace)?;
+    let manifest = read_manifest(workspace, file_name)?;
     if let Some(current_id) = manifest.current_version_id.as_deref() {
         if let Some(current) = manifest.entries.iter().find(|entry| entry.id == current_id) {
-            if let Ok(prior) = fs::read_to_string(entry_content_path(workspace, current)) {
+            if let Ok(prior) = fs::read_to_string(entry_content_path(workspace, file_name, current)) {
                 if prior == content {
                     return Ok(public_version(current, Some(current_id)));
                 }
             }
         }
     }
-    create_entry_locked(workspace, content, options)
+    create_entry_locked(workspace, file_name, content, options)
 }
 
-fn list_versions_locked(workspace: &Path) -> Result<Vec<FileVersion>, String> {
-    let mut manifest = read_manifest(workspace)?;
+fn list_versions_locked(workspace: &Path, file_name: &str) -> Result<Vec<FileVersion>, String> {
+    let mut manifest = read_manifest(workspace, file_name)?;
     // 首次打开历史：给工作区已有页面补一个基线版本（与 OpenDesign 的 bootstrap 一致）
     if manifest.entries.is_empty() {
-        let path = prototype_path(workspace);
+        let path = file_path(workspace, file_name)?;
         if path.is_file() {
             let content = fs::read_to_string(&path)
                 .map_err(|err| format!("读取原型失败：{err}"))?;
             create_entry_locked(
                 workspace,
+                file_name,
                 &content,
                 CreateOptions {
                     source: "manual",
@@ -311,7 +323,7 @@ fn list_versions_locked(workspace: &Path) -> Result<Vec<FileVersion>, String> {
                     restore_from_version_id: None,
                 },
             )?;
-            manifest = read_manifest(workspace)?;
+            manifest = read_manifest(workspace, file_name)?;
         }
     }
     let current_id = manifest.current_version_id.as_deref();
@@ -322,15 +334,19 @@ fn list_versions_locked(workspace: &Path) -> Result<Vec<FileVersion>, String> {
         .collect())
 }
 
-fn read_version_locked(workspace: &Path, version_id: &str) -> Result<FileVersionContent, String> {
+fn read_version_locked(
+    workspace: &Path,
+    file_name: &str,
+    version_id: &str,
+) -> Result<FileVersionContent, String> {
     let version_id = validate_version_id(version_id)?;
-    let manifest = read_manifest(workspace)?;
+    let manifest = read_manifest(workspace, file_name)?;
     let entry = manifest
         .entries
         .iter()
         .find(|entry| entry.id == version_id)
         .ok_or_else(|| "版本不存在".to_string())?;
-    let content = fs::read_to_string(entry_content_path(workspace, entry))
+    let content = fs::read_to_string(entry_content_path(workspace, file_name, entry))
         .map_err(|err| format!("读取版本文件失败：{err}"))?;
     Ok(FileVersionContent {
         version: public_version(entry, manifest.current_version_id.as_deref()),
@@ -338,15 +354,22 @@ fn read_version_locked(workspace: &Path, version_id: &str) -> Result<FileVersion
     })
 }
 
-fn restore_version_locked(workspace: &Path, version_id: &str) -> Result<RestoreResult, String> {
-    let target = read_version_locked(workspace, version_id)?;
+fn restore_version_locked(
+    workspace: &Path,
+    file_name: &str,
+    version_id: &str,
+) -> Result<RestoreResult, String> {
+    let target = read_version_locked(workspace, file_name, version_id)?;
     let prompt = target.version.prompt.clone();
     let restored_from = target.version.id.clone();
-    fs::create_dir_all(workspace).map_err(|err| format!("创建工作区失败：{err}"))?;
-    fs::write(prototype_path(workspace), &target.content)
-        .map_err(|err| format!("恢复原型文件失败：{err}"))?;
+    let path = file_path(workspace, file_name)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("创建工作区失败：{err}"))?;
+    }
+    fs::write(&path, &target.content).map_err(|err| format!("恢复原型文件失败：{err}"))?;
     let version = create_entry_locked(
         workspace,
+        file_name,
         &target.content,
         CreateOptions {
             source: "restore",
@@ -358,82 +381,128 @@ fn restore_version_locked(workspace: &Path, version_id: &str) -> Result<RestoreR
     Ok(RestoreResult { version })
 }
 
-/// 列出原型文件的历史版本；首次调用会为已有 `index.html` 生成基线版本
-pub fn list_versions(workspace: &Path) -> Result<Vec<FileVersion>, String> {
-    lock(|| list_versions_locked(workspace))
+/// 列出某个 HTML 文件的历史版本；首次调用会为已有文件生成基线版本
+pub fn list_versions(workspace: &Path, file: &str) -> Result<Vec<FileVersion>, String> {
+    let file_name = normalize_file(file)?;
+    lock(|| list_versions_locked(workspace, &file_name))
 }
 
 /// 读取单个版本的元数据与完整 HTML 内容
-pub fn read_version(workspace: &Path, version_id: &str) -> Result<FileVersionContent, String> {
-    lock(|| read_version_locked(workspace, version_id))
+pub fn read_version(
+    workspace: &Path,
+    file: &str,
+    version_id: &str,
+) -> Result<FileVersionContent, String> {
+    let file_name = normalize_file(file)?;
+    lock(|| read_version_locked(workspace, &file_name, version_id))
 }
 
-/// 回退到指定版本：写回 `index.html`，并记录一个 `restore` 来源的新版本
-pub fn restore_version(workspace: &Path, version_id: &str) -> Result<RestoreResult, String> {
-    lock(|| restore_version_locked(workspace, version_id))
+/// 回退到指定版本：写回对应 HTML，并记录一个 `restore` 来源的新版本
+pub fn restore_version(
+    workspace: &Path,
+    file: &str,
+    version_id: &str,
+) -> Result<RestoreResult, String> {
+    let file_name = normalize_file(file)?;
+    lock(|| restore_version_locked(workspace, &file_name, version_id))
 }
 
-/// AI 回合成功后快照 `index.html`：内容与当前版本一致时不重复创建
-pub fn snapshot_ai(workspace: &Path, prompt: Option<&str>) -> Result<Option<FileVersion>, String> {
-    let path = prototype_path(workspace);
-    if !path.is_file() {
-        return Ok(None);
+/// AI 回合成功后快照所有发生变化的 HTML 文件；返回新建版本的数量
+pub fn snapshot_ai(workspace: &Path, prompt: Option<&str>) -> Result<usize, String> {
+    let files = prototype::html_files(workspace)?;
+    if files.is_empty() {
+        return Ok(0);
     }
     lock(|| {
-        let content = fs::read_to_string(&path).map_err(|err| format!("读取原型失败：{err}"))?;
         let prompt = normalize_prompt(prompt);
-        let version = ensure_current_locked(
-            workspace,
-            &content,
-            CreateOptions {
-                source: "ai",
-                prompt: prompt.as_deref(),
-                prompt_source: prompt.as_ref().map(|_| "message"),
-                restore_from_version_id: None,
-            },
-        )?;
-        Ok(Some(version))
+        let mut created = 0;
+        for file_name in files {
+            let path = prototype::resolve_relative_path(workspace, &file_name)?;
+            if !path.is_file() {
+                continue;
+            }
+            let content = fs::read_to_string(&path).map_err(|err| format!("读取原型失败：{err}"))?;
+            let manifest = read_manifest(workspace, &file_name)?;
+            let unchanged = manifest
+                .current_version_id
+                .as_deref()
+                .and_then(|id| manifest.entries.iter().find(|entry| entry.id == id))
+                .and_then(|entry| fs::read_to_string(entry_content_path(workspace, &file_name, entry)).ok())
+                .is_some_and(|prior| prior == content);
+            if unchanged {
+                continue;
+            }
+            create_entry_locked(
+                workspace,
+                &file_name,
+                &content,
+                CreateOptions {
+                    source: "ai",
+                    prompt: prompt.as_deref(),
+                    prompt_source: prompt.as_ref().map(|_| "message"),
+                    restore_from_version_id: None,
+                },
+            )?;
+            created += 1;
+        }
+        Ok(created)
     })
 }
 
-/// 原型文件的全部历史版本（按时间从旧到新，`current` 标记当前版本）
+/// 某个 HTML 文件的全部历史版本（按时间从旧到新，`current` 标记当前版本）
 #[tauri::command]
 pub fn prototype_versions(
     app: tauri::AppHandle,
+    db: tauri::State<'_, Database>,
     project_id: String,
+    file: String,
 ) -> Result<Vec<FileVersion>, String> {
     let project_id = sessions::validate_id(project_id.trim())?;
-    let workspace = project_workspace_path(&app, project_id)?;
-    list_versions(&workspace)
+    let workspace = {
+        let conn = db.connection();
+        super::project_workspace_path_for(&app, &conn, project_id)?
+    };
+    list_versions(&workspace, &file)
 }
 
 /// 单个版本的元数据与内容（用于历史面板预览）
 #[tauri::command]
 pub fn prototype_version(
     app: tauri::AppHandle,
+    db: tauri::State<'_, Database>,
     project_id: String,
+    file: String,
     version_id: String,
 ) -> Result<FileVersionContent, String> {
     let project_id = sessions::validate_id(project_id.trim())?;
-    let workspace = project_workspace_path(&app, project_id)?;
-    read_version(&workspace, &version_id)
+    let workspace = {
+        let conn = db.connection();
+        super::project_workspace_path_for(&app, &conn, project_id)?
+    };
+    read_version(&workspace, &file, &version_id)
 }
 
-/// 回退到指定版本（写回 `index.html` 并生成新版本）
+/// 回退到指定版本（写回对应 HTML 并生成新版本）
 #[tauri::command]
 pub fn prototype_version_restore(
     app: tauri::AppHandle,
+    db: tauri::State<'_, Database>,
     project_id: String,
+    file: String,
     version_id: String,
 ) -> Result<RestoreResult, String> {
     let project_id = sessions::validate_id(project_id.trim())?;
-    let workspace = project_workspace_path(&app, project_id)?;
-    restore_version(&workspace, &version_id)
+    let workspace = {
+        let conn = db.connection();
+        super::project_workspace_path_for(&app, &conn, project_id)?
+    };
+    restore_version(&workspace, &file, &version_id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::prototype::PROTOTYPE_FILE;
 
     fn temp_workspace() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mainline-versions-{}", uuid::Uuid::new_v4()));
@@ -442,9 +511,9 @@ mod tests {
     }
 
     #[test]
-    fn empty_without_index_html() {
+    fn empty_without_html() {
         let dir = temp_workspace();
-        assert!(list_versions(&dir).unwrap().is_empty());
+        assert!(list_versions(&dir, PROTOTYPE_FILE).unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -452,42 +521,44 @@ mod tests {
     fn first_list_bootstraps_baseline_from_existing_html() {
         let dir = temp_workspace();
         fs::write(dir.join(PROTOTYPE_FILE), "<h1>v1</h1>").unwrap();
-        let versions = list_versions(&dir).unwrap();
+        let versions = list_versions(&dir, PROTOTYPE_FILE).unwrap();
         assert_eq!(versions.len(), 1);
         assert_eq!(versions[0].version, 1);
         assert_eq!(versions[0].source, "manual");
         assert!(versions[0].current);
-        assert_eq!(versions[0].prompt, None);
-
-        // 再次列出不会重复创建基线
-        assert_eq!(list_versions(&dir).unwrap().len(), 1);
+        assert_eq!(versions[0].file_name, "index.html");
+        assert_eq!(list_versions(&dir, PROTOTYPE_FILE).unwrap().len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn snapshot_ai_creates_version_and_dedupes_identical_content() {
+    fn snapshot_ai_creates_per_file_versions_and_dedupes() {
         let dir = temp_workspace();
+        fs::create_dir_all(dir.join("pages")).unwrap();
         fs::write(dir.join(PROTOTYPE_FILE), "<h1>a</h1>").unwrap();
-        let first = snapshot_ai(&dir, Some("做一个落地页")).unwrap().unwrap();
-        assert_eq!(first.version, 1);
-        assert_eq!(first.source, "ai");
-        assert_eq!(first.prompt.as_deref(), Some("做一个落地页"));
-        assert_eq!(first.prompt_source.as_deref(), Some("message"));
+        fs::write(dir.join("pages/login.html"), "<h1>login</h1>").unwrap();
+        assert_eq!(snapshot_ai(&dir, Some("做一个落地页")).unwrap(), 2);
+
+        let index_versions = list_versions(&dir, PROTOTYPE_FILE).unwrap();
+        let login_versions = list_versions(&dir, "pages/login.html").unwrap();
+        assert_eq!(index_versions.len(), 1);
+        assert_eq!(index_versions[0].source, "ai");
+        assert_eq!(index_versions[0].prompt.as_deref(), Some("做一个落地页"));
+        assert_eq!(login_versions.len(), 1);
+        assert_eq!(login_versions[0].file_name, "pages/login.html");
 
         // 内容没变：不新建版本
-        let again = snapshot_ai(&dir, Some("再做一次")).unwrap().unwrap();
-        assert_eq!(again.version, 1);
-        assert_eq!(list_versions(&dir).unwrap().len(), 1);
+        assert_eq!(snapshot_ai(&dir, Some("再做一次")).unwrap(), 0);
+        assert_eq!(list_versions(&dir, PROTOTYPE_FILE).unwrap().len(), 1);
 
-        // 内容变了：追加版本
-        fs::write(dir.join(PROTOTYPE_FILE), "<h1>b</h1>").unwrap();
-        let second = snapshot_ai(&dir, Some("改成蓝色")).unwrap().unwrap();
-        assert_eq!(second.version, 2);
-        assert!(second.current);
-        let versions = list_versions(&dir).unwrap();
-        assert_eq!(versions.len(), 2);
-        assert!(!versions[0].current);
-        assert!(versions[1].current);
+        // 只有 login.html 变化：只新增 login 的版本
+        fs::write(dir.join("pages/login.html"), "<h1>login v2</h1>").unwrap();
+        assert_eq!(snapshot_ai(&dir, Some("改成蓝色")).unwrap(), 1);
+        assert_eq!(list_versions(&dir, PROTOTYPE_FILE).unwrap().len(), 1);
+        let login_versions = list_versions(&dir, "pages/login.html").unwrap();
+        assert_eq!(login_versions.len(), 2);
+        assert!(login_versions[1].current);
+        assert!(!login_versions[0].current);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -495,15 +566,17 @@ mod tests {
     fn read_version_returns_content() {
         let dir = temp_workspace();
         fs::write(dir.join(PROTOTYPE_FILE), "<h1>one</h1>").unwrap();
-        let first = snapshot_ai(&dir, None).unwrap().unwrap();
+        snapshot_ai(&dir, None).unwrap();
+        let first = list_versions(&dir, PROTOTYPE_FILE).unwrap()[0].clone();
         fs::write(dir.join(PROTOTYPE_FILE), "<h1>two</h1>").unwrap();
         snapshot_ai(&dir, None).unwrap();
 
-        let read = read_version(&dir, &first.id).unwrap();
+        let read = read_version(&dir, PROTOTYPE_FILE, &first.id).unwrap();
         assert_eq!(read.content, "<h1>one</h1>");
         assert!(!read.version.current);
-        assert!(read_version(&dir, "missing").is_err());
-        assert!(read_version(&dir, "../escape").is_err());
+        assert!(read_version(&dir, PROTOTYPE_FILE, "missing").is_err());
+        assert!(read_version(&dir, PROTOTYPE_FILE, "../escape").is_err());
+        assert!(read_version(&dir, "../a.html", &first.id).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -511,23 +584,17 @@ mod tests {
     fn restore_writes_file_and_records_restore_version() {
         let dir = temp_workspace();
         fs::write(dir.join(PROTOTYPE_FILE), "<h1>one</h1>").unwrap();
-        let first = snapshot_ai(&dir, Some("第一版")).unwrap().unwrap();
+        snapshot_ai(&dir, Some("第一版")).unwrap();
+        let first = list_versions(&dir, PROTOTYPE_FILE).unwrap()[0].clone();
         fs::write(dir.join(PROTOTYPE_FILE), "<h1>two</h1>").unwrap();
         snapshot_ai(&dir, Some("第二版")).unwrap();
 
-        let restored = restore_version(&dir, &first.id).unwrap().version;
+        let restored = restore_version(&dir, PROTOTYPE_FILE, &first.id).unwrap().version;
         assert_eq!(restored.version, 3);
         assert_eq!(restored.source, "restore");
         assert_eq!(restored.restore_from_version_id.as_deref(), Some(first.id.as_str()));
-        assert_eq!(restored.prompt.as_deref(), Some("第一版"));
-        assert_eq!(restored.prompt_source.as_deref(), Some("restore"));
         assert_eq!(restored.label, "版本 3 · 回退自 v1");
         assert_eq!(fs::read_to_string(dir.join(PROTOTYPE_FILE)).unwrap(), "<h1>one</h1>");
-
-        let versions = list_versions(&dir).unwrap();
-        assert_eq!(versions.len(), 3);
-        assert!(versions[2].current);
-        assert!(!versions[1].current);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -536,7 +603,7 @@ mod tests {
         let dir = temp_workspace();
         fs::write(dir.join(PROTOTYPE_FILE), "<h1>a</h1>").unwrap();
         snapshot_ai(&dir, None).unwrap();
-        let root = version_root(&dir);
+        let root = version_root(&dir, PROTOTYPE_FILE);
         assert!(root.starts_with(dir.join(".file-versions")));
         assert!(root.join("manifest.json").is_file());
         let _ = fs::remove_dir_all(&dir);

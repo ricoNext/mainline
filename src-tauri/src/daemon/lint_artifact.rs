@@ -219,20 +219,28 @@ struct CssDeclaration {
     value: String,
 }
 
-/// 对工作目录里的原型入口 `index.html` 运行检查。
-/// 还没有入口时返回 `Ok(None)`；入口超过读取上限时返回错误（与源码视图保持一致）。
+/// 对工作目录里的全部 HTML 文件运行检查，并聚合 findings。
+/// 还没有 HTML 时返回 `Ok(None)`；单个文件超过读取上限时跳过该文件。
 pub fn lint_workspace(workspace: &Path) -> Result<Option<LintReport>, String> {
-    let Some(path) = super::prototype::prototype_file(workspace) else {
+    let files = super::prototype::html_files(workspace)?;
+    if files.is_empty() {
         return Ok(None);
-    };
-    let size = std::fs::metadata(&path)
-        .map_err(|err| format!("读取原型失败：{err}"))?
-        .len();
-    if size > super::prototype::MAX_SOURCE_BYTES {
-        return Err(format!("{} 超过 2 MB，无法检查", super::prototype::PROTOTYPE_FILE));
     }
-    let html = std::fs::read_to_string(&path).map_err(|err| format!("读取原型失败：{err}"))?;
-    Ok(Some(LintReport::from_findings(lint_artifact(&html))))
+    let mut findings = Vec::new();
+    for file in &files {
+        let html = match super::prototype::read_text_file(workspace, Some(file)) {
+            Ok(Some(html)) => html,
+            Ok(None) => continue,
+            Err(_) => continue,
+        };
+        for mut finding in lint_artifact(&html) {
+            if files.len() > 1 {
+                finding.message = format!("[{file}] {}", finding.message);
+            }
+            findings.push(finding);
+        }
+    }
+    Ok(Some(LintReport::from_findings(findings)))
 }
 
 /// 对 HTML 产物运行全部检查，返回 findings。

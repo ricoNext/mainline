@@ -12,7 +12,9 @@ import { buildVersionPreviewDocument, prototypeBaseHref } from "./prototypeBridg
 
 interface VersionHistoryPanelProps {
   projectId: string;
-  /** 当前原型入口的绝对路径：历史版本预览据此拼 `<base href>`，让相对资源仍能加载 */
+  /** 当前查看的 HTML 文件（相对工作目录） */
+  file: string;
+  /** 当前文件的绝对路径：历史版本预览据此拼 `<base href>`，让相对资源仍能加载 */
   artifactPath: string;
   /** 外部刷新键（产物版本号）：每轮生成或回退后变化，重新拉取版本列表 */
   reloadKey: string | number;
@@ -62,6 +64,7 @@ function isAutoVersionLabel(label: string | undefined): boolean {
  */
 export function VersionHistoryPanel({
   projectId,
+  file,
   artifactPath,
   reloadKey,
   onClose,
@@ -136,7 +139,7 @@ export function VersionHistoryPanel({
       if (contentCacheRef.current.has(versionId)) return Promise.resolve();
       const pending = inFlightRef.current.get(versionId);
       if (pending) return pending;
-      const request = prototypeVersion(projectId, versionId)
+      const request = prototypeVersion(projectId, file, versionId)
         .then((result) => {
           if (result) contentCacheRef.current.set(versionId, result.content);
         })
@@ -147,7 +150,7 @@ export function VersionHistoryPanel({
       inFlightRef.current.set(versionId, request);
       return request;
     },
-    [projectId],
+    [projectId, file],
   );
 
   // 拉取版本列表；reloadKey 变化（新一轮产物写入 / 回退）时重新拉取
@@ -155,7 +158,7 @@ export function VersionHistoryPanel({
     let alive = true;
     setLoading(true);
     setError(null);
-    prototypeVersions(projectId)
+    prototypeVersions(projectId, file)
       .then((list) => {
         if (!alive) return;
         const sorted = [...list].sort((a, b) => b.version - a.version);
@@ -180,7 +183,7 @@ export function VersionHistoryPanel({
     return () => {
       alive = false;
     };
-  }, [projectId, reloadKey]);
+  }, [projectId, file, reloadKey]);
 
   // 选中版本变化：命中缓存直接切换；未命中保留上一帧画面，叠加载入遮罩
   useEffect(() => {
@@ -271,7 +274,7 @@ export function VersionHistoryPanel({
     setRestoring(true);
     setError(null);
     try {
-      const result = await restorePrototypeVersion(projectId, selectedVersion.id);
+      const result = await restorePrototypeVersion(projectId, file, selectedVersion.id);
       onRestored(result.version);
     } catch (err) {
       console.error("[versions] 回退版本失败：", err);
@@ -291,9 +294,9 @@ export function VersionHistoryPanel({
         <div className="min-w-0 flex-1">
           <strong
             className="block truncate text-[16px] font-bold leading-tight text-fg"
-            title={selectedVersion?.fileName ?? "index.html"}
+            title={selectedVersion?.fileName ?? file}
           >
-            {selectedVersion?.fileName ?? "index.html"}
+            {selectedVersion?.fileName ?? file}
           </strong>
           <p className="mt-1 text-sm text-muted">历史版本 · {versionCountLabel}</p>
         </div>

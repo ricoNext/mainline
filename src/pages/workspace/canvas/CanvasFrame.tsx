@@ -1,3 +1,4 @@
+import type { PrototypeFile } from "../../../daemon/api";
 import { KIND_META } from "../../../data";
 import type { CanvasMode, Project } from "../../../types";
 import { CanvasPending, PrototypeBuildingView } from "./PrototypeBuilding";
@@ -12,6 +13,10 @@ interface CanvasFrameProps {
   revision: number;
   /** 项目原型入口的状态：undefined 未读到 / null 还没有 / 对象 已生成 */
   artifact: PrototypeArtifactInfo | null | undefined;
+  /** 原型项目中的全部文件 */
+  files: PrototypeFile[];
+  /** 当前选中的文件（相对路径）；缺省跟随入口 */
+  activeFile: string | null;
   /** 当前项目是否有进行中的回合 */
   running: boolean;
   /** 是否处于构建预览（运行中且本轮写出了 HTML，且用户没有关掉） */
@@ -34,6 +39,8 @@ export function CanvasFrame({
   mode,
   revision,
   artifact,
+  files,
+  activeFile,
   running,
   building,
   steps,
@@ -46,15 +53,29 @@ export function CanvasFrame({
   const codeText = `<section data-design="${project.kind}">\n  <h1>${project.name}</h1>\n  <p>${meta.summary}</p>\n</section>`;
 
   const hasPrototype = artifact !== null && artifact !== undefined;
+  const selected =
+    files.find((file) => file.relativePath === activeFile) ??
+    (artifact ? files.find((file) => file.relativePath === artifact.relativePath) ?? artifact : null) ??
+    files[0] ??
+    null;
   const draft = !!project.draft;
   const mobile = device === "mobile";
   // 产物版本并入刷新键：轮询发现文件改写时，即使外部 revision 没变也会重载
-  const artifactRevision = hasPrototype ? `${revision}-${artifact.version}` : revision;
+  const artifactRevision = hasPrototype
+    ? `${revision}-${artifact.version}-${selected?.relativePath ?? ""}`
+    : revision;
 
   let body;
   if (mode === "code") {
-    if (hasPrototype) {
-      body = <PrototypeCode projectId={project.id} revision={artifactRevision} />;
+    if (files.length > 0) {
+      body = (
+        <PrototypeCode
+          projectId={project.id}
+          file={selected?.relativePath}
+          fileInfo={selected}
+          revision={artifactRevision}
+        />
+      );
     } else if (running) {
       body = <CanvasPending status="running" steps={steps} phase={phase} compact />;
     } else if (draft) {
@@ -62,18 +83,28 @@ export function CanvasFrame({
     } else {
       body = <pre className="m-0 whitespace-pre-wrap font-mono text-[12px] leading-[1.6] text-fg2">{codeText}</pre>;
     }
+  } else if (selected && selected.kind !== "html") {
+    body = (
+      <PrototypeCode
+        projectId={project.id}
+        file={selected.relativePath}
+        fileInfo={selected}
+        revision={artifactRevision}
+      />
+    );
   } else if (building && hasPrototype) {
     body = (
       <PrototypeBuildingView
         projectId={project.id}
         artifact={artifact}
+        file={selected ?? artifact}
         revision={revision}
         steps={steps}
         mobile={mobile}
       />
     );
-  } else if (hasPrototype) {
-    body = <PrototypePreview path={artifact.path} revision={artifactRevision} mobile={mobile} />;
+  } else if (hasPrototype && selected) {
+    body = <PrototypePreview path={selected.path} revision={artifactRevision} mobile={mobile} />;
   } else if (running) {
     body = <CanvasPending status="running" steps={steps} phase={phase} />;
   } else if (draft) {

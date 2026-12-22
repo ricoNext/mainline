@@ -126,6 +126,7 @@ export const DEVICE_ORDER: Device[] = ["desktop", "tablet", "mobile"];
 
 export const FMT_LABEL: Record<ExportFmt, string> = {
   html: "HTML",
+  zip: "ZIP",
   png: "PNG",
   pdf: "PDF",
 };

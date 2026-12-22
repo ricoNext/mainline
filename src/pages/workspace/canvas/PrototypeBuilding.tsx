@@ -94,6 +94,8 @@ export function RunStepFeed({
 interface PrototypeBuildingViewProps {
   projectId: string;
   artifact: PrototypeArtifactInfo;
+  /** 当前预览文件（缺省为入口 HTML） */
+  file?: { relativePath: string; path: string } | null;
   /** 外部刷新键（版本号 + 手动刷新）：变化即重载 */
   revision: string | number;
   steps: RunStep[];
@@ -111,10 +113,12 @@ interface PrototypeBuildingViewProps {
 export function PrototypeBuildingView({
   projectId,
   artifact,
+  file,
   revision,
   steps,
   mobile,
 }: PrototypeBuildingViewProps) {
+  const target = file ?? artifact;
   const [doc, setDoc] = useState<{ version: string; html: string } | null>(null);
   const [failed, setFailed] = useState(false);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
@@ -132,7 +136,7 @@ export function PrototypeBuildingView({
     let alive = true;
     setFailed(false);
     const timer = window.setTimeout(() => {
-      prototypeSource(projectId)
+      prototypeSource(projectId, target.relativePath)
         .then((source) => {
           if (!alive) return;
           if (source === null) {
@@ -150,13 +154,13 @@ export function PrototypeBuildingView({
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [projectId, reloadKey]);
+  }, [projectId, reloadKey, target.relativePath]);
 
   // 换了页面：已看过的区块清空，下一次上报的全部算新落下的部分
   useEffect(() => {
     seenSectionsRef.current = new Set();
     setWalk(null);
-  }, [projectId, artifact.path]);
+  }, [projectId, target.relativePath]);
 
   useEffect(() => {
     setFocus(null);
@@ -166,11 +170,11 @@ export function PrototypeBuildingView({
     () =>
       doc
         ? buildPreviewDocument(doc.html, {
-            baseHref: prototypeBaseHref(artifact.path),
+            baseHref: prototypeBaseHref(target.path),
             version: doc.version,
           })
         : null,
-    [doc, artifact.path],
+    [doc, target.path],
   );
 
   const request = useCallback((text: string | null, section: string | null) => {
@@ -240,7 +244,7 @@ export function PrototypeBuildingView({
 
   // 源码读不出来时退回普通预览（asset 地址直接加载，不经桥）
   if (failed) {
-    return <PrototypePreview path={artifact.path} revision={reloadKey} mobile={mobile} />;
+    return <PrototypePreview path={target.path} revision={reloadKey} mobile={mobile} />;
   }
 
   const stop = walk ? walk.sections[walk.index] ?? null : null;
@@ -306,7 +310,7 @@ export function PrototypeBuildingView({
       </div>
       <div className="pointer-events-none absolute bottom-3 left-3 z-[3] max-w-[calc(100%-24px)] rounded-lg border border-border-soft bg-white/90 px-3 py-2 shadow-raised backdrop-blur-sm">
         <p className="m-0 mb-1 text-sm font-semibold text-fg" role="status">
-          index.html
+          {target.relativePath}
         </p>
         <RunStepFeed running steps={steps} className="max-h-[74px] max-w-[min(340px,60vw)] text-left" />
       </div>
@@ -438,7 +442,7 @@ export function CanvasPending({ status, steps, phase = "production", compact = f
         </div>
         <p className="m-0 text-md font-semibold text-fg2">还没有可预览的原型</p>
         <p className="m-0 max-w-[320px] text-sm leading-[1.6] text-muted">
-          本轮还没有写出 index.html，可以在对话里重试或继续补充需求。
+          本轮还没有写出原型页面，可以在对话里重试或继续补充需求。
         </p>
       </div>
     );

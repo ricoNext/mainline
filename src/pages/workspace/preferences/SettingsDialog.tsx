@@ -243,10 +243,17 @@ function GeneralSection({
       </SettingsCard>
 
       <SettingsCard title="默认导出格式" hint="打开导出弹窗时预选的输出类型，导出时仍可临时切换。">
-        <div role="group" aria-label="默认导出格式" className="grid grid-cols-3 gap-2">
-          {(["html", "png", "pdf"] as ExportFmt[]).map((fmt) => {
+        <div role="group" aria-label="默认导出格式" className="grid grid-cols-2 gap-2">
+          {(["html", "zip", "png", "pdf"] as ExportFmt[]).map((fmt) => {
             const selected = prefs.exportFormat === fmt;
-            const desc = fmt === "html" ? "可直接打开" : fmt === "png" ? "高清图片" : "打印分享";
+            const desc =
+              fmt === "html"
+                ? "单文件内联"
+                : fmt === "zip"
+                  ? "完整项目"
+                  : fmt === "png"
+                    ? "高清图片"
+                    : "打印分享";
             return (
               <button
                 key={fmt}
