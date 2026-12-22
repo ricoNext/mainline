@@ -2,6 +2,13 @@
 
 所有重要变更都会记录在这里。
 
+## [0.0.3] - 2026-12-22
+
+### 变更
+- feat(prototype): 对齐 OpenDesign 多文件工作区与项目目录能力 (94cc403)
+- docs(readme): 重写项目介绍文档 (80fd3bf)
+- feat(workspace): 顶部栏新增 GitHub star 入口 (e27ce66)
+
 ## [0.0.2] - 2026-12-22
 
 ### 变更
