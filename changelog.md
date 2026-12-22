@@ -1,3 +1,27 @@
 # 更新日志
 
 所有重要变更都会记录在这里。
+
+## [0.0.1] - 2026-12-22
+
+### 变更
+- fix(release): 兼容 pnpm 传入的前导 -- 参数 (fe66bfd)
+- feat(updater): 接入应用内版本更新与发布流程 (a9ab27b)
+- feat(settings): 实现分区设置弹窗与全局自定义指令 (06f0fa1)
+- feat(workspace): 对齐 OpenDesign 原型检查并完善工作区交互 (694aaaf)
+- feat(prototype): 对齐 OpenDesign 原型流程并新增澄清问题表单 (acd64d0)
+- feat(workspace): 新建项目改为首次发送时才创建，草稿与附件保留 (2b3bd4e)
+- style(workspace): 项目侧栏时间移到名称下方并隐藏风格说明 (2ece07b)
+- feat(chat): 原型模式的选择与交互对齐 OpenDesign (d506146)
+- feat(workspace): 新增项目重命名、复制与删除，并支持普通对话/原型发送模式 (274d1b0)
+- docs(chat): 按模块拆分对标文档并记录附件后续差距 (4616b11)
+- fix(chat): 修复用户消息气泡因宽度计算异常换行 (90e9e9d)
+- fix(chat): 修正拖入附件的坐标换算，仅输入区接收拖放 (94a13b4)
+- feat(chat): 支持附件选择、粘贴与随消息发送 (df3558a)
+- refactor(chat): 移除输入框中的快捷键提示文字 (59c3538)
+- feat(workspace): 支持拖动分隔线调整三栏宽度 (4529b2d)
+- feat(chat): 支持项目级本地工作目录，并完善停止后的执行壳状态 (6f1da46)
+- feat(chat): 增加错误卡片与重试，页面重载后恢复进行中的回合 (a7b74ed)
+- feat: 工具与思考行显示单项耗时，历史消息还原耗时 (9c88fbc)
+- feat: 增加对话 UI 协议，每轮过程收进同一个执行壳 (8eba7fb)
+- feat: 发送后立即显示执行壳并从发送时刻计时 (0d35390)

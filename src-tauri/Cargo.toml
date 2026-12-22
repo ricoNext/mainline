@@ -1,6 +1,6 @@
 [package]
 name = "mainline"
-version = "0.1.0"
+version = "0.0.1"
 description = "Mainline"
 authors = []
 edition = "2024"
