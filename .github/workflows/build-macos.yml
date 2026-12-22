@@ -13,7 +13,7 @@ concurrency:
 jobs:
   build:
     name: 构建 macOS DMG
-    runs-on: macos-14
+    runs-on: macos-15
     # Tauri updater 在生成 .app.tar.gz 时会从当前构建进程读取签名私钥。
     # 该工作流直接运行 pnpm，因此必须在 job/step 环境中显式注入这两个 Secret。
     env:
@@ -22,17 +22,17 @@ jobs:
 
     steps:
       - name: 拉取代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
       - name: 安装 Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
       - name: 安装 pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 12
 
@@ -58,7 +58,7 @@ jobs:
         run: pnpm tauri build
 
       - name: 上传 macOS 构件
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: mainline-macos-${{ github.sha }}
           if-no-files-found: error
