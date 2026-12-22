@@ -192,7 +192,7 @@ export function ExportDialog({ open, project, prefs, htmlFile, onClose }: Export
           id="dlg-export-confirm"
           disabled={exporting}
           onClick={() => void handleConfirm()}
-          className={`${btnCls} ${btnPrimary}`}
+          className={btnPrimary}
         >
           {confirmLabel}
         </button>

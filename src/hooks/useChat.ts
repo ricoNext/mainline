@@ -3,7 +3,7 @@ import { chat as requestChat, openChat, stopChat } from "../daemon/api";
 import type { DaemonEvent } from "../daemon/events";
 import { isTurnAnchor, pinPlan, settleNarration } from "../narration";
 import { hasQuestionFormContent } from "../questionForm";
-import { anchorFromToolInput, formatToolInput, summarizeToolInput } from "../toolSummary";
+import { createToolCall } from "../toolDisplay";
 import type { AgentChannel, ChatAttachment, ChatMessage, ChatMode, Chats, ToolCall } from "../types";
 
 interface UseChatOptions {
@@ -353,14 +353,7 @@ export function useChat({
                 append(projectId, {
                   role: "assistant",
                   text: "",
-                  tool: {
-                    id: ev.id,
-                    name: ev.name,
-                    summary: summarizeToolInput(ev.input),
-                    input: formatToolInput(ev.input),
-                    anchor: anchorFromToolInput(ev.input),
-                    status: "running",
-                  },
+                  tool: createToolCall(ev.id, ev.name, ev.input),
                   startedAt: now,
                   updatedAt: now,
                 });

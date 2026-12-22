@@ -11,7 +11,7 @@ import type {
 } from "../types";
 import { pinPlan, settleNarration } from "../narration";
 import { hasQuestionFormContent } from "../questionForm";
-import { anchorFromToolInput, formatToolInput, summarizeToolInput } from "../toolSummary";
+import { createToolCall } from "../toolDisplay";
 import type { DaemonEvent } from "./events";
 
 export type ProjectStatus = "draft" | "generated";
@@ -259,14 +259,7 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
       messages.push({
         role: "assistant",
         text: "",
-        tool: {
-          id: event.id,
-          name: event.name,
-          summary: summarizeToolInput(event.input),
-          input: formatToolInput(event.input),
-          anchor: anchorFromToolInput(event.input),
-          status: "running",
-        },
+        tool: createToolCall(event.id, event.name, event.input),
         startedAt: event.startedAt,
       });
     } else {

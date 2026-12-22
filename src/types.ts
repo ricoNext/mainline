@@ -41,7 +41,22 @@ export interface Project {
   metadata: ProjectMetadata;
 }
 
-/** 一次工具调用的展示信息（仅实时展示，暂不入库） */
+/** 工具行的语义类别（对齐 OpenDesign 的分类：读 / 写 / 改 / 删 / 搜 / 执行 / 生成 / 未知） */
+export type ToolKind = "read" | "write" | "edit" | "delete" | "search" | "exec" | "image" | "other";
+
+/** 工具行里的文件引用：完整路径与展示用文件名 */
+export interface ToolFile {
+  path: string;
+  label: string;
+}
+
+/** 文件改动量（按入参里的正文行数统计；拿不到时不伪造） */
+export interface ToolDelta {
+  added: number;
+  removed: number;
+}
+
+/** 一次工具调用的展示信息（实时与历史还原共用同一套派生字段） */
 export interface ToolCall {
   id: string;
   name: string;
@@ -55,6 +70,20 @@ export interface ToolCall {
   output?: string;
   /** stopped：回合被停止时仍未结束的工具（中性显示，不是失败） */
   status: "running" | "done" | "error" | "stopped";
+  /** 语义类别：决定行首图标与展示方式 */
+  kind: ToolKind;
+  /** 行标题：description 优先，其次命令 / 搜索模式，最后工具名 */
+  title: string;
+  /** 标题是原始命令（命令工具没有 description）：展示为「执行 <命令>」 */
+  rawTitle: boolean;
+  /** 工具入参直指的文件，或从静态 shell 命令里恢复出的唯一目标文件 */
+  file?: ToolFile;
+  /** 命令工具的原始命令 */
+  command?: string;
+  /** 搜索工具搜索的模式（从入参或命令里抽取；抽不出则不伪造） */
+  pattern?: string;
+  /** 文件改动量 */
+  delta?: ToolDelta;
 }
 
 /**

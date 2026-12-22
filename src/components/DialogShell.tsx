@@ -12,10 +12,11 @@ export const labelCls = "text-sm font-semibold text-fg";
 export const hintCls = "m-0 text-sm text-muted";
 export const selectCls =
   "min-h-9 w-full rounded-md border border-border bg-white px-2.5 py-2 text-md text-fg focus:border-accent focus:shadow-[0_0_0_3px_rgba(26,115,232,.22)] focus:outline-none";
-export const btnCls =
-  "inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-border bg-white px-4 text-md font-medium text-fg transition-[background-color,border-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm";
-export const btnPrimary =
-  "border-accent bg-accent font-semibold text-white hover:border-accent-hover hover:bg-accent-hover active:bg-accent-press";
+/** 按钮公共结构：颜色类按变体单独给，避免 bg-white / bg-accent 等在同层样式里互相覆盖 */
+const btnBase =
+  "inline-flex h-9 items-center justify-center gap-1.5 rounded-md border px-4 text-md font-medium transition-[background-color,border-color] duration-[180ms] ease-out";
+export const btnCls = `${btnBase} border-border bg-white text-fg hover:border-border-strong hover:bg-surface-warm`;
+export const btnPrimary = `${btnBase} border-accent bg-accent font-semibold text-white hover:border-accent-hover hover:bg-accent-hover active:bg-accent-press`;
 
 interface DialogShellProps {
   open: boolean;

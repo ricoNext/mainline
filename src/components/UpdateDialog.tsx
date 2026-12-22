@@ -61,7 +61,7 @@ export function UpdateDialog({ open, phase, info, error, onInstall, onDismiss }:
               <button type="button" className={btnCls} onClick={onDismiss}>
                 暂不更新
               </button>
-              <button type="button" className={`${btnCls} ${btnPrimary}`} onClick={onInstall}>
+              <button type="button" className={btnPrimary} onClick={onInstall}>
                 <Icon name="download" size={15} />
                 立即更新
               </button>

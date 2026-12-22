@@ -61,6 +61,19 @@ const ICONS = {
   copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 5.5v-1a1.5 1.5 0 0 0-1.5-1.5h-8A1.5 1.5 0 0 0 4.5 4.5v8A1.5 1.5 0 0 0 6 14h1.5"/>',
   trash:
     '<path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5"/>',
+  "file-text":
+    '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
+  "file-plus":
+    '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5M12 11v6M9 14h6"/>',
+  "file-pen":
+    '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4"/><path d="M14 3v5h5l-5-5Z"/><path d="m13 18 5.2-5.2a1.6 1.6 0 0 1 2.3 2.3L15.3 20.3 12 21l.9-3Z"/>',
+  terminal: '<path d="m5 7 5 5-5 5M12 17h7"/>',
+  brain:
+    '<path d="M12 5a3 3 0 0 0-5.5 1.6A3 3 0 0 0 4 12a3 3 0 0 0 2 4.9A3 3 0 0 0 12 19V5Z"/><path d="M12 5a3 3 0 0 1 5.5 1.6A3 3 0 0 1 20 12a3 3 0 0 1-2 4.9A3 3 0 0 1 12 19"/>',
+  image:
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-9 9"/>',
+  wrench:
+    '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.2L4 16.8a2 2 0 1 0 2.8 2.8l5.3-5.3a4 4 0 0 0 5.2-5.4l-2.3 2.3-2.6-.6-.6-2.6 2.9-1.7Z"/>',
 } as const;
 
 export type IconName = keyof typeof ICONS;

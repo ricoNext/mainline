@@ -48,7 +48,7 @@ export function TerminalOutput({ text, placeholder, failed = false }: TerminalOu
     <div
       ref={ref}
       onScroll={handleScroll}
-      className={`max-h-[160px] overflow-y-auto whitespace-pre-wrap break-words rounded bg-fg p-2 font-mono text-xs leading-[1.5] ${
+      className={`max-h-[104px] overflow-y-auto whitespace-pre-wrap break-words rounded bg-fg p-2 font-mono text-xs leading-[1.5] ${
         failed ? "text-[#fca5a5]" : "text-[#e5e7eb]"
       }`}
     >

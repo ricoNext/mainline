@@ -681,3 +681,98 @@
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+
+/* 执行记录壳头 / 思考格的扫光与三点（对齐 OpenDesign 的 shimmer / dots） */
+.chat-shimmer {
+  --shimmer-base: var(--color-muted);
+  --shimmer-hi-1: #c5ccd6;
+  --shimmer-hi-2: #a9b2bf;
+  --shimmer-hi-3: #dde2e9;
+  background: linear-gradient(
+    90deg,
+    var(--shimmer-base) 0%,
+    var(--shimmer-base) 33.33%,
+    var(--shimmer-hi-1) 40%,
+    var(--shimmer-hi-2) 45%,
+    var(--shimmer-hi-3) 50%,
+    var(--shimmer-hi-2) 55%,
+    var(--shimmer-hi-1) 60%,
+    var(--shimmer-base) 66.67%,
+    var(--shimmer-base) 100%
+  );
+  background-size: 300% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  font-weight: 500;
+  animation: chat-record-sweep 2.5s infinite;
+}
+
+.chat-shimmer-head {
+  --shimmer-base: var(--color-fg);
+  --shimmer-hi-1: #8d97a5;
+  --shimmer-hi-2: #aeb7c3;
+  --shimmer-hi-3: #e3e7ed;
+  font-weight: 600;
+}
+
+.chat-dots {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  margin-inline-start: 3px;
+  vertical-align: middle;
+}
+
+.chat-dots i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--color-muted);
+  animation: chat-record-dot 1.2s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+
+.chat-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.chat-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes chat-record-sweep {
+  0% {
+    background-position: 100% 0;
+  }
+  60% {
+    background-position: 0% 0;
+  }
+  100% {
+    background-position: 0% 0;
+  }
+}
+
+@keyframes chat-record-dot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-shimmer {
+    animation: none;
+    background: none;
+    color: var(--shimmer-base);
+    -webkit-text-fill-color: currentColor;
+  }
+
+  .chat-dots i {
+    animation: none;
+  }
+}

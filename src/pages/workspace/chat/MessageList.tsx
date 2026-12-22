@@ -1,9 +1,12 @@
-import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode, type WheelEvent } from "react";
-import { Icon } from "../../../icons";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type WheelEvent } from "react";
+import { Icon, type IconName } from "../../../icons";
 import { SentAttachments } from "./Attachments";
 import { Markdown } from "./Markdown";
 import { QuestionFormCard, QuestionFormLoading } from "./QuestionForm";
 import { TerminalOutput } from "./TerminalOutput";
+import { StatusMark } from "./StatusMark";
+import { elideFileName } from "../../../toolDisplay";
+import { ThinkingOrb } from "../canvas/ThinkingOrb";
 import {
   distanceFromBottom,
   nextFollowIntent,
@@ -20,7 +23,7 @@ import {
   splitOnQuestionForms,
   stripTrailingOpenQuestionForm,
 } from "../../../questionForm";
-import type { ChatMessage, ToolCall } from "../../../types";
+import type { ChatMessage, ToolCall, ToolDelta, ToolKind } from "../../../types";
 
 const avatarBase =
   "mt-0.5 flex h-7 w-7 flex-none items-center justify-center rounded-full text-xs font-semibold";
@@ -113,6 +116,7 @@ function renderRows(
             items={[]}
             running={busy && i === messages.length && !message.stopped}
             stopped={message.stopped === true}
+            failed={messages[i]?.error !== undefined}
             startedAt={message.startedAt}
             endedAt={message.updatedAt}
           />,
@@ -129,6 +133,8 @@ function renderRows(
     const stopped = anchored && previous.stopped === true;
     // 只有最后一段、并且本轮仍在生成时，这段执行过程才是进行中；之后出现文字即视为完成
     const running = busy && end === messages.length && !stopped;
+    // 紧跟着错误卡片即本轮失败：壳头显示「运行失败」，默认收起
+    const failed = messages[end]?.error !== undefined;
     const startedAt = anchored ? previous.startedAt : undefined;
     // 结束时刻同样取本轮的结束时刻：过程之后的结论也属于这一轮的用时（历史消息只知道本轮结束时刻）
     const endedAt = anchored ? previous.updatedAt : undefined;
@@ -138,6 +144,7 @@ function renderRows(
         items={messages.slice(i, end)}
         running={running}
         stopped={stopped}
+        failed={failed}
         startedAt={startedAt}
         endedAt={endedAt}
       />,
@@ -442,80 +449,179 @@ function ErrorCard({
   );
 }
 
-/** 执行壳：把一段连续的工具调用与思考过程收成一块。进行中展开，完成后自动收起 */
+/** 执行壳：把一段连续的工具调用与思考过程收成一块。扁平无框：进行中展开，结束时收起，用户手动开合优先 */
 interface ExecutionShellProps {
   items: ChatMessage[];
   running: boolean;
   /** 本轮被用户停止：壳头显示「已停止」，秒数定格在结束时刻 */
   stopped?: boolean;
+  /** 本轮运行失败：壳头红字「运行失败」，默认收起 */
+  failed?: boolean;
   /** 本轮的发送时刻：有则计时从这里算；没有则从第一条过程消息算 */
   startedAt?: number;
   /** 本轮结束的时刻（仅用于没有过程消息的回复，显示「用时」） */
   endedAt?: number;
 }
 
-function ExecutionShell({ items, running, stopped = false, startedAt, endedAt }: ExecutionShellProps) {
+interface ThoughtsEntry {
+  type: "thoughts";
+  key: string;
+  texts: string[];
+  elapsed: number | null;
+  live: boolean;
+}
+
+interface ToolEntry {
+  type: "tool";
+  key: string;
+  message: ChatMessage;
+}
+
+interface NarrationEntry {
+  type: "narration";
+  key: string;
+  text: string;
+}
+
+type ShellEntry = ThoughtsEntry | ToolEntry | NarrationEntry;
+
+/** 连续 thinking 合并成一格「思考过程」；结尾还在想时标 live，需要时补一格空的 live 思考 */
+function groupShellEntries(items: ChatMessage[], liveRound: boolean, now: number): ShellEntry[] {
+  const entries: ShellEntry[] = [];
+  let texts: string[] = [];
+  let elapsed: number | null = null;
+  let elapsedKnown = true;
+  let live = false;
+  let startIndex = -1;
+
+  const flush = () => {
+    if (texts.length > 0) {
+      entries.push({
+        type: "thoughts",
+        key: `thoughts-${startIndex}`,
+        texts,
+        elapsed: elapsedKnown && elapsed !== null && elapsed > 0 ? elapsed : null,
+        live,
+      });
+    }
+    texts = [];
+    elapsed = null;
+    elapsedKnown = true;
+    live = false;
+    startIndex = -1;
+  };
+
+  items.forEach((message, index) => {
+    if (message.thinking !== undefined) {
+      if (startIndex < 0) startIndex = index;
+      const itemLive = liveRound && index === items.length - 1;
+      const ms = itemElapsed(message, itemLive, now);
+      if (ms === null) elapsedKnown = false;
+      else elapsed = (elapsed ?? 0) + ms;
+      if (itemLive) live = true;
+      texts.push(message.thinking);
+      return;
+    }
+    flush();
+    if (message.tool) entries.push({ type: "tool", key: `tool-${message.tool.id}`, message });
+    else if (message.narration) entries.push({ type: "narration", key: `narration-${index}`, text: message.text });
+  });
+  flush();
+
+  if (liveRound) {
+    const tail = items[items.length - 1];
+    // 壳空着，或最后一项是已经跑完的工具（模型大概率在准备下一段思考）：补一格空的 live 思考
+    if (tail === undefined || (tail.tool !== undefined && tail.tool.status !== "running")) {
+      entries.push({ type: "thoughts", key: "thoughts-live", texts: [], elapsed: null, live: true });
+    }
+  }
+  return entries;
+}
+
+function ExecutionShell({ items, running, stopped = false, failed = false, startedAt, endedAt }: ExecutionShellProps) {
   const now = useNow(running);
-  const [open, setOpen] = useState(running);
-  // 用户手动展开或收起过之后，就不再自动改变折叠状态
-  const userToggled = useRef(false);
+  const lifecycleOpen = (running && !failed) || stopped;
+  const [open, toggleOpen] = useFoldOpen(lifecycleOpen);
   const bodyId = useId();
 
-  useEffect(() => {
-    if (!userToggled.current) setOpen(running);
-  }, [running]);
-
   const elapsed = shellElapsed(items, running, now, startedAt, endedAt);
-  const toolCount = items.filter((m) => m.tool).length;
+  const entries = groupShellEntries(items, running && !failed, now);
   // 没有内容且已经结束（纯文字回复）：只剩一个「用时」，没有可展开的东西
   const expandable = running || items.length > 0;
-  // 模型还在想：最后一项不是正在运行的工具时，在壳内补一格「思考中」
-  const last = items[items.length - 1];
-  const liveThinking = running && (last === undefined || (last.tool !== undefined && last.tool.status !== "running"));
+  const firstThoughts = entries.findIndex((entry) => entry.type === "thoughts");
+
+  let statusNode: ReactNode;
+  if (failed) {
+    statusNode = <span className="flex-none whitespace-nowrap font-semibold text-danger">运行失败</span>;
+  } else if (stopped) {
+    // 停住：不挂动画，秒数定格在停止时刻
+    statusNode = <span className="flex-none whitespace-nowrap font-semibold text-muted">已停止</span>;
+  } else if (running) {
+    statusNode = (
+      <>
+        <span className="flex flex-none items-center justify-center">
+          <ThinkingOrb size={18} />
+        </span>
+        <span className="chat-shimmer chat-shimmer-head flex-none whitespace-nowrap">进行中</span>
+      </>
+    );
+  } else {
+    statusNode = <span className="flex-none whitespace-nowrap font-semibold text-fg">用时</span>;
+  }
 
   return (
-    <div className="ml-9 min-w-0 max-w-[84%] rounded-md border border-border-soft bg-surface-canvas text-sm">
+    <div className="ml-9 min-w-0 max-w-[84%] text-md leading-[1.5]">
       <button
         type="button"
         aria-expanded={open}
         aria-controls={bodyId}
         disabled={!expandable}
-        onClick={() => {
-          userToggled.current = true;
-          setOpen((v) => !v);
-        }}
-        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-muted disabled:cursor-default"
+        onClick={toggleOpen}
+        className={`-mx-2 flex w-[calc(100%+16px)] min-w-0 items-center gap-[7px] rounded-md px-2 py-1.5 text-left text-md leading-[1.5] ${
+          expandable ? "hover:bg-surface-warm" : "cursor-default"
+        }`}
       >
-        <span aria-hidden="true" className="flex-none text-xs text-meta">
-          {expandable ? (open ? "▾" : "▸") : ""}
-        </span>
-        {running ? (
-          <span className="flex flex-none items-center gap-1.5 font-medium text-fg">
-            <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-accent" />
-            进行中
+        {statusNode}
+        {elapsed !== null && (
+          <span className="flex flex-none items-center whitespace-nowrap font-mono text-xs tabular-nums text-fg2">
+            <span className="mr-[0.35em] font-sans">·</span>
+            {formatShellElapsed(elapsed)}
           </span>
-        ) : stopped ? (
-          // 停住：不挂动画，秒数定格在停止时刻
-          <span className="flex-none font-medium text-muted">已停止</span>
-        ) : (
-          <span className="flex-none font-medium">用时</span>
         )}
-        {elapsed !== null && <span className="flex-none tabular-nums">{formatElapsed(elapsed)}</span>}
-        {toolCount > 0 && <span className="ml-auto flex-none whitespace-nowrap text-meta">{toolCount} 个工具调用</span>}
+        {expandable && (
+          <Icon
+            name="chevron-down"
+            size={12}
+            className={`flex-none text-meta transition-transform duration-150 ${open ? "rotate-180" : ""}`}
+          />
+        )}
       </button>
-      {open && (
-        <div id={bodyId} className="flex flex-col gap-2 border-t border-border-soft px-3 py-2">
-          {items.map((m, k) => {
-            if (m.tool) {
-              const live = m.tool.status === "running";
-              return <ToolRow key={k} tool={m.tool} nested elapsed={itemElapsed(m, live, now)} />;
+      {open && expandable && (
+        <div id={bodyId} className="flex flex-col border-t border-border-soft pb-1 pt-1.5">
+          {entries.map((entry, index) => {
+            if (entry.type === "thoughts") {
+              return (
+                <ThoughtsRow
+                  key={`${entry.key}-${entry.live ? "live" : "done"}-${index}`}
+                  texts={entry.texts}
+                  elapsed={entry.elapsed}
+                  live={entry.live}
+                  muted={index === firstThoughts}
+                />
+              );
             }
-            if (m.narration) return <NarrationRow key={k} text={m.text} />;
-            // 思考块只有作为最后一项且本轮仍在进行时才算到现在，之后的内容出现即视为结束
-            const live = running && k === items.length - 1;
-            return <ThinkingRow key={k} text={m.thinking ?? ""} nested elapsed={itemElapsed(m, live, now)} />;
+            if (entry.type === "tool") {
+              const tool = entry.message.tool!;
+              return (
+                <ToolRow
+                  key={`${entry.key}-${index}`}
+                  tool={tool}
+                  elapsed={itemElapsed(entry.message, tool.status === "running", now)}
+                />
+              );
+            }
+            return <NarrationRow key={`${entry.key}-${index}`} text={entry.text} />;
           })}
-          {liveThinking && <LiveThinkingRow />}
         </div>
       )}
     </div>
@@ -525,24 +631,24 @@ function ExecutionShell({ items, running, stopped = false, startedAt, endedAt }:
 /** 执行壳里的过程叙述：工具之间模型说的话，弱化显示，不做成气泡 */
 function NarrationRow({ text }: { text: string }) {
   return (
-    <div className="min-w-0 break-words text-muted">
+    <div className="min-w-0 break-words py-0.5 text-md leading-[1.62] text-fg2">
       <Markdown source={text} />
     </div>
   );
 }
 
-/** 执行壳里「模型还在想」的一格：没有 CLI 文字时也要让用户看到它在动 */
-function LiveThinkingRow() {
-  return (
-    <div className="flex min-w-0 items-center gap-2 py-0.5 text-muted">
-      <span className="whitespace-nowrap">思考中</span>
-      <span aria-hidden="true" className="flex gap-0.5">
-        <span className="size-1 animate-pulse rounded-full bg-muted" />
-        <span className="size-1 animate-pulse rounded-full bg-muted [animation-delay:150ms]" />
-        <span className="size-1 animate-pulse rounded-full bg-muted [animation-delay:300ms]" />
-      </span>
-    </div>
-  );
+/** 折叠块共用：打开时自动跟随，用户手动开合过之后生命周期事件不再改状态 */
+function useFoldOpen(lifecycle: boolean): [boolean, () => void] {
+  const [open, setOpen] = useState(lifecycle);
+  const toggled = useRef(false);
+  useEffect(() => {
+    if (!toggled.current) setOpen(lifecycle);
+  }, [lifecycle]);
+  const toggle = useCallback(() => {
+    toggled.current = true;
+    setOpen((v) => !v);
+  }, []);
+  return [open, toggle];
 }
 
 /** 每秒刷新一次的当前时刻，只在 active 时计时，供进行中的耗时使用 */
@@ -589,110 +695,137 @@ function shellElapsed(
   return Math.max(0, end - start);
 }
 
-/** 耗时格式：不足一分钟写「N 秒」，否则写「N 分 N 秒」 */
-function formatElapsed(ms: number): string {
-  const total = Math.floor(ms / 1000);
-  if (total < 60) return `${total} 秒`;
-  return `${Math.floor(total / 60)} 分 ${total % 60} 秒`;
+/** 壳头耗时：中文「N 秒 / M 分 S 秒」，档位与 OpenDesign 的 shellElapsedParts 一致 */
+function formatShellElapsed(ms: number): string {
+  if (!(ms >= 1000)) return "0 秒";
+  if (ms < 10_000) return `${(ms / 1000).toFixed(1)} 秒`;
+  if (ms < 60_000) return `${Math.round(ms / 1000)} 秒`;
+  return `${Math.floor(ms / 60_000)} 分 ${Math.round((ms % 60_000) / 1000)} 秒`;
 }
 
-/** 思考过程：默认收起，点击展开；内容较长时限高滚动。nested 表示位于执行壳内，不再自行缩进 */
-function ThinkingRow({
-  text,
-  nested = false,
-  elapsed = null,
+/** 行内耗时：0.4s / 18.2s / 1m 12s（与 OpenDesign 的 formatElapsed 一致） */
+function formatElapsed(ms: number | null): string | null {
+  if (ms == null || !(ms >= 0)) return null;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const m = Math.floor(ms / 60_000);
+  const s = Math.round((ms % 60_000) / 1000);
+  return `${m}m ${s}s`;
+}
+
+/** 折叠块的标题按钮：整行可点，悬停有浅底 */
+function FoldButton({
+  open,
+  onToggle,
+  controls,
+  children,
 }: {
-  text: string;
-  nested?: boolean;
-  /** 思考块的耗时（毫秒）；null 表示没有时刻，不显示 */
-  elapsed?: number | null;
+  open: boolean;
+  onToggle: () => void;
+  controls: string;
+  children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
-  const panelId = useId();
   return (
-    <div className={`${nested ? "" : "ml-9 max-w-[84%] "}min-w-0 rounded-md border border-border-soft bg-surface-canvas text-sm`}>
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={panelId}
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-muted"
-      >
-        <span aria-hidden="true" className="flex-none text-xs text-meta">
-          {open ? "▾" : "▸"}
-        </span>
-        <span className="font-medium">思考过程</span>
-        {elapsed !== null && <span className="ml-auto flex-none tabular-nums text-meta">{formatElapsed(elapsed)}</span>}
-      </button>
-      {open && (
-        <div
-          id={panelId}
-          className="max-h-[240px] overflow-y-auto break-words border-t border-border-soft px-3 py-2 text-xs leading-[1.6] text-muted"
-        >
-          <Markdown source={text} />
-        </div>
-      )}
-    </div>
+    <button
+      type="button"
+      aria-expanded={open}
+      aria-controls={controls}
+      onClick={onToggle}
+      className="-mx-2 flex w-[calc(100%+16px)] min-w-0 items-center gap-[7px] rounded-md px-2 py-1.5 text-left text-md leading-[1.5] text-fg2 hover:bg-surface-warm"
+    >
+      {children}
+    </button>
   );
 }
 
-const TOOL_STATUS: Record<ToolCall["status"], { label: string; tone: string }> = {
-  running: { label: "运行中", tone: "text-muted" },
-  done: { label: "完成", tone: "text-success" },
-  error: { label: "失败", tone: "text-danger" },
-  // 回合被停止时仍未结束：中性灰，不是失败
-  stopped: { label: "已停止", tone: "text-muted" },
-};
-
-/** 工具调用行：工具名 + 输入摘要 + 执行状态，点击展开查看完整输入与输出 */
-function ToolRow({
-  tool,
-  nested = false,
-  elapsed = null,
-}: {
-  tool: ToolCall;
-  nested?: boolean;
-  /** 工具的耗时（毫秒）；null 表示没有时刻，不显示 */
-  elapsed?: number | null;
-}) {
-  const [open, setOpen] = useState(false);
-  const status = TOOL_STATUS[tool.status];
-  const panelId = `tool-detail-${tool.id}`;
+function FoldChevron({ open }: { open: boolean }) {
   return (
-    <div className={`${nested ? "" : "ml-9 max-w-[84%] "}min-w-0 rounded-md border border-border-soft bg-white text-sm`}>
+    <Icon
+      name="chevron-down"
+      size={12}
+      className={`flex-none text-meta transition-transform duration-150 ${open ? "rotate-180" : ""}`}
+    />
+  );
+}
+
+/** 思考过程 / 思考中：连续 thinking 合并为一格。live 默认展开，翻成完成后自动收起，用户可再点开 */
+function ThoughtsRow({
+  texts,
+  elapsed = null,
+  live = false,
+  muted = false,
+}: {
+  texts: string[];
+  elapsed?: number | null;
+  live?: boolean;
+  /** 整轮第一格思考：还在想时不重复显示壳头那个数（结束后恢复显示） */
+  muted?: boolean;
+}) {
+  const [open, setOpen] = useState(live);
+  const panelId = useId();
+  const source = texts.join("\n\n");
+  const hasTexts = source.length > 0;
+  const elapsedText = muted && live ? "" : formatElapsed(elapsed);
+
+  // 还在写的时候贴底跟随；用户往上翻时不抢滚动条
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (el && open && live && stickRef.current) el.scrollTop = el.scrollHeight;
+  }, [source, open, live]);
+  const handleScroll = () => {
+    const el = bodyRef.current;
+    if (!el) return;
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 16;
+  };
+
+  return (
+    <div className="min-w-0">
       <button
         type="button"
-        aria-expanded={open}
-        aria-controls={panelId}
+        aria-expanded={open && hasTexts}
+        aria-controls={hasTexts ? panelId : undefined}
+        disabled={!hasTexts}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left"
+        className={`-mx-2 flex w-[calc(100%+16px)] min-w-0 items-center gap-[7px] rounded-md px-2 py-1.5 text-left text-md leading-[1.5] text-fg2 ${
+          hasTexts ? "hover:bg-surface-warm" : "cursor-default"
+        }`}
       >
-        <span className="flex-none font-mono font-semibold text-fg2">{tool.name}</span>
-        <span className="min-w-0 truncate font-mono text-muted">{tool.summary}</span>
-        <span className="ml-auto flex-none tabular-nums whitespace-nowrap text-meta">
-          {elapsed !== null ? formatElapsed(elapsed) : ""}
-        </span>
-        <span className={`flex-none whitespace-nowrap ${status.tone}`}>{status.label}</span>
-        <span aria-hidden="true" className="flex-none text-xs text-meta">
-          {open ? "▾" : "▸"}
-        </span>
+        {live ? (
+          <>
+            <span className="flex size-4 flex-none items-center justify-center">
+              <ThinkingOrb size={16} />
+            </span>
+            <span className="chat-shimmer min-w-0 truncate whitespace-nowrap">
+              思考中
+              <span className="chat-dots" aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="flex size-4 flex-none items-center justify-center">
+              <Icon name="brain" size={15} />
+            </span>
+            <span className="min-w-0 truncate font-normal">思考过程</span>
+          </>
+        )}
+        {elapsedText !== null && (
+          <span className="flex-none whitespace-nowrap font-mono text-xs tabular-nums text-fg2">{elapsedText}</span>
+        )}
+        {hasTexts && <FoldChevron open={open} />}
       </button>
-      {open && (
-        <div id={panelId} className="flex flex-col gap-2 border-t border-border-soft px-3 py-2">
-          <ToolDetailBlock label="输入" text={tool.input} placeholder="（无输入）" />
-          <div className="min-w-0">
-            <div className="mb-1 text-xs font-medium text-muted">输出</div>
-            <TerminalOutput
-              text={tool.output ?? ""}
-              placeholder={
-                tool.status === "running"
-                  ? "运行中，暂无输出"
-                  : tool.status === "stopped"
-                    ? "已停止，暂无输出"
-                    : "（无输出）"
-              }
-              failed={tool.status === "error"}
-            />
+      {open && hasTexts && (
+        <div id={panelId} className="mb-1 mt-0.5 rounded-2xl px-2 py-2">
+          <div
+            ref={bodyRef}
+            onScroll={handleScroll}
+            className="max-h-[96px] overflow-y-auto break-words text-xs font-normal leading-[1.65] text-muted"
+          >
+            <Markdown source={source} />
           </div>
         </div>
       )}
@@ -700,13 +833,229 @@ function ToolRow({
   );
 }
 
-function ToolDetailBlock({ label, text, placeholder }: { label: string; text: string; placeholder: string }) {
+const KIND_ICON: Record<ToolKind, IconName> = {
+  read: "file-text",
+  write: "file-plus",
+  edit: "file-pen",
+  delete: "trash",
+  search: "search",
+  exec: "terminal",
+  image: "image",
+  other: "wrench",
+};
+
+const FILE_VERB: Partial<Record<ToolKind, string>> = {
+  read: "读取",
+  write: "新建",
+  edit: "改写",
+  delete: "删除",
+};
+
+function FailBadge() {
+  return <span className="flex-none whitespace-nowrap text-xs font-semibold text-danger">失败</span>;
+}
+
+function RowMeta({ children }: { children: ReactNode }) {
+  return <span className="flex-none whitespace-nowrap font-mono text-xs tabular-nums text-fg2">{children}</span>;
+}
+
+function DeltaStat({ delta }: { delta: ToolDelta }) {
   return (
-    <div className="min-w-0">
-      <div className="mb-1 text-xs font-medium text-muted">{label}</div>
-      <pre className="m-0 max-h-[240px] overflow-auto whitespace-pre-wrap break-words rounded bg-surface-warm p-2 font-mono text-xs leading-[1.5] text-fg2">
-        {text || placeholder}
-      </pre>
+    <span className="mr-auto flex-none whitespace-nowrap font-mono text-xs tabular-nums text-fg2">
+      <span>+{delta.added}</span>
+      <span className="ml-1.5">−{delta.removed}</span>
+    </span>
+  );
+}
+
+/**
+ * 工具调用行：行首类别图标 / 状态记号 + 语义动词 + 文件名或命令。
+ * 文件行显示动词、文件名、改动量与耗时；命令行走可折叠块，展开是命令行与终端输出；
+ * 失败有原文时可展开看原因。行首是类别图标，不做成可点击按钮（没有文件查看器）。
+ */
+function ToolRow({ tool, elapsed = null }: { tool: ToolCall; elapsed?: number | null }) {
+  const failed = tool.status === "error";
+  const failText = failed && tool.output?.trim() ? tool.output.trim() : null;
+  const lifecycleOpen = tool.status === "running" || failed;
+  const [open, toggle] = useFoldOpen(lifecycleOpen);
+  const panelId = useId();
+
+  const elapsedText = formatElapsed(elapsed);
+  const elapsedSlot =
+    elapsedText !== null ? (
+      <RowMeta>{elapsedText}</RowMeta>
+    ) : tool.status === "running" ? (
+      <span className="flex-none font-mono text-xs" />
+    ) : null;
+  const hits =
+    tool.kind === "search" && !failed && tool.output
+      ? tool.output.split("\n").filter((line) => line.trim().length > 0).length
+      : null;
+  const failBadge = failed ? <FailBadge /> : null;
+
+  const leading = (
+    <span className={`flex size-4 flex-none items-center justify-center ${failed ? "text-danger" : "text-fg2"}`}>
+      {tool.status === "running" ? (
+        <StatusMark status="running" size={15} />
+      ) : tool.status === "stopped" ? (
+        <StatusMark status="stopped" size={15} />
+      ) : (
+        <Icon name={KIND_ICON[tool.kind] ?? "wrench"} size={15} />
+      )}
+    </span>
+  );
+  const fileCode = tool.file ? (
+    <code className="font-mono text-xs text-fg2" title={tool.file.path}>
+      {elideFileName(tool.file.label)}
+    </code>
+  ) : null;
+  const verb = FILE_VERB[tool.kind];
+  const plainClass = "flex min-w-0 items-center gap-[7px] py-1.5 text-md leading-[1.5] text-fg2";
+
+  // 搜索：显示搜了什么，命中数存在时取代耗时
+  if (tool.kind === "search" && tool.pattern && !failed) {
+    return (
+      <div className={plainClass}>
+        {leading}
+        <span className="min-w-0 flex-1 truncate">
+          搜索{" "}
+          <code className="font-mono text-xs" title={tool.pattern}>
+            {tool.pattern}
+          </code>
+        </span>
+        {hits !== null ? (
+          <span className="flex-none whitespace-nowrap text-xs tabular-nums text-fg2">{hits} 处</span>
+        ) : (
+          elapsedSlot
+        )}
+      </div>
+    );
+  }
+
+  // 文件行：动词 + 文件名；完成态有改动量就显示改动量，否则耗时；进行中两个都显示
+  if (verb && tool.file && !failed) {
+    const delta = tool.delta;
+    const showElapsed = !(tool.status === "done" && delta);
+    return (
+      <div className={plainClass}>
+        {leading}
+        <span
+          className={`flex min-w-0 items-center gap-1 truncate ${delta ? "shrink" : "flex-1"}`}
+          title={tool.file.path}
+        >
+          {verb} {fileCode}
+        </span>
+        {delta && <DeltaStat delta={delta} />}
+        {showElapsed ? elapsedSlot : null}
+      </div>
+    );
+  }
+
+  // 命令能确认动作、但目标是多文件 / glob / 动态变量：保留语义动词，命令摘要按普通文字显示
+  const semanticVerb = tool.kind === "search" ? "搜索" : verb;
+  if (semanticVerb && tool.command && tool.rawTitle && !failed) {
+    return (
+      <div className={plainClass}>
+        {leading}
+        <span className="min-w-0 flex-1 truncate" title={tool.command}>
+          {semanticVerb}{" "}
+          <code className="font-mono text-xs">{tool.title}</code>
+        </span>
+        {tool.kind === "search" && hits !== null ? (
+          <span className="flex-none whitespace-nowrap text-xs tabular-nums text-fg2">{hits} 处</span>
+        ) : (
+          elapsedSlot
+        )}
+      </div>
+    );
+  }
+
+  // 失败的文件行：有报错原文就折叠展开显示原因，原文进正文
+  if (failed && tool.file && verb && failText) {
+    return (
+      <div className="min-w-0">
+        <FoldButton open={open} onToggle={toggle} controls={panelId}>
+          {leading}
+          <span className="flex min-w-0 shrink items-center gap-1 truncate" title={tool.file.path}>
+            {verb} {fileCode}
+          </span>
+          {failBadge}
+          {elapsedSlot}
+          <FoldChevron open={open} />
+        </FoldButton>
+        {open && (
+          <div id={panelId} className="mb-1 ml-1.5 mr-2 mt-0.5">
+            <TerminalOutput text={failText} placeholder="（无输出）" failed />
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // 失败的文件行没有原文：单行，不做展不开的折叠块
+  if (failed && tool.file && verb) {
+    return (
+      <div className={plainClass}>
+        {leading}
+        <span className="flex min-w-0 flex-1 items-center gap-1 truncate" title={tool.file.path}>
+          {verb} {fileCode}
+        </span>
+        {failBadge}
+        {elapsedSlot}
+      </div>
+    );
+  }
+
+  // 命令折叠块：有 description 用人话标题；没有则「执行 <命令>」。
+  // 执行中展开、完成收起、失败展开；用户手动开合优先（useFoldOpen）
+  if (tool.command && (!failed || failText)) {
+    const summaryName = tool.rawTitle ? (
+      <span className="flex min-w-0 shrink items-center gap-1 truncate" title={tool.command}>
+        执行{" "}
+        <code className="font-mono text-xs">{tool.title}</code>
+      </span>
+    ) : (
+      <span className="min-w-0 shrink truncate" title={tool.title}>
+        {tool.title}
+      </span>
+    );
+    return (
+      <div className="min-w-0">
+        <FoldButton open={open} onToggle={toggle} controls={panelId}>
+          {leading}
+          {summaryName}
+          {failBadge}
+          {elapsedSlot}
+          <FoldChevron open={open} />
+        </FoldButton>
+        {open && (
+          <div id={panelId} className="mb-1 ml-1.5 mr-2 mt-0.5 flex flex-col gap-1.5">
+            <div className="max-h-[104px] overflow-y-auto whitespace-pre-wrap break-words rounded bg-fg px-2.5 py-2 font-mono text-xs leading-[1.65] text-[#a3a3a3]">
+              <div style={{ textIndent: "-13px", paddingInlineStart: "13px" }}>
+                <span className="text-meta">$ </span>
+                {tool.command}
+              </div>
+            </div>
+            {tool.output && tool.output.length > 0 ? (
+              <TerminalOutput text={tool.output} placeholder="（无输出）" failed={failed} />
+            ) : null}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // 兜底：按工具名 / 标题原样一行，不硬归类（未知类别使用兜底图标）
+  const prefix = tool.kind === "other" && tool.title !== tool.name ? tool.name : null;
+  return (
+    <div className={plainClass}>
+      {leading}
+      <span className="min-w-0 flex-1 truncate">
+        {prefix && <span className="font-mono text-xs">{prefix} </span>}
+        {tool.rawTitle ? <code className="font-mono text-xs">{tool.title}</code> : tool.title}
+      </span>
+      {failBadge}
+      {elapsedSlot}
     </div>
   );
 }
