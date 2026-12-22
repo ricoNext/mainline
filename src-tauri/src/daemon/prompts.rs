@@ -146,6 +146,30 @@ pub fn system_prompt(mode: ChatMode) -> String {
     }
 }
 
+/// 全局规则的最大字符数（与前端 `CUSTOM_INSTRUCTIONS_MAX` 一致）。
+pub const CUSTOM_INSTRUCTIONS_MAX_CHARS: usize = 5000;
+
+/// 在按模式组装好的系统提示词后追加用户设置的全局规则。
+/// 规则为空或只有空白时不追加；超长内容按字符截断，避免异常输入撑大提示词。
+pub fn system_prompt_with_instructions(mode: ChatMode, instructions: Option<&str>) -> String {
+    let mut prompt = system_prompt(mode);
+    let text: String = instructions
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(CUSTOM_INSTRUCTIONS_MAX_CHARS)
+        .collect();
+    if !text.is_empty() {
+        prompt.push_str("\n\n---\n\n# User Instructions\n\n");
+        prompt.push_str(
+            "The user configured the following global rules in Mainline settings.\
+             Follow them unless they conflict with the turn protocol and response rules above.\n\n",
+        );
+        prompt.push_str(&text);
+    }
+    prompt
+}
+
 /// 把两套模板包写到项目工作区的 `.mainline/templates/<id>/...`。
 /// 每轮原型开始时覆盖写入，保证内容与当前应用版本一致；隐藏目录不会进入产物 diff。
 pub fn stage_templates(workspace: &Path) -> Result<(), String> {
@@ -171,6 +195,29 @@ mod tests {
     #[test]
     fn chat_mode_keeps_the_plain_chat_protocol() {
         assert_eq!(system_prompt(ChatMode::Chat), chat_protocol::SYSTEM_PROMPT);
+    }
+
+    #[test]
+    fn custom_instructions_are_appended_to_both_modes() {
+        let plain = system_prompt_with_instructions(ChatMode::Chat, Some("  始终用中文回答  "));
+        assert!(plain.contains("# User Instructions"));
+        assert!(plain.contains("始终用中文回答"));
+        assert!(plain.starts_with(chat_protocol::SYSTEM_PROMPT));
+
+        let prototype = system_prompt_with_instructions(ChatMode::Prototype, Some("不要使用紫色渐变"));
+        assert!(prototype.contains("Mainline Prototype Core Strategy"));
+        assert!(prototype.contains("不要使用紫色渐变"));
+    }
+
+    #[test]
+    fn blank_or_long_custom_instructions_are_handled() {
+        let blank = system_prompt_with_instructions(ChatMode::Chat, Some("   \n  "));
+        assert_eq!(blank, chat_protocol::SYSTEM_PROMPT);
+
+        let long = "中".repeat(CUSTOM_INSTRUCTIONS_MAX_CHARS + 10);
+        let prompt = system_prompt_with_instructions(ChatMode::Chat, Some(&long));
+        let block = prompt.split("# User Instructions").nth(1).unwrap();
+        assert_eq!(block.matches('中').count(), CUSTOM_INSTRUCTIONS_MAX_CHARS);
     }
 
     #[test]

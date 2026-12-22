@@ -127,4 +127,6 @@ export interface Prefs {
   exportFormat: ExportFmt;
   /** 每个供应商各自记住自己的模型与推理强度 */
   agentSelections: Record<AgentChannel, AgentSelection>;
+  /** 全局规则：附加到每轮系统提示词末尾，普通对话与原型生成都生效 */
+  customInstructions: string;
 }

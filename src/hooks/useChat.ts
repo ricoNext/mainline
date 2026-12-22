@@ -17,6 +17,8 @@ interface UseChatOptions {
   effort?: string;
   /** 发送模式（输入区的「原型」开关）；重试时沿用当前模式 */
   mode?: ChatMode;
+  /** 全局规则：附加到系统提示词末尾 */
+  instructions?: string;
   /** 请求失败时的回调（由上层决定如何提示用户） */
   onError?: (error: unknown) => void;
   /**
@@ -56,6 +58,7 @@ export function useChat({
   model,
   effort,
   mode = "chat",
+  instructions = "",
   onError,
   onRunChange,
   onArtifacts,
@@ -487,7 +490,7 @@ export function useChat({
       try {
         const res = await requestChat(
           text,
-          { projectId: pid, agent, model, effort, retry, attachments, mode },
+          { projectId: pid, agent, model, effort, retry, attachments, mode, instructions },
           turn.handle,
         );
         console.log("[chat] agent 返回：", res);
@@ -521,6 +524,7 @@ export function useChat({
       model,
       effort,
       mode,
+      instructions,
       append,
       appendError,
       markRetryStart,

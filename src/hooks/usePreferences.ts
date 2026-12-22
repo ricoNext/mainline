@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AGENT_CHANNELS, DEFAULT_PREFS, PALETTES } from "../data";
+import { AGENT_CHANNELS, CUSTOM_INSTRUCTIONS_MAX, DEFAULT_PREFS, PALETTES } from "../data";
 import type { PaletteKey, Prefs } from "../types";
 
 const STORAGE_KEY = "mainline.prefs";
@@ -24,11 +24,26 @@ function loadPrefs(): Prefs {
     if (!raw) return DEFAULT_PREFS;
     const saved = JSON.parse(raw) as Partial<Prefs>;
     const agent = AGENT_CHANNELS.some((c) => c.key === saved.agent) ? saved.agent! : DEFAULT_PREFS.agent;
+    const palette = saved.palette && saved.palette in PALETTES ? saved.palette : DEFAULT_PREFS.palette;
+    const exportFormat =
+      saved.exportFormat === "html" || saved.exportFormat === "png" || saved.exportFormat === "pdf"
+        ? saved.exportFormat
+        : DEFAULT_PREFS.exportFormat;
+    const customInstructions =
+      typeof saved.customInstructions === "string"
+        ? saved.customInstructions.slice(0, CUSTOM_INSTRUCTIONS_MAX)
+        : DEFAULT_PREFS.customInstructions;
     return {
       ...DEFAULT_PREFS,
       ...saved,
       agent,
-      agentSelections: { ...DEFAULT_PREFS.agentSelections, ...saved.agentSelections },
+      palette,
+      exportFormat,
+      customInstructions,
+      agentSelections: {
+        ...DEFAULT_PREFS.agentSelections,
+        ...saved.agentSelections,
+      },
     };
   } catch {
     return DEFAULT_PREFS;

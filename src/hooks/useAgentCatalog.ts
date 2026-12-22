@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { agentCatalog } from "../daemon/api";
 import { CHOICE_DEFAULT } from "../data";
 import type { AgentCatalog, AgentChannel, AgentSelection } from "../types";
@@ -11,12 +11,20 @@ type CatalogEntry = AgentCatalog | "error";
  * 读取某个渠道的模型 / 推理强度目录。
  * 每个渠道只读取一次（CLI 的 --help 约 1 秒），之后从缓存返回；读取失败时状态为 error，界面只保留「默认」。
  */
-export function useAgentCatalog(agent: AgentChannel): { catalog: AgentCatalog | null; status: CatalogStatus } {
+export function useAgentCatalog(
+  agent: AgentChannel,
+  enabled = true,
+): {
+  catalog: AgentCatalog | null;
+  status: CatalogStatus;
+  /** 丢弃缓存并重新读取该渠道目录（设置页的「重新读取」） */
+  reload: () => void;
+} {
   const [entries, setEntries] = useState<Partial<Record<AgentChannel, CatalogEntry>>>({});
   const entry = entries[agent];
 
   useEffect(() => {
-    if (entry) return;
+    if (!enabled || entry) return;
     let cancelled = false;
     agentCatalog(agent)
       .then((next) => {
@@ -29,11 +37,20 @@ export function useAgentCatalog(agent: AgentChannel): { catalog: AgentCatalog | 
     return () => {
       cancelled = true;
     };
-  }, [agent, entry]);
+  }, [agent, entry, enabled]);
 
-  if (!entry) return { catalog: null, status: "loading" };
-  if (entry === "error") return { catalog: null, status: "error" };
-  return { catalog: entry, status: "ready" };
+  const reload = useCallback(() => {
+    setEntries((prev) => {
+      if (!(agent in prev)) return prev;
+      const next = { ...prev };
+      delete next[agent];
+      return next;
+    });
+  }, [agent]);
+
+  if (!entry) return { catalog: null, status: "loading", reload };
+  if (entry === "error") return { catalog: null, status: "error", reload };
+  return { catalog: entry, status: "ready", reload };
 }
 
 /**

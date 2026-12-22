@@ -11,7 +11,7 @@ import { COLUMN_LIMITS, defaultSidebarWidth, useColumnWidths } from "../../hooks
 import { usePreferences } from "../../hooks/usePreferences";
 import { useProjects } from "../../hooks/useProjects";
 import { useToast } from "../../hooks/useToast";
-import type { ChatAttachment, ChatMode, Prefs, ProjectKind } from "../../types";
+import type { ChatAttachment, ChatMode, ProjectKind } from "../../types";
 import { CanvasPanel } from "./canvas/CanvasPanel";
 import { ColumnDivider } from "./ColumnDivider";
 import { ChatPane } from "./chat/ChatPane";
@@ -69,6 +69,7 @@ export function Workspace() {
     model: selection.model,
     effort: selection.effort,
     mode: chatMode,
+    instructions: prefs.customInstructions,
     onError: () => toast.show("请求 daemon 失败"),
     onArtifacts: (projectId) => {
       setArtifactRevisions((prev) => ({ ...prev, [projectId]: (prev[projectId] ?? 0) + 1 }));
@@ -304,11 +305,6 @@ export function Workspace() {
     if (wasDraft) toast.show(`已生成：${name}`);
   };
 
-  const handleSaveSettings = (next: Prefs) => {
-    savePrefs(next);
-    toast.show("已保存偏好设置");
-  };
-
   return (
     <div
       role="application"
@@ -365,7 +361,7 @@ export function Workspace() {
                 onRename={handleRename}
                 onDuplicate={handleDuplicate}
                 onDelete={handleDelete}
-                footer={<AccountEntry prefs={prefs} onSave={handleSaveSettings} />}
+                footer={<AccountEntry prefs={prefs} onChange={savePrefs} />}
               />
             </div>
             {!sidebarOverlay && (

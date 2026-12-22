@@ -21,11 +21,13 @@ interface DialogShellProps {
   open: boolean;
   onClose: () => void;
   labelledBy: string;
+  /** default：常规表单弹窗；wide：设置等两栏弹窗 */
+  size?: "default" | "wide";
   children: ReactNode;
 }
 
 /** 原生 <dialog> 的封装：根据 open 打开 / 关闭，并把关闭事件回传给调用方 */
-export function DialogShell({ open, onClose, labelledBy, children }: DialogShellProps) {
+export function DialogShell({ open, onClose, labelledBy, size = "default", children }: DialogShellProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -59,7 +61,11 @@ export function DialogShell({ open, onClose, labelledBy, children }: DialogShell
       onClick={(e) => {
         if (e.target === e.currentTarget) onCloseRef.current();
       }}
-      className="m-auto max-h-[min(720px,calc(100vh-32px))] w-[min(460px,calc(100vw-32px))] overflow-hidden rounded-[14px] border border-border bg-white p-0 text-fg shadow-deep backdrop:bg-[rgba(16,24,40,0.36)]"
+      className={`m-auto overflow-hidden rounded-[14px] border border-border bg-white p-0 text-fg shadow-deep backdrop:bg-[rgba(16,24,40,0.36)] ${
+        size === "wide"
+          ? "h-[min(680px,calc(100vh-48px))] w-[min(920px,calc(100vw-48px))]"
+          : "max-h-[min(720px,calc(100vh-32px))] w-[min(460px,calc(100vw-32px))]"
+      }`}
     >
       {children}
     </dialog>

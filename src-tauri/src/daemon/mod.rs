@@ -158,6 +158,7 @@ pub async fn chat(
     retry: Option<bool>,
     attachments: Option<Vec<attachments::Attachment>>,
     mode: Option<String>,
+    instructions: Option<String>,
 ) -> Result<Value, String> {
     let message = message.trim();
     let retry = retry.unwrap_or(false);
@@ -278,8 +279,9 @@ pub async fn chat(
 
     let saw_text = AtomicBool::new(false);
     let recorded = Mutex::new(Vec::<StoredEvent>::new());
-    // 稳定的系统提示词：普通对话只用 UI 协议；原型模式追加裁剪资产、模板指引与 Craft 规则
-    let system_prompt = prompts::system_prompt(mode);
+    // 稳定的系统提示词：普通对话只用 UI 协议；原型模式追加裁剪资产、模板指引与 Craft 规则；
+    // 用户设置的全局规则（来自设置弹窗）追加在末尾
+    let system_prompt = prompts::system_prompt_with_instructions(mode, instructions.as_deref());
     // 本轮的完成标记 key：每轮不同，用来区分正文里真正的标记
     let turn_key = chat_protocol::new_turn_key();
     // 原型规划轮的生产就绪标记 key（普通对话不需要）

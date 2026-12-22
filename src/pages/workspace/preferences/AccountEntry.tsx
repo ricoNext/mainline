@@ -1,14 +1,15 @@
 import { useState } from "react";
 import type { Prefs } from "../../../types";
+import { Icon } from "../../../icons";
 import { SettingsDialog } from "./SettingsDialog";
 
 interface AccountEntryProps {
   prefs: Prefs;
-  onSave: (next: Prefs) => void;
+  onChange: (next: Prefs) => void;
 }
 
-/** 账户入口：自己管理设置弹窗的开关，保存后交给页面处理 */
-export function AccountEntry({ prefs, onSave }: AccountEntryProps) {
+/** 账户入口：自己管理设置弹窗的开关；设置修改即时保存后交给页面处理 */
+export function AccountEntry({ prefs, onChange }: AccountEntryProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   return (
@@ -16,9 +17,9 @@ export function AccountEntry({ prefs, onSave }: AccountEntryProps) {
       <button
         type="button"
         onClick={() => setSettingsOpen(true)}
-        title="偏好设置"
-        aria-label="打开偏好设置"
-        className="flex items-center gap-2 border-t border-border-soft pt-3 text-left"
+        title="打开设置"
+        aria-label="打开设置"
+        className="flex w-full items-center gap-2 rounded-lg border-0 bg-transparent px-1 py-1.5 text-left transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm focus-visible:bg-surface-warm focus-visible:outline-none"
       >
         <span
           aria-hidden="true"
@@ -27,16 +28,16 @@ export function AccountEntry({ prefs, onSave }: AccountEntryProps) {
           R
         </span>
         <span className="text-md font-medium text-fg2">ricolee</span>
+        <span className="ml-auto flex-none text-meta">
+          <Icon name="settings" size={15} />
+        </span>
       </button>
 
       <SettingsDialog
         open={settingsOpen}
         prefs={prefs}
+        onChange={onChange}
         onClose={() => setSettingsOpen(false)}
-        onSave={(next) => {
-          onSave(next);
-          setSettingsOpen(false);
-        }}
       />
     </>
   );

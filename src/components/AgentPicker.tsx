@@ -152,7 +152,7 @@ const PROVIDER_LOGOS: Record<AgentChannel, string> = {
   codebuddy: codebuddyLogo,
 };
 
-function ProviderLogo({ agent, size = 16 }: { agent: AgentChannel; size?: number }) {
+export function ProviderLogo({ agent, size = 16 }: { agent: AgentChannel; size?: number }) {
   return (
     <img
       src={PROVIDER_LOGOS[agent]}

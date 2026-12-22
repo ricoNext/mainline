@@ -89,6 +89,9 @@ export const CHOICE_DEFAULT = "default";
 
 const DEFAULT_SELECTION: AgentSelection = { model: CHOICE_DEFAULT, effort: CHOICE_DEFAULT };
 
+/** 全局规则的最大长度（与后端截断长度一致） */
+export const CUSTOM_INSTRUCTIONS_MAX = 5000;
+
 export const DEFAULT_PREFS: Prefs = {
   agent: "claude",
   palette: "blue",
@@ -97,6 +100,7 @@ export const DEFAULT_PREFS: Prefs = {
     claude: DEFAULT_SELECTION,
     codebuddy: DEFAULT_SELECTION,
   },
+  customInstructions: "",
 };
 
 export interface DeviceMeta {
