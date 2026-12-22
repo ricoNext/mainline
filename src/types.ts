@@ -13,9 +13,13 @@ export interface Project {
   kind: ProjectKind;
   generated: boolean;
   device: Device;
+  /** 项目类型：普通对话或原型项目；首轮发送时按发送模式确定，之后不随发送模式改变 */
+  mode: ChatMode;
   /** 最后更新时间（毫秒时间戳），展示时再换算为相对时间 */
   updatedAt: number;
   draft?: boolean;
+  /** 是否有进行中的回合（侧栏据此显示「生成中」；切换项目不会中断运行） */
+  running?: boolean;
   /** 本地工作目录（绝对路径）：agent 经 `--add-dir` 读取，项目内所有对话共享 */
   linkedDirs: string[];
 }
@@ -28,6 +32,8 @@ export interface ToolCall {
   summary: string;
   /** 展开详情中的完整输入（格式化 JSON） */
   input: string;
+  /** 本步写入 HTML 的最后一段可见文字：构建预览的焦点光标据此定位（没有则为 null） */
+  anchor?: string | null;
   /** 工具输出，运行中时为 undefined */
   output?: string;
   /** stopped：回合被停止时仍未结束的工具（中性显示，不是失败） */
@@ -58,6 +64,10 @@ export interface ChatMessage {
   thinking?: string;
   /** 存在时为执行过程中的文字叙述（完成标记之前的文字）：收进执行壳，不显示为气泡 */
   narration?: boolean;
+  /** 原型两轮机制：规划轮的可读结论（固定为气泡，后续生产轮的过程叙述不会折叠它） */
+  plan?: boolean;
+  /** 原型两轮机制：生产轮开始的分界标记（空文本，仅用于渲染分隔与阶段提示） */
+  phase?: "production";
   /**
    * 存在时此消息渲染为错误卡片：本轮运行失败的原因。
    * retryable 表示可以重试（失败的回合已记录在库中，重试沿用同一条用户消息）

@@ -8,10 +8,12 @@ interface DeviceSwitcherProps {
   /** 变化时收起菜单（项目 / 设备 / 视图模式变化） */
   resetKey: string;
   onSelect: (device: Device) => void;
+  /** 草稿项目（尚未生成完成）不支持切换设备 */
+  disabled?: boolean;
 }
 
 /** 设备下拉：自己管理展开状态、外部点击收起与键盘导航 */
-export function DeviceSwitcher({ device, resetKey, onSelect }: DeviceSwitcherProps) {
+export function DeviceSwitcher({ device, resetKey, onSelect, disabled = false }: DeviceSwitcherProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const pickRef = useRef<HTMLButtonElement>(null);
@@ -67,9 +69,10 @@ export function DeviceSwitcher({ device, resetKey, onSelect }: DeviceSwitcherPro
         aria-haspopup="listbox"
         aria-expanded={menuOpen}
         aria-controls="deviceMenu"
-        title="切换设备"
+        disabled={disabled}
+        title={disabled ? "生成完成后可切换设备" : "切换设备"}
         onClick={() => setMenuOpen((v) => !v)}
-        className={`inline-flex h-[30px] flex-none items-center gap-1.5 rounded-lg border-0 px-1.5 text-md font-medium text-fg2 transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm ${
+        className={`inline-flex h-[30px] flex-none items-center gap-1.5 rounded-lg border-0 px-1.5 text-md font-medium text-fg2 transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent ${
           menuOpen ? "bg-surface-warm" : "bg-transparent"
         }`}
       >

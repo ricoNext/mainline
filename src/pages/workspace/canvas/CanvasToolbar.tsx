@@ -21,6 +21,11 @@ interface CanvasToolbarProps {
   onRefresh: () => void;
   onShare: () => void;
   onExport: () => void;
+  /** 本轮写出了 HTML 且仍在生成：显示构建预览开关（与 OpenDesign 的预览开关一致） */
+  buildingAvailable?: boolean;
+  /** 构建预览是否开启（关闭时回到普通实时预览） */
+  buildingPreview?: boolean;
+  onBuildingPreviewChange?: (on: boolean) => void;
 }
 
 /** 画布顶部工具栏：纯展示，状态与回调都由 CanvasPanel 传入 */
@@ -32,6 +37,9 @@ export function CanvasToolbar({
   onRefresh,
   onShare,
   onExport,
+  buildingAvailable = false,
+  buildingPreview = true,
+  onBuildingPreviewChange,
 }: CanvasToolbarProps) {
   return (
     <div className="flex flex-none flex-col gap-1.5 border-b border-border-soft bg-white px-4 pb-3 pt-2.5 max-[760px]:gap-1 max-[760px]:px-3 max-[760px]:pb-2.5 max-[760px]:pt-2">
@@ -68,8 +76,33 @@ export function CanvasToolbar({
         </button>
       </div>
 
-      {/* 第二行：刷新 / 预览|代码 / 设备 / 工具 / 缩放 */}
+      {/* 第二行：生成预览开关 / 刷新 / 预览|代码 / 设备 / 工具 / 缩放 */}
       <div className={toolbarRow}>
+        {buildingAvailable ? (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={buildingPreview}
+            data-testid="canvas-build-preview-toggle"
+            title="查看正在生成的原型"
+            onClick={() => onBuildingPreviewChange?.(!buildingPreview)}
+            className="inline-flex h-[30px] flex-none items-center gap-2 rounded-full border-0 bg-transparent px-2 text-sm font-semibold leading-none whitespace-nowrap text-muted transition-[background-color,color] duration-[140ms] ease-out hover:bg-surface-warm hover:text-fg"
+          >
+            <span
+              aria-hidden="true"
+              className={`relative h-5 w-9 flex-none rounded-full transition-colors duration-200 ${
+                buildingPreview ? "bg-accent" : "bg-[#dfe3e8]"
+              }`}
+            >
+              <span
+                className={`absolute left-[3px] top-[3px] size-3.5 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.28)] transition-transform duration-200 ${
+                  buildingPreview ? "translate-x-4" : ""
+                }`}
+              />
+            </span>
+            <span className={buildingPreview ? "text-fg" : undefined}>生成预览</span>
+          </button>
+        ) : null}
         <button type="button" className={tbGhost} aria-label="刷新预览" title="刷新预览" onClick={onRefresh}>
           <Icon name="refresh" size={16} />
         </button>
@@ -101,6 +134,7 @@ export function CanvasToolbar({
           device={project.device}
           resetKey={`${project.id}|${project.device}|${project.kind}|${mode}`}
           onSelect={onSelectDevice}
+          disabled={project.draft === true}
         />
 
         <span className="flex-1" aria-hidden="true" />

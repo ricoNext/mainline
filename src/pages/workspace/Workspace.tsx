@@ -1,20 +1,37 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { Toast } from "../../components/Toast";
 import { detectKind, makeProjectName } from "../../data";
+import { Icon } from "../../icons";
 import type { AgentControl } from "../../components/AgentPicker";
 import { useAgentCatalog, resolveSelection } from "../../hooks/useAgentCatalog";
 import { useChat } from "../../hooks/useChat";
-import { useColumnWidths, useMediaQuery } from "../../hooks/useColumnWidths";
+import { COLUMN_LIMITS, defaultSidebarWidth, useColumnWidths, useMediaQuery } from "../../hooks/useColumnWidths";
 import { usePreferences } from "../../hooks/usePreferences";
 import { useProjects } from "../../hooks/useProjects";
 import { useToast } from "../../hooks/useToast";
-import type { ChatAttachment, ChatMode, Prefs } from "../../types";
+import type { ChatAttachment, ChatMode, Prefs, ProjectKind } from "../../types";
 import { CanvasPanel } from "./canvas/CanvasPanel";
 import { ColumnDivider } from "./ColumnDivider";
 import { ChatPane } from "./chat/ChatPane";
 import type { WorkingDirControl } from "./chat/WorkingDirPicker";
 import { AccountEntry } from "./preferences/AccountEntry";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
+
+/**
+ * 窗口宽度不超过该值时自动隐藏左侧项目栏（对齐 OpenDesign 的 1080px 自动收起策略），
+ * 窗口加宽后自动恢复；栏内已保存的宽度不受影响。
+ */
+const SIDEBAR_AUTO_HIDE_WIDTH = 1080;
+
+/** macOS 的 Tauri 窗口使用叠加标题栏，顶部栏需要为红绿灯按钮让出空间 */
+const IS_MAC_TAURI = (() => {
+  try {
+    return isTauri() && typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
+  } catch {
+    return false;
+  }
+})();
 
 /**
  * 工作区页面：唯一的状态汇聚点，只持有被多个功能共享的数据：
@@ -35,6 +52,15 @@ export function Workspace() {
 
   // 发送模式：输入区的「原型」开关，欢迎区与对话区共用同一份状态
   const [chatMode, setChatMode] = useState<ChatMode>("chat");
+  // 切换项目时，发送模式对齐该项目的类型（原型项目默认原型模式，普通对话项目默认普通对话）；
+  // 同一项目内用户仍可手动切换，切换不会改动项目类型
+  const activeProjectMode = projects.current?.mode;
+  useEffect(() => {
+    setChatMode(activeProjectMode ?? "chat");
+  }, [projects.activeId, activeProjectMode]);
+
+  // 产物版本：每个项目在一轮结束且有文件新增或改动时递增，画布据此重新加载原型
+  const [artifactRevisions, setArtifactRevisions] = useState<Record<string, number>>({});
 
   const chat = useChat({
     activeProjectId: projects.current?.id ?? null,
@@ -43,6 +69,13 @@ export function Workspace() {
     effort: selection.effort,
     mode: chatMode,
     onError: () => toast.show("请求 daemon 失败"),
+    onArtifacts: (projectId) => {
+      setArtifactRevisions((prev) => ({ ...prev, [projectId]: (prev[projectId] ?? 0) + 1 }));
+    },
+    // 运行开始 / 结束（含重新接入进行中的回合）后刷新项目列表的「生成中」标记
+    onRunChange: () => {
+      void projects.syncRunning();
+    },
   });
 
   // 工作目录：属于当前项目，项目内所有对话共享；后端校验，失败由选择器提示
@@ -84,21 +117,73 @@ export function Workspace() {
   const sidebarFixed = !stacked && columns.widths.sidebar !== null;
   const chatFixed = !stacked && columns.widths.chat !== null;
 
-  // 策略：生成中禁止切换 / 新建项目
+  // 监听整行实际宽度：空间不足以同时容纳项目栏、对话栏最小宽度与画布栏最小宽度时，直接隐藏左侧项目栏
+  const [rowWidth, setRowWidth] = useState(0);
+  useEffect(() => {
+    const row = rowRef.current;
+    if (!row) return;
+    const update = () => setRowWidth(row.getBoundingClientRect().width);
+    update();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    observer?.observe(row);
+    window.addEventListener("resize", update);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, []);
+  const sidebarWidth = sidebarFixed
+    ? (columns.widths.sidebar ?? COLUMN_LIMITS.sidebarMin)
+    : defaultSidebarWidth(rowWidth);
+  // 普通对话项目没有原型画布：不渲染中间分隔线与画布栏，对话栏占满剩余宽度
+  const showCanvas = current !== null && current.mode === "prototype";
+
+  // 窗口过窄或剩余空间不足时自动隐藏；拖窄到收起阈值或点顶部按钮时手动隐藏
+  // 普通对话项目没有画布栏，不要求给画布留出最小宽度
+  const canvasNeed = showCanvas ? COLUMN_LIMITS.canvasMin : 0;
+  const sidebarAutoHidden =
+    !stacked &&
+    rowWidth > 0 &&
+    (rowWidth <= SIDEBAR_AUTO_HIDE_WIDTH ||
+      rowWidth + 1 < sidebarWidth + COLUMN_LIMITS.chatMin + canvasNeed + 2);
+  // 顶部按钮可在窄窗口把自动隐藏的项目栏临时展开；回到宽窗口后清除该临时状态
+  const [sidebarForcedOpen, setSidebarForcedOpen] = useState(false);
+  useEffect(() => {
+    if (!sidebarAutoHidden) setSidebarForcedOpen(false);
+  }, [sidebarAutoHidden]);
+  const hideSidebar = columns.sidebarCollapsed || (sidebarAutoHidden && !sidebarForcedOpen);
+  const toggleSidebar = () => {
+    if (hideSidebar) {
+      columns.expandSidebar();
+      if (sidebarAutoHidden) setSidebarForcedOpen(true);
+    } else {
+      columns.collapseSidebar();
+      setSidebarForcedOpen(false);
+    }
+  };
+
+  // 对话栏最小宽度：不被压缩到输入框工具栏放不下；窄屏堆叠时恢复自适应
+  const chatColumnStyle = stacked
+    ? undefined
+    : chatFixed
+      ? {
+          flex: `0 0 ${Math.max(columns.widths.chat ?? COLUMN_LIMITS.chatMin, COLUMN_LIMITS.chatMin)}px`,
+          minWidth: COLUMN_LIMITS.chatMin,
+        }
+      : { minWidth: COLUMN_LIMITS.chatMin };
+
+  // 生成期间允许切换项目：运行在后端按项目隔离，切走的项目会在后台继续输出（与 OpenDesign 一致）
   const handleSelect = (id: string) => {
-    if (chat.busy) return;
     projects.select(id);
   };
 
   // 新建：只进入欢迎区，不写库；项目在第一次发送时才创建（与 OpenDesign 一致）
   const handleCreate = () => {
-    if (chat.busy) return;
     projects.startNew();
   };
 
-  // 项目更多操作：生成中禁用（与切换、新建的策略一致）
+  // 项目更多操作：生成中不再禁用（删除正在生成的项目时后端会先取消其运行）
   const handleRename = async (id: string, name: string) => {
-    if (chat.busy) return;
     try {
       if (await projects.rename(id, name)) toast.show("已重命名");
     } catch (err) {
@@ -108,7 +193,6 @@ export function Workspace() {
   };
 
   const handleDuplicate = async (id: string) => {
-    if (chat.busy) return;
     try {
       const copy = await projects.duplicate(id);
       toast.show(`已复制为「${copy.name}」`);
@@ -119,7 +203,6 @@ export function Workspace() {
   };
 
   const handleDelete = async (id: string) => {
-    if (chat.busy) return;
     const name = projects.projects.find((p) => p.id === id)?.name ?? "";
     try {
       await projects.remove(id);
@@ -137,7 +220,8 @@ export function Workspace() {
     const wasDraft = !!current?.draft;
     // 只发附件时，项目名以附件名为依据
     const basis = text || attachments.map((item) => item.name).join(" ");
-    const kind = detectKind(basis);
+    // 普通对话项目不做原型类型识别，避免被归成移动端/幻灯片而误入原型预览
+    const kind: ProjectKind = current?.mode === "prototype" ? detectKind(basis) : "landing";
     const name = makeProjectName(basis, kind);
     const ok = await chat.send(text, { attachments });
     if (!ok) return false;
@@ -154,12 +238,13 @@ export function Workspace() {
   ): Promise<boolean> => {
     if (chat.busy) return false;
     const basis = text || attachmentNames.join(" ");
-    const kind = detectKind(basis);
+    // 项目类型由首次发送时的发送模式决定：普通对话项目不做原型类型识别
+    const kind: ProjectKind = chatMode === "prototype" ? detectKind(basis) : "landing";
     const name = makeProjectName(basis, kind);
 
     let project;
     try {
-      project = await projects.createDraft(name);
+      project = await projects.createDraft(name, chatMode);
     } catch (err) {
       console.error("[projects] 新建项目失败：", err);
       toast.show("新建项目失败");
@@ -188,13 +273,18 @@ export function Workspace() {
     return true;
   };
 
+  // 澄清问题表单提交：答案作为下一条用户消息走现有发送链路，不改项目名称与状态
+  const handleFormSubmit = async (text: string): Promise<boolean> => {
+    return await chat.send(text, { attachments: [] });
+  };
+
   // 重试：沿用上一条用户消息；成功后与首轮一样，草稿项目按这条内容命名并转为已生成
   const handleRetry = async () => {
     const id = current?.id;
     const user = [...chat.messages].reverse().find((m) => m.role === "user");
     if (!id || !user) return;
     const wasDraft = !!current?.draft;
-    const kind = detectKind(user.text);
+    const kind: ProjectKind = current?.mode === "prototype" ? detectKind(user.text) : "landing";
     const name = makeProjectName(user.text, kind);
     const ok = await chat.retry();
     if (!ok) return;
@@ -213,39 +303,63 @@ export function Workspace() {
       aria-label="Mainline：AI 设计工作台"
       className="flex h-full w-full flex-col overflow-hidden bg-white"
     >
-      <div ref={rowRef} className="flex min-h-0 flex-[1_1_0px] max-[760px]:flex-col">
-        {/* 默认宽度与未拖动前的布局一致；拖动后改用保存的像素宽度（窄屏堆叠时不生效） */}
-        <div
-          data-column="sidebar"
-          style={sidebarFixed ? { width: columns.widths.sidebar ?? undefined } : undefined}
-          className={
-            sidebarFixed
-              ? "flex min-w-0 flex-none"
-              : "flex w-[268px] min-w-0 flex-none max-[1120px]:w-[232px] max-[760px]:w-full"
-          }
+      <header
+        data-tauri-drag-region
+        className={`flex h-11 flex-none select-none items-center gap-1.5 border-b border-border-soft bg-white pr-3 ${
+          IS_MAC_TAURI ? "pl-[78px]" : "pl-3"
+        }`}
+      >
+        <span data-tauri-drag-region className="text-[15px] font-bold tracking-[-.015em] text-fg">
+          Mainline
+        </span>
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          aria-label={hideSidebar ? "展开项目列表" : "收起项目列表"}
+          aria-expanded={!hideSidebar}
+          title={hideSidebar ? "展开项目列表" : "收起项目列表"}
+          className="inline-flex h-7 w-7 flex-none items-center justify-center rounded-md border-0 bg-transparent p-0 text-fg2 transition-[background-color,color] duration-[180ms] ease-out hover:bg-surface-warm hover:text-fg focus-visible:bg-surface-warm focus-visible:outline-none"
         >
-          <ProjectSidebar
-            projects={projects.projects}
-            activeId={projects.activeId}
-            onSelect={handleSelect}
-            onCreate={handleCreate}
-            onRename={handleRename}
-            onDuplicate={handleDuplicate}
-            onDelete={handleDelete}
-            actionsDisabled={chat.busy}
-            footer={<AccountEntry prefs={prefs} onSave={handleSaveSettings} />}
-          />
-        </div>
-        <ColumnDivider
-          kind="sidebar"
-          label="调整项目栏宽度"
-          active={columns.dragging === "sidebar"}
-          handlers={columns.handlersFor("sidebar")}
-        />
+          <Icon name="layout" size={16} />
+        </button>
+      </header>
+      <div ref={rowRef} className="flex min-h-0 flex-[1_1_0px] max-[760px]:flex-col">
+        {/* 默认宽度与未拖动前的布局一致；拖动后改用保存的像素宽度（窄屏堆叠时不生效）；隐藏时整栏不展示 */}
+        {!hideSidebar && (
+          <>
+            <div
+              data-column="sidebar"
+              style={sidebarFixed ? { width: columns.widths.sidebar ?? undefined } : undefined}
+              className={
+                sidebarFixed
+                  ? "flex min-w-0 flex-none"
+                  : "flex w-[268px] min-w-0 flex-none max-[1120px]:w-[232px] max-[760px]:w-full"
+              }
+            >
+              <ProjectSidebar
+                projects={projects.projects}
+                activeId={projects.activeId}
+                runningProjectIds={chat.runningIds}
+                onSelect={handleSelect}
+                onCreate={handleCreate}
+                onRename={handleRename}
+                onDuplicate={handleDuplicate}
+                onDelete={handleDelete}
+                footer={<AccountEntry prefs={prefs} onSave={handleSaveSettings} />}
+              />
+            </div>
+            <ColumnDivider
+              kind="sidebar"
+              label="调整项目栏宽度"
+              active={columns.dragging === "sidebar"}
+              handlers={columns.handlersFor("sidebar")}
+            />
+          </>
+        )}
         <div
           data-column="chat"
-          style={chatFixed ? { flex: `0 0 ${columns.widths.chat}px` } : undefined}
-          className={chatFixed ? "flex min-w-0 flex-none" : "flex min-w-0 flex-[1_1_0px]"}
+          style={showCanvas ? chatColumnStyle : undefined}
+          className={chatFixed && showCanvas ? "flex min-w-0 flex-none" : "flex min-w-0 flex-[1_1_0px]"}
         >
           <ChatPane
             projectId={current?.id ?? null}
@@ -260,6 +374,7 @@ export function Workspace() {
             onStartProject={handleStartProject}
             onStop={chat.stop}
             onRetry={handleRetry}
+            onSubmitQuestionForm={handleFormSubmit}
             notify={toast.show}
             agentControl={agentControl}
             workingDir={workingDir}
@@ -267,18 +382,26 @@ export function Workspace() {
             onChatModeChange={setChatMode}
             />
           </div>
-        <ColumnDivider
-          kind="canvas"
-          label="调整对话栏宽度"
-          active={columns.dragging === "canvas"}
-          handlers={columns.handlersFor("canvas")}
-        />
-        <CanvasPanel
-          project={projects.current}
-          prefs={prefs}
-          onSelectDevice={projects.setDevice}
-          notify={toast.show}
-        />
+        {showCanvas && (
+          <>
+            <ColumnDivider
+              kind="canvas"
+              label="调整对话栏宽度"
+              active={columns.dragging === "canvas"}
+              handlers={columns.handlersFor("canvas")}
+            />
+            <CanvasPanel
+              project={projects.current}
+              prefs={prefs}
+              onSelectDevice={projects.setDevice}
+              notify={toast.show}
+              artifactRevision={artifactRevisions[projects.current?.id ?? ""] ?? 0}
+              running={!!projects.current && chat.runningIds.has(projects.current.id)}
+              messages={chat.messages}
+              prototypeFlow={chatMode === "prototype"}
+            />
+          </>
+        )}
       </div>
       <Toast message={toast.message} visible={toast.visible} />
     </div>

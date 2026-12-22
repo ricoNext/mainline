@@ -32,6 +32,8 @@ pub fn run() {
             daemon::attachments::import_attachment_paths,
             daemon::attachments::import_attachment_bytes,
             daemon::attachments::attachment_workspace_dir,
+            daemon::prototype::prototype_artifact,
+            daemon::prototype::prototype_source,
             projects::list_projects,
             projects::create_project,
             projects::update_project,

@@ -21,7 +21,9 @@ const ICONS = {
     '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 18h6"/>',
   download: '<path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/>',
   send: '<path d="M4 12 20 4l-7 16-2-6-7-2Z"/>',
+  "arrow-up": '<path d="M12 19V5"/><path d="m5.5 11.5 6.5-6.5 6.5 6.5"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  "stop-fill": '<rect x="7" y="7" width="10" height="10" rx="2.5" fill="currentColor" stroke="none"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
   check: '<path d="m5 12 4.5 4.5L19 7"/>',
   spark:
@@ -60,17 +62,19 @@ export function Icon({
   name,
   size = 14,
   className = "",
+  strokeWidth = 1.7,
 }: {
   name: IconName;
   size?: number;
   className?: string;
+  strokeWidth?: number;
 }) {
   return (
     <svg
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.7"
+      strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

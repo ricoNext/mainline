@@ -24,7 +24,8 @@ interface AgentPickerProps {
 
 /**
  * 供应商 / 模型 / 推理强度的统一选择器（欢迎区与项目对话输入区共用）。
- * 触发按钮显示当前供应商（若选了具体模型则附带模型名）；弹层向上展开，分三段：供应商 / 模型 / 推理强度。
+ * 触发按钮对齐 OpenDesign：只展示当前供应商的品牌图标（无状态点、模型名与下拉箭头），
+ * 透明度/浅灰圆底仅作 hover 反馈；弹层向上展开，分三段：供应商 / 模型 / 推理强度。
  * 外部点击 / Esc 收起。
  */
 export function AgentPicker({ control, notify }: AgentPickerProps) {
@@ -59,16 +60,11 @@ export function AgentPicker({ control, notify }: AgentPickerProps) {
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`模型供应商：${channel.label}${modelLabel ? `，模型 ${modelLabel}` : ""}`}
-        title="切换模型供应商、模型与推理强度"
+        title={`模型：${channel.label}${modelLabel ? ` · ${modelLabel}` : ""}`}
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-[34px] items-center gap-2 rounded-full bg-surface-warm px-3 text-sm font-medium text-fg2 transition-[background-color] duration-[180ms] ease-out hover:bg-[#eef0f3] hover:text-fg"
+        className="inline-flex h-8 w-8 flex-none items-center justify-center rounded-full border-0 bg-transparent p-0 transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm focus-visible:bg-surface-warm focus-visible:outline-none"
       >
-        <span className="h-2 w-2 flex-none rounded-full bg-success" aria-hidden="true" />
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-fg">
-          <ProviderLogo agent={agent} />
-          {modelLabel && <span className="font-normal text-muted">· {modelLabel}</span>}
-          <Icon name="chevron-down" size={13} className="text-muted" />
-        </span>
+        <ProviderLogo agent={agent} size={20} />
       </button>
 
       {open && (
@@ -156,8 +152,18 @@ const PROVIDER_LOGOS: Record<AgentChannel, string> = {
   codebuddy: codebuddyLogo,
 };
 
-function ProviderLogo({ agent }: { agent: AgentChannel }) {
-  return <img src={PROVIDER_LOGOS[agent]} alt="" aria-hidden="true" width={16} height={16} className="flex-none" />;
+function ProviderLogo({ agent, size = 16 }: { agent: AgentChannel; size?: number }) {
+  return (
+    <img
+      src={PROVIDER_LOGOS[agent]}
+      alt=""
+      aria-hidden="true"
+      width={size}
+      height={size}
+      className="flex-none"
+      style={{ width: size, height: size }}
+    />
+  );
 }
 
 function Section({ title, children, divider = false }: { title: string; children: ReactNode; divider?: boolean }) {

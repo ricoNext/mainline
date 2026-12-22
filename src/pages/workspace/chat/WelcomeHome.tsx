@@ -221,9 +221,9 @@ export function WelcomeHome({
             title="发送"
             disabled={!canSubmit}
             onClick={() => void submit()}
-            className="inline-flex h-9 w-9 flex-none items-center justify-center rounded-full border-0 bg-fg text-white transition-[background-color,opacity] duration-[180ms] ease-out hover:bg-black disabled:cursor-not-allowed disabled:opacity-35 max-[560px]:h-8 max-[560px]:w-8"
+            className="inline-flex h-9 w-9 flex-none items-center justify-center rounded-[16px] border-0 bg-[#202020] p-0 text-[#00ff08] transition-[background-color,transform] duration-[180ms] ease-out hover:bg-[#1c3b1d] active:scale-[.97] disabled:cursor-default disabled:active:scale-100 max-[560px]:h-8 max-[560px]:w-8"
           >
-            <Icon name="send" size={16} />
+            <Icon name="arrow-up" size={22} strokeWidth={2.4} />
           </button>
         </div>
 

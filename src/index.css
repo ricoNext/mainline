@@ -53,6 +53,7 @@
   --ease-out: cubic-bezier(0.2, 0.7, 0.3, 1);
 
   --animate-grow: grow 1.2s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+  --animate-loading-bar: loading-bar 0.9s ease-in-out infinite;
 
   @keyframes grow {
     0% {
@@ -60,6 +61,18 @@
     }
     100% {
       transform: translateX(100%) scaleX(0.6);
+    }
+  }
+
+  @keyframes loading-bar {
+    0%,
+    100% {
+      transform: scaleY(0.45);
+      opacity: 0.6;
+    }
+    50% {
+      transform: scaleY(1);
+      opacity: 1;
     }
   }
 }
@@ -103,5 +116,366 @@
   :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+}
+
+/* 构建预览（与 OpenDesign 的 building preview 一致的动效与可读性处理） */
+.feed-item {
+  animation: feed-in 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@keyframes feed-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 顶部渐隐只在内容真的溢出时出现：否则会把唯一一行状态文案洗淡 */
+.run-step-feed[data-overflowing="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 24px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 24px);
+}
+
+.build-cursor-ring {
+  animation: build-focus-ring 1.6s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+}
+
+@keyframes build-focus-ring {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.9);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+}
+
+/* 生成中的画布占位（沿用 OpenDesign 的生成/加载动效语言：网格底、扫光线、
+   漂浮徽标、扫光标题、不定进度条、微光骨架） */
+.gen-stage {
+  position: relative;
+  overflow: hidden;
+  background: #fff;
+}
+
+.gen-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--accent) 8%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, #3b82f6 7%, transparent) 1px, transparent 1px);
+  background-size: 64px 64px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 76%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 76%, transparent 100%);
+  opacity: 0.7;
+}
+
+.gen-sweep {
+  position: absolute;
+  inset: 24px 8px;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 18%, transparent), transparent),
+    linear-gradient(180deg, transparent, color-mix(in srgb, #22a83b 10%, transparent), transparent);
+  background-size: 240% 1px, 1px 220%;
+  background-repeat: no-repeat;
+  background-position: 50% 22%, 50% 50%;
+  animation: gen-loading-lines 3.2s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+}
+
+@keyframes gen-loading-lines {
+  0% {
+    background-position: -80% 22%, 50% -90%;
+    opacity: 0.35;
+  }
+  45% {
+    opacity: 0.95;
+  }
+  100% {
+    background-position: 180% 22%, 50% 190%;
+    opacity: 0.35;
+  }
+}
+
+.gen-emblem {
+  position: relative;
+  width: 92px;
+  height: 92px;
+  display: grid;
+  place-items: center;
+  animation: gen-emblem-float 2.8s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+}
+
+.gen-emblem__grid {
+  position: absolute;
+  inset: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--color-border));
+  border-radius: 8px;
+  opacity: 0.68;
+  transform: rotate(45deg);
+}
+
+.gen-emblem__grid::before,
+.gen-emblem__grid::after {
+  content: "";
+  position: absolute;
+  inset: 50% 8px auto;
+  height: 1px;
+  background: color-mix(in srgb, var(--accent) 26%, var(--color-border));
+}
+
+.gen-emblem__grid::after {
+  inset: 8px auto 8px 50%;
+  width: 1px;
+  height: auto;
+}
+
+.gen-emblem__mark {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  display: grid;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--color-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, #fff 86%, transparent);
+  box-shadow:
+    0 16px 46px color-mix(in srgb, var(--accent) 16%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #fff 42%, transparent);
+}
+
+.gen-emblem__mark::after {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  border: 1px solid color-mix(in srgb, #3b82f6 18%, transparent);
+  border-radius: 4px;
+  opacity: 0.7;
+}
+
+.gen-emblem__mark canvas {
+  position: relative;
+  z-index: 1;
+}
+
+.gen-emblem--compact {
+  width: 48px;
+  height: 48px;
+}
+
+.gen-emblem--compact .gen-emblem__grid {
+  inset: 4px;
+  border-radius: 6px;
+}
+
+.gen-emblem--compact .gen-emblem__mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+}
+
+.gen-emblem--compact .gen-emblem__mark::after {
+  display: none;
+}
+
+@keyframes gen-emblem-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+/* 进行中标签的扫光：底字保持可读，一道亮带从左到右掠过 */
+.gen-shimmer {
+  color: var(--color-muted);
+  background: linear-gradient(100deg, var(--color-muted) 38%, var(--color-fg) 50%, var(--color-muted) 62%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: gen-shimmer 2.4s linear infinite;
+}
+
+@keyframes gen-shimmer {
+  from {
+    background-position: 100% center;
+  }
+  to {
+    background-position: -100% center;
+  }
+}
+
+.gen-progress {
+  position: relative;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-border-soft) 80%, var(--color-surface-warm));
+}
+
+.gen-progress > span {
+  display: block;
+  width: 42%;
+  min-width: 42%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    var(--accent),
+    color-mix(in srgb, #3b82f6 42%, var(--accent)),
+    color-mix(in srgb, #22a83b 38%, var(--accent))
+  );
+  box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 24%, transparent);
+  animation: gen-progress-sweep 1.75s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+}
+
+@keyframes gen-progress-sweep {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(240%);
+  }
+}
+
+.gen-skeleton {
+  display: grid;
+  grid-template-columns: 0.86fr 1.22fr 0.72fr;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.gen-skeleton > span {
+  height: 26px;
+  border: 1px solid color-mix(in srgb, var(--accent) 14%, var(--color-border));
+  border-radius: 8px;
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, #fff 92%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 13%, #fff) 42%,
+    color-mix(in srgb, #3b82f6 9%, #fff) 54%,
+    color-mix(in srgb, #fff 92%, transparent) 100%
+  );
+  background-size: 220% 100%;
+  animation: gen-skeleton-sheen 2.4s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+}
+
+.gen-skeleton > span:nth-child(2) {
+  animation-delay: 120ms;
+}
+
+.gen-skeleton > span:nth-child(3) {
+  animation-delay: 240ms;
+}
+
+@keyframes gen-skeleton-sheen {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -120% 0;
+  }
+}
+
+/* 草稿回合无产物：OpenDesign 空状态的空白扇卡（悬停弹出并染主色） */
+.gen-empty-fan {
+  position: relative;
+  width: 148px;
+  height: 96px;
+}
+
+.gen-empty-card {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: 70px;
+  height: 88px;
+  margin-left: -35px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: #fff;
+  color: #c3c9d2;
+  box-shadow: 0 6px 16px -9px rgba(15, 15, 15, 0.28);
+  transform-origin: bottom center;
+  transition:
+    transform 280ms cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 280ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 280ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.gen-empty-card--left {
+  transform: translateX(-30px) rotate(-13deg);
+  z-index: 1;
+}
+
+.gen-empty-card--right {
+  transform: translateX(30px) rotate(13deg);
+  z-index: 1;
+}
+
+.gen-empty-card--front {
+  transform: rotate(0deg);
+  z-index: 2;
+  box-shadow: 0 10px 22px -10px rgba(15, 15, 15, 0.3);
+}
+
+.gen-empty-card:hover {
+  z-index: 3;
+  color: var(--accent);
+  box-shadow: 0 16px 30px -12px rgba(15, 15, 15, 0.34);
+}
+
+.gen-empty-card--left:hover {
+  transform: translateX(-30px) rotate(-13deg) scale(1.1);
+}
+
+.gen-empty-card--right:hover {
+  transform: translateX(30px) rotate(13deg) scale(1.1);
+}
+
+.gen-empty-card--front:hover {
+  transform: rotate(0deg) scale(1.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .feed-item,
+  .build-cursor-ring,
+  .gen-sweep,
+  .gen-emblem,
+  .gen-shimmer,
+  .gen-progress > span,
+  .gen-skeleton > span {
+    animation: none;
+  }
+
+  .gen-progress > span {
+    width: 62%;
+    min-width: 62%;
+    transform: none;
+  }
+
+  .gen-shimmer {
+    -webkit-text-fill-color: var(--color-muted);
+  }
+
+  .gen-empty-card {
+    transition: none;
   }
 }

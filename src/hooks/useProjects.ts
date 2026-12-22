@@ -8,7 +8,7 @@ import {
   type ProjectPatch,
   type ProjectRecord,
 } from "../daemon/api";
-import type { Device, Project, ProjectKind } from "../types";
+import type { ChatMode, Device, Project, ProjectKind } from "../types";
 
 /** 当前激活项目的 ID 存在 localStorage 中，与偏好设置保持一致 */
 const ACTIVE_KEY = "mainline.activeProjectId";
@@ -43,8 +43,10 @@ function toProject(record: ProjectRecord): Project {
     generated: record.status === "generated",
     draft: record.status === "draft",
     device: record.device,
+    mode: record.mode,
     updatedAt: record.updatedAt,
     linkedDirs: record.linkedDirs,
+    running: record.running ?? false,
   };
 }
 
@@ -118,8 +120,11 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
   /** 「新建」：取消选中，进入欢迎区；不写库 */
   const startNew = useCallback(() => setActiveId(null), []);
 
-  /** 首次发送时才写库创建草稿项目；只返回记录，不改界面（由 `adopt` 决定何时切入） */
-  const createDraft = useCallback(async (name: string): Promise<Project> => toProject(await createProject(name)), []);
+  /** 首次发送时才写库创建草稿项目；`mode` 是项目类型（普通对话或原型），随创建写入。只返回记录，不改界面（由 `adopt` 决定何时切入） */
+  const createDraft = useCallback(
+    async (name: string, mode: ChatMode): Promise<Project> => toProject(await createProject(name, mode)),
+    [],
+  );
 
   /** 首条消息的前置步骤失败（如附件保存失败）时，撤销刚建的草稿项目 */
   const discardDraft = useCallback(async (id: string) => {
@@ -130,6 +135,25 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
   const adopt = useCallback((project: Project) => {
     commitProjects([project, ...projectsRef.current.filter((p) => p.id !== project.id)]);
     setActiveId(project.id);
+  }, [commitProjects]);
+
+  /**
+   * 从后端刷新各项目的「生成中」标记（只合并 running，不覆盖其他字段）。
+   * 用于生成开始/结束、或重新接入进行中的回合后同步侧栏状态。
+   */
+  const syncRunning = useCallback(async () => {
+    try {
+      const records = await listProjects();
+      const flags = new Map(records.map((r) => [r.id, r.running]));
+      commitProjects(
+        projectsRef.current.map((p) => ({
+          ...p,
+          running: flags.has(p.id) ? Boolean(flags.get(p.id)) : Boolean(p.running),
+        })),
+      );
+    } catch (err) {
+      console.error("[projects] 刷新运行状态失败：", err);
+    }
   }, [commitProjects]);
 
   /** 仅对已生成的项目生效，草稿项目忽略设备切换 */
@@ -243,6 +267,7 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
     createDraft,
     discardDraft,
     adopt,
+    syncRunning,
     setDevice,
     finishGeneration,
     setLinkedDirs,

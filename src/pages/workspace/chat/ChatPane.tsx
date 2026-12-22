@@ -5,6 +5,7 @@ import { useAttachmentDrop, useAttachments } from "../../../hooks/useAttachments
 import { Icon } from "../../../icons";
 import type { ChatAttachment, ChatMessage, ChatMode } from "../../../types";
 import { ModeChip } from "./ChatModeSwitch";
+import { ThinkingOrb } from "../canvas/ThinkingOrb";
 import { AttachmentTray } from "./Attachments";
 import { MessageList } from "./MessageList";
 import { WelcomeHome, type StartProjectHandler } from "./WelcomeHome";
@@ -31,6 +32,8 @@ interface ChatPaneProps {
   onStop: () => void;
   /** 重试上一轮失败的回合（错误卡片上的「重试」） */
   onRetry: () => void;
+  /** 提交澄清问题表单的答案：作为下一条用户消息发送 */
+  onSubmitQuestionForm: (text: string) => Promise<boolean>;
   notify: (message: string) => void;
   /** 供应商 / 模型 / 推理强度控件（欢迎区与输入区共用同一份） */
   agentControl: AgentControl;
@@ -55,6 +58,7 @@ export function ChatPane({
   onStartProject,
   onStop,
   onRetry,
+  onSubmitQuestionForm,
   notify,
   agentControl,
   workingDir,
@@ -90,6 +94,7 @@ export function ChatPane({
               projectId={projectId}
               busy={busy}
               onRetry={onRetry}
+              onSubmitQuestionForm={onSubmitQuestionForm}
             />
             <PromptComposer
               key={projectId ?? "none"}
@@ -224,7 +229,7 @@ function PromptComposer({
           >
             <Icon name="plus" size={15} />
           </button>
-          <ModeChip value={chatMode} onChange={onChatModeChange} showWhenIdle />
+          <ModeChip value={chatMode} onChange={onChatModeChange} />
           <span className="min-w-0 flex-1" />
           <WorkingDirPicker control={workingDir} notify={notify} variant="pill" />
           <AgentPicker control={agentControl} notify={notify} />
@@ -233,10 +238,19 @@ function PromptComposer({
               id="stopBtn"
               type="button"
               onClick={onStop}
-              className="inline-flex h-[34px] flex-none items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-white px-3.5 text-md font-semibold text-fg transition-[background-color,border-color,transform] duration-[180ms] ease-out hover:bg-surface-warm active:scale-[.97]"
+              aria-label="停止"
+              title="停止"
+              className="group relative inline-flex h-8 w-8 flex-none items-center justify-center overflow-hidden rounded-[14px] border-0 bg-[#202020] p-0 text-[#00ff08] transition-transform duration-[180ms] ease-out active:scale-[.97]"
             >
-              <Icon name="stop" size={14} />
-              停止
+              {/* 对齐 OpenDesign：静息是绿色点阵球，hover/聚焦切换成实心圆角停止方块 */}
+              <span className="pointer-events-none flex items-center justify-center transition-opacity duration-[120ms] ease-out group-hover:opacity-0 group-focus-visible:opacity-0">
+                <ThinkingOrb size={20} color="#00ff08" />
+              </span>
+              <Icon
+                name="stop-fill"
+                size={16}
+                className="pointer-events-none absolute inset-0 m-auto opacity-0 transition-opacity duration-[120ms] ease-out group-hover:opacity-100 group-focus-visible:opacity-100"
+              />
             </button>
           ) : (
             <button
@@ -244,10 +258,11 @@ function PromptComposer({
               type="button"
               disabled={!sendable}
               onClick={submit}
-              className="inline-flex h-[34px] flex-none items-center gap-1.5 whitespace-nowrap rounded-md border border-accent bg-accent px-3.5 text-md font-semibold text-white transition-[background-color,border-color,transform] duration-[180ms] ease-out hover:border-accent-hover hover:bg-accent-hover active:scale-[.97] active:bg-accent-press disabled:scale-100 disabled:cursor-not-allowed disabled:border-[#c3d3ea] disabled:bg-[#c3d3ea] disabled:text-white"
+              aria-label="发送"
+              title="发送"
+              className="inline-flex h-8 w-8 flex-none items-center justify-center rounded-[14px] border-0 bg-[#202020] p-0 text-[#00ff08] transition-[background-color,transform] duration-[180ms] ease-out hover:bg-[#1c3b1d] active:scale-[.97] disabled:cursor-default disabled:active:scale-100"
             >
-              <Icon name="send" size={14} />
-              发送
+              <Icon name="arrow-up" size={20} strokeWidth={2.4} />
             </button>
           )}
         </div>

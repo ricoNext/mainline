@@ -105,7 +105,37 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE messages ADD COLUMN attachments_json TEXT;
     "#,
+    // 007：项目类型：普通对话（chat）或原型（prototype）；旧项目按是否已生成回填为原型
+    r#"
+    ALTER TABLE projects ADD COLUMN mode TEXT NOT NULL DEFAULT 'chat'
+        CHECK (mode IN ('chat', 'prototype'));
+    UPDATE projects SET mode = 'prototype' WHERE status = 'generated';
+    "#,
 ];
+
+/// 应用当前应有的数据库版本号：SQL 迁移条数加上末尾的 schema 修复步骤。
+const LATEST_VERSION: usize = MIGRATIONS.len() + 1;
+
+/// 008：兼容修复。部分已有的本地数据库 `user_version` 已经是 7，但 `projects` 表里并没有
+/// `mode` 列（早期版本使用过不同的表结构），导致 007 被跳过、新建项目时 INSERT 失败。
+/// 这里按实际列补齐，已存在时不做任何改动。
+fn ensure_project_mode(conn: &Connection) -> Result<(), Box<dyn Error>> {
+    let mut stmt = conn.prepare("PRAGMA table_info(projects)")?;
+    let has_mode = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .any(|name| name == "mode");
+    drop(stmt);
+    if !has_mode {
+        conn.execute_batch(
+            "ALTER TABLE projects ADD COLUMN mode TEXT NOT NULL DEFAULT 'chat'
+                 CHECK (mode IN ('chat', 'prototype'));
+             UPDATE projects SET mode = 'prototype' WHERE status = 'generated';",
+        )?;
+    }
+    Ok(())
+}
 
 /// 应用级数据库句柄，以 Tauri managed state 的形式注入。
 ///
@@ -168,6 +198,28 @@ fn migrate(conn: &mut Connection) -> Result<(), Box<dyn Error>> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         result?;
     }
+    let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current as usize == LATEST_VERSION - 1 {
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+        let result = apply_repair(conn, MIGRATIONS.len());
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        result?;
+    }
+    Ok(())
+}
+
+fn apply_repair(conn: &mut Connection, index: usize) -> Result<(), Box<dyn Error>> {
+    let tx = conn.transaction()?;
+    ensure_project_mode(&tx)?;
+    let has_violation = {
+        let mut stmt = tx.prepare("PRAGMA foreign_key_check")?;
+        stmt.exists([])?
+    };
+    if has_violation {
+        return Err(format!("迁移 {:03} 之后存在外键违规，已回滚", index + 1).into());
+    }
+    tx.pragma_update(None, "user_version", (index + 1) as i64)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -241,9 +293,35 @@ mod tests {
         assert_eq!(count("SELECT COUNT(*) FROM conversations"), 1);
         // 对话引用的旧项目被补建为占位项目
         assert_eq!(count("SELECT COUNT(*) FROM projects WHERE id = 'p1' AND name = '历史项目'"), 1);
-        assert_eq!(count("SELECT user_version FROM pragma_user_version"), MIGRATIONS.len() as i64);
+        assert_eq!(count("SELECT user_version FROM pragma_user_version"), LATEST_VERSION as i64);
         assert_eq!(count("SELECT foreign_keys FROM pragma_foreign_keys"), 1);
         assert!(!conn.prepare("PRAGMA foreign_key_check").unwrap().exists([]).unwrap());
+    }
+
+    #[test]
+    fn migrating_legacy_projects_defaults_mode_by_generated_status() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // 模拟 006 之前的数据库：还没有 mode 列，且里有一条已生成项目和一条草稿项目
+        for sql in &MIGRATIONS[..6] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 6).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, kind, status, device, created_at, updated_at)
+                VALUES ('p1', '已生成', 'landing', 'generated', 'desktop', 1, 2);
+             INSERT INTO projects (id, name, kind, status, device, created_at, updated_at)
+                VALUES ('p2', '草稿', 'landing', 'draft', 'desktop', 3, 4);",
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let mode = |id: &str| -> String {
+            conn.query_row("SELECT mode FROM projects WHERE id = ?1", [id], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(mode("p1"), "prototype");
+        assert_eq!(mode("p2"), "chat");
     }
 
     #[test]
@@ -255,8 +333,48 @@ mod tests {
             .connection()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version as usize, MIGRATIONS.len());
+        assert_eq!(version as usize, LATEST_VERSION);
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repair_adds_missing_project_mode_when_version_is_already_seven() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // 模拟历史上被其他表结构写入过 user_version = 7、但 projects 缺少 mode 列的数据库
+        conn.execute_batch(
+            r#"
+            CREATE TABLE projects (
+                id               TEXT PRIMARY KEY,
+                name             TEXT NOT NULL,
+                kind             TEXT NOT NULL CHECK (kind IN ('landing', 'mobile', 'slide', 'prototype')),
+                status           TEXT NOT NULL CHECK (status IN ('draft', 'generated')),
+                device           TEXT NOT NULL CHECK (device IN ('desktop', 'tablet', 'mobile')),
+                created_at       INTEGER NOT NULL,
+                updated_at       INTEGER NOT NULL,
+                linked_dirs_json TEXT,
+                metadata_json    TEXT
+            );
+            INSERT INTO projects (id, name, kind, status, device, created_at, updated_at)
+                VALUES ('p1', '已生成', 'landing', 'generated', 'desktop', 1, 2);
+            INSERT INTO projects (id, name, kind, status, device, created_at, updated_at)
+                VALUES ('p2', '草稿', 'landing', 'draft', 'desktop', 3, 4);
+            "#,
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 7).unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let mode = |id: &str| -> String {
+            conn.query_row("SELECT mode FROM projects WHERE id = ?1", [id], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(mode("p1"), "prototype");
+        assert_eq!(mode("p2"), "chat");
+        assert_eq!(
+            conn.query_row("SELECT user_version FROM pragma_user_version", [], |row| row.get::<_, i64>(0)).unwrap(),
+            LATEST_VERSION as i64
+        );
     }
 }

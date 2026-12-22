@@ -23,6 +23,44 @@ export function settleNarration(turn: ChatMessage[]): ChatMessage[] {
     if (isProcessMessage(message)) lastProcess = index;
   });
   return turn.map((message, index) =>
-    message.narration && index > lastProcess ? { ...message, narration: false } : message,
+    message.narration && !message.plan && index > lastProcess
+      ? { ...message, narration: false }
+      : message,
   );
+}
+
+/**
+ * 规划轮结束、进入生产轮时调用：把本轮可见的规划结论固定为 `plan` 气泡。
+ * 优先固定已经可见（非过程叙述）的助手文字；如果没有，则把最后一段文字从过程叙述里提出来。
+ * 这样生产轮出现工具调用时，`narrateTurn` 只会折叠生产轮自己的叙述，不会把规划计划收进执行壳。
+ */
+export function pinPlan(turn: ChatMessage[]): ChatMessage[] {
+  let lastText = -1;
+  let hasVisible = false;
+  const marked = turn.map((message, index) => {
+    if (
+      message.role !== "assistant" ||
+      message.tool ||
+      message.thinking !== undefined ||
+      message.error ||
+      !message.text.trim()
+    ) {
+      return message;
+    }
+    lastText = index;
+    if (!message.narration) {
+      hasVisible = true;
+      return { ...message, plan: true };
+    }
+    return message;
+  });
+  if (!hasVisible && lastText >= 0) {
+    const message = marked[lastText];
+    return [
+      ...marked.slice(0, lastText),
+      { ...message, plan: true, narration: false },
+      ...marked.slice(lastText + 1),
+    ];
+  }
+  return marked;
 }

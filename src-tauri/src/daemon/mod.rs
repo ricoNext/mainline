@@ -19,6 +19,8 @@ mod codebuddy;
 mod events;
 mod history;
 mod live;
+pub(crate) mod prototype;
+mod prompts;
 mod sessions;
 
 pub use live::LiveRuns;
@@ -37,7 +39,8 @@ use tauri::ipc::Channel;
 use tokio_util::sync::CancellationToken;
 
 use crate::{linked_dirs, projects, storage};
-use events::{DaemonEvent, RunResult, StoredEvent, new_run_id};
+use chat_mode::ChatMode;
+use events::{AgentEvent, DaemonEvent, RunResult, StoredEvent, new_run_id};
 use live::Run;
 use sessions::{SessionPlan, StoredSession};
 use std::sync::Mutex;
@@ -159,7 +162,6 @@ pub async fn chat(
     let requested = attachments.unwrap_or_default();
     // 发送模式：未知值在启动 CLI 前拒绝
     let mode = chat_mode::parse(mode.as_deref())?;
-    let mode_hint = chat_mode::turn_hint(mode);
     // 允许只发附件不写文字；重试时消息内容沿用库里的记录
     if message.is_empty() && requested.is_empty() && !retry {
         return Err("message is required".to_string());
@@ -183,6 +185,10 @@ pub async fn chat(
 
     // 按项目隔离的工作目录：同一项目的会话才能续传
     let workspace = workspace_dir(&app, &project_id)?;
+    // 原型模式：把两套只读模板物化到工作区的 `.mainline/templates/`（隐藏目录，不进入产物 diff）
+    if mode == ChatMode::Prototype {
+        prompts::stage_templates(&workspace)?;
+    }
     let cwd_key = workspace.display().to_string();
     eprintln!("[mainline-daemon] chat workspace: {cwd_key} (agent={agent_id})");
 
@@ -268,13 +274,27 @@ pub async fn chat(
 
     let saw_text = AtomicBool::new(false);
     let recorded = Mutex::new(Vec::<StoredEvent>::new());
+    // 稳定的系统提示词：普通对话只用 UI 协议；原型模式追加裁剪资产、模板指引与 Craft 规则
+    let system_prompt = prompts::system_prompt(mode);
     // 本轮的完成标记 key：每轮不同，用来区分正文里真正的标记
     let turn_key = chat_protocol::new_turn_key();
+    // 原型规划轮的生产就绪标记 key（普通对话不需要）
+    let ready_key = (mode == ChatMode::Prototype).then(chat_protocol::new_turn_key);
     let mut result = run_agent(
-        agent_id, &prompt, &workspace, &plan, &extra_args, &run, &saw_text, &recorded, &cancel, &turn_key,
+        agent_id,
+        &prompt,
+        &workspace,
+        &plan,
+        &extra_args,
+        &system_prompt,
+        &run,
+        &saw_text,
+        &recorded,
+        &cancel,
+        &turn_key,
+        ready_key.as_deref(),
         &linked_hint,
         &attachment_hint,
-        mode_hint,
     )
     .await;
 
@@ -291,13 +311,72 @@ pub async fn chat(
             list.clear();
         }
         result = run_agent(
-            agent_id, &prompt, &workspace, &plan, &extra_args, &run, &saw_text, &recorded, &cancel, &turn_key,
+            agent_id,
+            &prompt,
+            &workspace,
+            &plan,
+            &extra_args,
+            &system_prompt,
+            &run,
+            &saw_text,
+            &recorded,
+            &cancel,
+            &turn_key,
+            ready_key.as_deref(),
             &linked_hint,
             &attachment_hint,
-            mode_hint,
         )
         .await;
     }
+
+    // 原型两轮机制：规划轮成功且发出了生产就绪标记时，自动续跑生产轮
+    let result = match result {
+        Ok((mut out, production_ready)) => {
+            if mode == ChatMode::Prototype && production_ready && !out.cancelled {
+                if cancel.is_cancelled() {
+                    // 用户在规划轮刚结束时点了停止：不启动生产轮，按已停止处理
+                    out.cancelled = true;
+                    Ok(out)
+                } else {
+                    emit_recorded(
+                        &run,
+                        &recorded,
+                        AgentEvent::Phase { phase: "production".to_string() },
+                    );
+                    let planning_session = out
+                        .session_id
+                        .clone()
+                        .unwrap_or_else(|| plan.id().to_string());
+                    let production_plan = SessionPlan::Resume(planning_session);
+                    let production_turn_key = chat_protocol::new_turn_key();
+                    let second = run_agent(
+                        agent_id,
+                        prompts::PRODUCTION_TURN_INSTRUCTION,
+                        &workspace,
+                        &production_plan,
+                        &extra_args,
+                        &system_prompt,
+                        &run,
+                        &saw_text,
+                        &recorded,
+                        &cancel,
+                        &production_turn_key,
+                        None,
+                        "",
+                        "",
+                    )
+                    .await;
+                    match second {
+                        Ok((production_out, _)) => Ok(combine_rounds(out, production_out)),
+                        Err(err) => Err(err),
+                    }
+                }
+            } else {
+                Ok(out)
+            }
+        }
+        Err(err) => Err(err),
+    };
     let mut collected = recorded.into_inner().unwrap_or_default();
 
     match result {
@@ -393,6 +472,7 @@ pub async fn chat(
 }
 
 /// 启动一次 CLI 调用，并把事件实时推给前端；同时记录是否已经输出过文字。
+/// 返回本轮结果，以及（原型规划轮）是否看到了生产就绪标记。
 // 参数较多是为了把一次运行所需的上下文直接传入，与 `chat` 的理由相同
 #[allow(clippy::too_many_arguments)]
 async fn run_agent(
@@ -401,38 +481,38 @@ async fn run_agent(
     workspace: &Path,
     plan: &SessionPlan,
     extra_args: &[String],
+    system_prompt: &str,
     run: &Run<'_>,
     saw_text: &AtomicBool,
     recorded: &Mutex<Vec<StoredEvent>>,
     cancel: &CancellationToken,
     turn_key: &str,
+    production_key: Option<&str>,
     linked_hint: &str,
     attachment_hint: &str,
-    mode_hint: &str,
-) -> Result<RunResult, String> {
+) -> Result<(RunResult, bool), String> {
     // 每轮的指令段：工作目录说明在前（与 OpenDesign 一致，位于用户请求之前），
     // 然后是用户消息，附件列表紧随其后（与 OpenDesign 的 `projectAttachmentReferences` 位置一致），
-    // 再是本轮的模式指令（普通对话为空），最后是本轮的完成标记指令（稳定的系统提示词已经通过参数传入）
-    let message = format!(
-        "{linked_hint}{message}{attachment_hint}{mode_hint}\n\n{}",
-        chat_protocol::turn_instruction(turn_key)
-    );
-    // 扫描器：剥掉正文里的完成标记，并在第一次看到它时发出 Done 分界
-    let scanner = Mutex::new(chat_protocol::DoneScanner::new(turn_key));
+    // 最后是本轮的完成标记指令与（原型规划轮的）生产就绪指令。
+    // 稳定的系统提示词已经通过 `--append-system-prompt` 传入。
+    let mut protocol = chat_protocol::turn_instruction(turn_key);
+    if let Some(key) = production_key {
+        protocol.push_str("\n\n");
+        protocol.push_str(&chat_protocol::production_instruction(key));
+    }
+    let message = format!("{linked_hint}{message}{attachment_hint}\n\n{protocol}");
+    // 扫描器：剥掉正文里的完成标记与生产就绪标记，并在第一次看到完成标记时发出 Done 分界
+    let scanner = Mutex::new(chat_protocol::DoneScanner::with_ready(turn_key, production_key));
 
-    // 把事件推给前端，同时按顺序记录下来以便入库
-    let deliver = |event: events::AgentEvent| {
-        if matches!(event, events::AgentEvent::TextDelta { .. }) {
+    // 解析出的每个 AgentEvent 先过扫描器，再推送；记录与推送都走 `deliver`
+    let deliver = |event: AgentEvent| {
+        if matches!(event, AgentEvent::TextDelta { .. }) {
             saw_text.store(true, Ordering::Relaxed);
         }
-        if let Ok(mut list) = recorded.lock() {
-            events::record_event(&mut list, &event, sessions::now_ms());
-        }
-        run.send(DaemonEvent::Agent(event));
+        emit_recorded(run, recorded, event);
     };
-    // 解析出的每个 AgentEvent 先过扫描器，再推送
-    let emit = |event: events::AgentEvent| match event {
-        events::AgentEvent::TextDelta { delta } => {
+    let emit = |event: AgentEvent| match event {
+        AgentEvent::TextDelta { delta } => {
             let out = scanner.lock().map(|mut s| s.feed(&delta)).unwrap_or_default();
             for ev in out {
                 deliver(ev);
@@ -442,8 +522,23 @@ async fn run_agent(
     };
 
     let mut result = match agent_id {
-        "codebuddy" => codebuddy::run_stream(&message, workspace, plan, extra_args, &emit, cancel).await,
-        _ => claude::run_stream(&claude::claude_bin(), &message, workspace, plan, extra_args, &emit, cancel).await,
+        "codebuddy" => {
+            codebuddy::run_stream(&message, workspace, plan, extra_args, system_prompt, &emit, cancel)
+                .await
+        }
+        _ => {
+            claude::run_stream(
+                &claude::claude_bin(),
+                &message,
+                workspace,
+                plan,
+                extra_args,
+                system_prompt,
+                &emit,
+                cancel,
+            )
+            .await
+        }
     };
 
     // 流结束：把扫描器里还没发出的文字补发出去
@@ -451,11 +546,51 @@ async fn run_agent(
     for ev in rest {
         deliver(ev);
     }
-    // 返回值与存库内容里不保留标记
+    let mut production_ready = scanner.lock().map(|s| s.production_ready()).unwrap_or(false);
+    // 返回值与存库内容里不保留标记；若 CLI 没有流式增量（只有整段文本），也从原始结果里补判生产标记
     if let Ok(out) = result.as_mut() {
-        out.content = chat_protocol::strip_done_marker(&out.content, turn_key);
+        if let Some(key) = production_key {
+            if out.content.contains(&chat_protocol::production_marker(key)) {
+                production_ready = true;
+            }
+        }
+        out.content = chat_protocol::strip_protocol_markers(&out.content, turn_key, production_key);
     }
-    result
+    result.map(|out| (out, production_ready))
+}
+
+/// 记录并推送一个事件（不经过文本扫描器，例如两轮之间的 Phase 分界）。
+fn emit_recorded(run: &Run<'_>, recorded: &Mutex<Vec<StoredEvent>>, event: AgentEvent) {
+    if let Ok(mut list) = recorded.lock() {
+        events::record_event(&mut list, &event, sessions::now_ms());
+    }
+    run.send(DaemonEvent::Agent(event));
+}
+
+/// 合并规划轮与生产轮的结果：内容按顺序拼接（规划计划在前、最终交付说明在后），
+/// 产物路径去重合并，会话 ID 优先取生产轮。
+fn combine_rounds(planning: RunResult, production: RunResult) -> RunResult {
+    let mut content = String::new();
+    if !planning.content.trim().is_empty() {
+        content.push_str(planning.content.trim_end());
+    }
+    if !production.content.trim().is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str(&production.content);
+    }
+    let mut artifact_paths = planning.artifact_paths;
+    artifact_paths.extend(production.artifact_paths);
+    artifact_paths.sort();
+    artifact_paths.dedup();
+    RunResult {
+        content,
+        artifact_paths,
+        code: production.code,
+        session_id: production.session_id.or(planning.session_id),
+        cancelled: planning.cancelled || production.cancelled,
+    }
 }
 
 /// 本轮补全历史的起点：续传从 agent 的游标开始，新会话从头补全。
@@ -495,5 +630,45 @@ fn with_db<T>(
             eprintln!("[mainline-daemon] sqlite: {err}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(content: &str, artifacts: &[&str], session: Option<&str>, cancelled: bool) -> RunResult {
+        RunResult {
+            content: content.to_string(),
+            artifact_paths: artifacts.iter().map(|p| p.to_string()).collect(),
+            code: Some(0),
+            session_id: session.map(str::to_string),
+            cancelled,
+        }
+    }
+
+    #[test]
+    fn combine_rounds_keeps_plan_before_delivery_and_merges_artifacts() {
+        let combined = combine_rounds(
+            result("规划计划\n", &["a.html"], Some("s-plan"), false),
+            result("已完成。", &["index.html", "a.html"], Some("s-prod"), false),
+        );
+        assert_eq!(combined.content, "规划计划\n\n已完成。");
+        assert_eq!(combined.artifact_paths, vec!["a.html".to_string(), "index.html".to_string()]);
+        assert_eq!(combined.session_id.as_deref(), Some("s-prod"));
+        assert!(!combined.cancelled);
+    }
+
+    #[test]
+    fn combine_rounds_handles_missing_content_and_cancellation() {
+        let combined = combine_rounds(
+            result("计划", &[], Some("s-plan"), false),
+            result("  ", &["index.html"], None, true),
+        );
+        assert_eq!(combined.content, "计划");
+        assert_eq!(combined.artifact_paths, vec!["index.html".to_string()]);
+        // 生产轮没报告会话 ID 时回落到规划轮的
+        assert_eq!(combined.session_id.as_deref(), Some("s-plan"));
+        assert!(combined.cancelled);
     }
 }

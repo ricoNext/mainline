@@ -9,6 +9,8 @@ export type DaemonAgentEvent =
   | { type: "tool_result"; toolUseId: string; isError: boolean; content: string }
   /** 完成标记出现：此前的文字是过程叙述，此后的文字是结论 */
   | { type: "done" }
+  /** 原型两轮机制：规划轮结束，自动进入生产轮 */
+  | { type: "phase"; phase: "production" }
   | { type: "result"; subtype: string; isError: boolean; durationMs?: number | null };
 
 /** 一轮对话的事件信封（Rust `DaemonEvent` 的镜像）：start → agent* → (error) → end */

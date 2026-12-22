@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useId, useRef, useState, type Rea
 import { Icon } from "../../../icons";
 import { SentAttachments } from "./Attachments";
 import { Markdown } from "./Markdown";
+import { QuestionFormCard, QuestionFormLoading } from "./QuestionForm";
 import { TerminalOutput } from "./TerminalOutput";
 import {
   distanceFromBottom,
@@ -13,6 +14,12 @@ import {
   type ScrollSample,
 } from "./followScroll";
 import { isProcessMessage, isTurnAnchor } from "../../../narration";
+import {
+  isFormAnswersMessage,
+  parseSubmittedAnswers,
+  splitOnQuestionForms,
+  stripTrailingOpenQuestionForm,
+} from "../../../questionForm";
 import type { ChatMessage, ToolCall } from "../../../types";
 
 const avatarBase =
@@ -37,6 +44,8 @@ interface MessageListProps {
   busy: boolean;
   /** 重试上一轮失败的回合（错误卡片上的「重试」） */
   onRetry: () => void;
+  /** 提交澄清问题表单：把格式化后的答案作为下一条用户消息发出去 */
+  onSubmitQuestionForm: (text: string) => Promise<boolean>;
 }
 
 /** 执行过程消息：工具行、思考块，以及完成标记之前的文字叙述。连续的一段会收进同一个执行壳 */
@@ -57,13 +66,20 @@ function hasProcessBeforeNextUser(messages: ChatMessage[], from: number): boolea
  * 带发送时刻的用户消息之后，即使还没有任何过程消息，也会先放一个执行壳（思考中 / 用时），
  * 与 OpenDesign 一致：壳从这一轮开始就存在，不依赖 CLI 是否发出工具或非空思考。
  */
-function renderRows(messages: ChatMessage[], busy: boolean, onRetry: () => void) {
+function renderRows(
+  messages: ChatMessage[],
+  busy: boolean,
+  onRetry: () => void,
+  onSubmitQuestionForm: (text: string) => Promise<boolean>,
+) {
   const rows: ReactNode[] = [];
   let i = 0;
   while (i < messages.length) {
     if (!isProcess(messages[i])) {
       const message = messages[i];
-      if (message.error) {
+      if (message.phase === "production") {
+        rows.push(<PhaseDivider key={i} label="开始生成原型" />);
+      } else if (message.error) {
         rows.push(
           <ErrorCard
             key={i}
@@ -75,7 +91,18 @@ function renderRows(messages: ChatMessage[], busy: boolean, onRetry: () => void)
           />,
         );
       } else {
-        rows.push(<Bubble key={i} message={message} />);
+        // 表单之后的下一条用户消息就是它的答案（若存在）：用来锁定表单并回放已答摘要
+        const nextUser = messages.slice(i + 1).find((m) => m.role === "user");
+        rows.push(
+          <Bubble
+            key={i}
+            message={message}
+            nextUserContent={nextUser?.text}
+            answerable={!busy && nextUser === undefined}
+            busy={busy}
+            onSubmitQuestionForm={onSubmitQuestionForm}
+          />,
+        );
       }
       i += 1;
       if (isTurnAnchor(message) && message.startedAt !== undefined && !hasProcessBeforeNextUser(messages, i)) {
@@ -124,7 +151,7 @@ function renderRows(messages: ChatMessage[], busy: boolean, onRetry: () => void)
  * 消息列表：自己负责滚动。只有用户停在底部时才跟随新输出，用户往上翻看时不抢滚动条。
  * 对齐 OpenDesign 的 stick-to-bottom：意图只由用户动作改变，见 `followScroll.ts`。
  */
-export function MessageList({ messages, thinking, reasoning, resetKey, projectId, busy, onRetry }: MessageListProps) {
+export function MessageList({ messages, thinking, reasoning, resetKey, projectId, busy, onRetry, onSubmitQuestionForm }: MessageListProps) {
   const logRef = useRef<HTMLDivElement>(null);
   const intentRef = useRef<FollowIntent>({ following: true, escaped: false });
   const baselineRef = useRef<ScrollSample | null>(null);
@@ -229,7 +256,9 @@ export function MessageList({ messages, thinking, reasoning, resetKey, projectId
         className="flex min-h-0 flex-[1_1_0px] flex-col gap-4 overflow-y-auto overscroll-contain px-5 pb-4 pt-5"
       >
         {messages.length === 0 && !thinking && <EmptyHint />}
-        <SentProjectContext.Provider value={projectId}>{renderRows(messages, busy, onRetry)}</SentProjectContext.Provider>
+        <SentProjectContext.Provider value={projectId}>
+          {renderRows(messages, busy, onRetry, onSubmitQuestionForm)}
+        </SentProjectContext.Provider>
         {thinking && !shellOwnsWait && <ThinkingHint />}
         {reasoning && !shellOwnsWait && <ReasoningHint />}
       </div>
@@ -284,24 +313,95 @@ function Avatar({ role }: { role: ChatMessage["role"] }) {
   );
 }
 
-function Bubble({ message }: { message: ChatMessage }) {
+function Bubble({
+  message,
+  nextUserContent,
+  answerable,
+  busy,
+  onSubmitQuestionForm,
+}: {
+  message: ChatMessage;
+  nextUserContent?: string;
+  answerable: boolean;
+  busy: boolean;
+  onSubmitQuestionForm: (text: string) => Promise<boolean>;
+}) {
   const isUser = message.role === "user";
   const projectId = useContext(SentProjectContext);
   const attachments = message.attachments ?? [];
-  return (
-    <div className={`flex max-w-full items-start gap-2 ${isUser ? "flex-row-reverse" : ""}`}>
-      <Avatar role={message.role} />
-      {isUser ? (
-        // 84% 上限放在包裹层上：气泡按包裹层宽度收缩，短文本保持单行
-        <div className="flex min-w-0 max-w-[84%] flex-col items-end">
-          {attachments.length > 0 && <SentAttachments projectId={projectId} attachments={attachments} />}
-          {message.text && <div className={`${bubbleBase.replace("max-w-[84%]", "max-w-full")} whitespace-pre-line bg-accent text-white`}>{message.text}</div>}
-        </div>
-      ) : (
+  // 表单答案已经以摘要形式挂在表单卡片上：不再重复显示带 `[form answers]` 头的用户气泡
+  if (isUser && isFormAnswersMessage(message.text)) return null;
+  if (!isUser) {
+    const stripped = stripTrailingOpenQuestionForm(message.text);
+    const segments = splitOnQuestionForms(stripped.text);
+    const submitted = nextUserContent ? { text: nextUserContent } : undefined;
+    return (
+      <div className="flex max-w-full items-start gap-2">
+        <Avatar role={message.role} />
         <div className={`${bubbleBase} ${assistantTone}`}>
-          <Markdown source={message.text} />
+          {message.plan && (
+            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted" data-testid="plan-label">
+              <Icon name="spark" size={12} />
+              原型规划
+            </div>
+          )}
+          {segments.map((segment, index) => {
+            if (segment.kind === "text") {
+              if (segment.text.trim().length === 0) return null;
+              return <Markdown key={`text-${index}`} source={segment.text} />;
+            }
+            const answers =
+              submitted && isFormAnswersMessage(submitted.text)
+                ? parseSubmittedAnswers(segment.form, submitted.text) ?? undefined
+                : undefined;
+            return (
+              <QuestionFormCard
+                key={`form-${index}-${segment.form.id}`}
+                form={segment.form}
+                interactive={answerable}
+                busy={busy}
+                submittedAnswers={answers}
+                onSubmit={onSubmitQuestionForm}
+              />
+            );
+          })}
+          {stripped.hadOpenForm &&
+            (busy ? (
+              <QuestionFormLoading />
+            ) : (
+              <div className="mt-2 text-sm text-muted">澄清问题表单未完整生成。</div>
+            ))}
         </div>
-      )}
+      </div>
+    );
+  }
+  return (
+    <div className="flex max-w-full flex-row-reverse items-start gap-2">
+      <Avatar role={message.role} />
+      {/* 84% 上限放在包裹层上：气泡按包裹层宽度收缩，短文本保持单行 */}
+      <div className="flex min-w-0 max-w-[84%] flex-col items-end">
+        {attachments.length > 0 && <SentAttachments projectId={projectId} attachments={attachments} />}
+        {message.text && <div className={`${bubbleBase.replace("max-w-[84%]", "max-w-full")} whitespace-pre-line bg-accent text-white`}>{message.text}</div>}
+      </div>
+    </div>
+  );
+}
+
+/** 规划轮与生产轮之间的分界：规划结论保持可读气泡，生产过程收进新的执行壳 */
+function PhaseDivider({ label }: { label: string }) {
+  return (
+    <div
+      role="separator"
+      aria-label={label}
+      data-testid="phase-divider"
+      className="flex items-center gap-2.5 px-1 text-xs font-medium text-muted"
+    >
+      <span className="h-px flex-1 bg-border-soft" />
+      <span className="flex flex-none items-center gap-1.5">
+        <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-accent" />
+        {label}
+      </span>
+      <span className="h-px flex-1 bg-border-soft" />
     </div>
   );
 }

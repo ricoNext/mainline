@@ -40,6 +40,16 @@ impl LiveRuns {
         self.runs.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// 某条对话是否有进行中的回合（用于项目/对话列表的运行状态标记）
+    pub fn is_running(&self, conversation_id: &str) -> bool {
+        self.lock().contains_key(conversation_id)
+    }
+
+    /// 所有有进行中回合的对话 ID
+    pub fn running_ids(&self) -> std::collections::HashSet<String> {
+        self.lock().keys().cloned().collect()
+    }
+
     /// 开始一轮：在同一把锁里执行 `setup`（例如写入用户消息），成功后登记这一轮，
     /// 并以 `channel` 作为接收端。同一对话已有进行中的回合时返回错误，且不执行 `setup`。
     pub fn start<T>(
@@ -231,5 +241,25 @@ mod tests {
         }
         let (other, _) = counting_channel();
         assert!(!live.attach("c1", other, || ()).live);
+    }
+
+    #[test]
+    fn running_ids_track_active_turns_per_project() {
+        let live = LiveRuns::default();
+        let (a, _) = counting_channel();
+        let (b, _) = counting_channel();
+        let (_, run_a) = live.start("p1", a, || Ok(())).unwrap();
+        let (_, run_b) = live.start("p2", b, || Ok(())).unwrap();
+        assert!(live.is_running("p1"));
+        assert!(live.running_ids().contains("p1"));
+        assert!(live.running_ids().contains("p2"));
+
+        run_a.finish(|| {}, vec![]);
+        assert!(!live.is_running("p1"));
+        assert!(!live.running_ids().contains("p1"));
+        assert!(live.is_running("p2"));
+
+        drop(run_b);
+        assert!(live.running_ids().is_empty());
     }
 }

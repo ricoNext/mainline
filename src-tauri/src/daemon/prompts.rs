@@ -1,0 +1,228 @@
+//! 原型模式的提示词资产与模板 staging。
+//!
+//! 普通对话只使用 `chat_protocol::SYSTEM_PROMPT`；原型模式在其后追加裁剪自
+//! OpenDesign OD Next 的核心策略、通用编排、原型任务档案、6 个 Craft 规则文件，
+//! 并在项目工作区 `.mainline/templates/` 下物化两套只读原型模板（Skill 与种子文件）。
+//! 所有资产通过 `include_str!` 编入二进制，不依赖运行时外部路径。
+
+use std::path::Path;
+
+use super::chat_mode::ChatMode;
+use super::chat_protocol;
+
+const CORE_SYSTEM_PROMPT: &str = include_str!("../../prompts/core-system-prompt.md");
+const GENERAL_ORCHESTRATION: &str = include_str!("../../prompts/general-orchestration.md");
+const QUESTION_FORM_PROTOCOL: &str = include_str!("../../prompts/prototype/question-form.md");
+const PROTOTYPE_PROFILE: &str = include_str!("../../prompts/prototype/task-profile.md");
+
+const CRAFT_TYPOGRAPHY: &str = include_str!("../../prompts/craft/typography.md");
+const CRAFT_COLOR: &str = include_str!("../../prompts/craft/color.md");
+const CRAFT_ANTI_AI_SLOP: &str = include_str!("../../prompts/craft/anti-ai-slop.md");
+const CRAFT_STATE_COVERAGE: &str = include_str!("../../prompts/craft/state-coverage.md");
+const CRAFT_ACCESSIBILITY: &str = include_str!("../../prompts/craft/accessibility-baseline.md");
+const CRAFT_ANIMATION: &str = include_str!("../../prompts/craft/animation-discipline.md");
+
+/// 项目工作区下物化模板的目录（隐藏目录，不会进入产物 diff）。
+pub const TEMPLATES_DIR: &str = ".mainline/templates";
+
+/// 两轮机制里，规划轮和生产轮各自的协议说明（与 `chat_protocol` 配套）。
+const PROTOTYPE_TURN_PROTOCOL: &str = "\
+## Mainline prototype turn protocol
+
+Prototype mode runs as up to two turns started by Mainline:
+
+- Planning turn: your reply is the plan. If the request authorizes building the
+  prototype and the plan can be executed now, end that reply with the
+  production-ready marker supplied in that turn's user message, on its own
+  final line. Mainline detects the marker, hides it from the user, and starts
+  the production turn automatically in the same conversation session.
+- Production turn: Mainline sends a short instruction to execute the approved
+  plan. Build and write the prototype deliverable (`index.html`) now. Do not
+  emit the production-ready marker again.
+- If the request is plan-only, a question, an ordinary answer, or a direct edit
+  you already completed, omit the production-ready marker.
+- A clarification reply uses the question-form protocol below. When a turn
+  contains a question-form, emit the `<od-done>` marker immediately before the
+  visible guidance and form, stop after the form, and omit the production-ready
+  marker.
+
+Never mention, explain, or quote either control marker. The production-ready
+marker is distinct from the `<od-done key=\"...\"/>` completion marker described
+above: in a planning reply, `<od-done>` appears immediately before the plan
+(the readable answer), and the production-ready marker is the last non-empty
+line after the plan. The production-ready marker is removed from the visible
+transcript by Mainline just like `<od-done>`.";
+
+/// 生产轮由 Mainline 注入的简短指令；不重复用户原文，依赖同一 CLI 会话的上下文。
+pub const PRODUCTION_TURN_INSTRUCTION: &str = "\
+Execute the plan from your previous reply now. The plan is accepted; build the prototype deliverable in the project workspace (normally `index.html`). Follow the selected template, read its reference files if you have not already, and write the complete file. Do not emit the production-ready marker again.";
+
+struct TemplateFile {
+    /// 模板包内的相对路径
+    path: &'static str,
+    content: &'static str,
+}
+
+struct Template {
+    id: &'static str,
+    files: &'static [TemplateFile],
+}
+
+const WEB_PROTOTYPE_FILES: &[TemplateFile] = &[
+    TemplateFile {
+        path: "SKILL.md",
+        content: include_str!("../../prompts/templates/web-prototype/SKILL.md"),
+    },
+    TemplateFile {
+        path: "assets/template.html",
+        content: include_str!("../../prompts/templates/web-prototype/assets/template.html"),
+    },
+    TemplateFile {
+        path: "references/layouts.md",
+        content: include_str!("../../prompts/templates/web-prototype/references/layouts.md"),
+    },
+    TemplateFile {
+        path: "references/checklist.md",
+        content: include_str!("../../prompts/templates/web-prototype/references/checklist.md"),
+    },
+];
+
+const MOBILE_APP_FILES: &[TemplateFile] = &[
+    TemplateFile {
+        path: "SKILL.md",
+        content: include_str!("../../prompts/templates/mobile-app/SKILL.md"),
+    },
+    TemplateFile {
+        path: "assets/template.html",
+        content: include_str!("../../prompts/templates/mobile-app/assets/template.html"),
+    },
+    TemplateFile {
+        path: "references/layouts.md",
+        content: include_str!("../../prompts/templates/mobile-app/references/layouts.md"),
+    },
+    TemplateFile {
+        path: "references/checklist.md",
+        content: include_str!("../../prompts/templates/mobile-app/references/checklist.md"),
+    },
+];
+
+const TEMPLATES: &[Template] = &[
+    Template { id: "web-prototype", files: WEB_PROTOTYPE_FILES },
+    Template { id: "mobile-app", files: MOBILE_APP_FILES },
+];
+
+/// 按发送模式组装稳定的系统提示词（每轮相同，不含随机 key，利于缓存）。
+pub fn system_prompt(mode: ChatMode) -> String {
+    match mode {
+        ChatMode::Chat => chat_protocol::SYSTEM_PROMPT.to_string(),
+        ChatMode::Prototype => {
+            let mut prompt = String::new();
+            prompt.push_str(chat_protocol::SYSTEM_PROMPT);
+            prompt.push_str("\n\n---\n\n");
+            prompt.push_str(PROTOTYPE_TURN_PROTOCOL);
+            prompt.push_str("\n\n---\n\n");
+            prompt.push_str(QUESTION_FORM_PROTOCOL);
+            prompt.push_str("\n\n---\n\n");
+            prompt.push_str(CORE_SYSTEM_PROMPT);
+            prompt.push_str("\n\n---\n\n");
+            prompt.push_str(GENERAL_ORCHESTRATION);
+            prompt.push_str("\n\n---\n\n");
+            prompt.push_str(PROTOTYPE_PROFILE);
+            prompt.push_str("\n\n---\n\n# Craft Rules\n\n");
+            for (name, body) in [
+                ("typography", CRAFT_TYPOGRAPHY),
+                ("color", CRAFT_COLOR),
+                ("anti-ai-slop", CRAFT_ANTI_AI_SLOP),
+                ("state-coverage", CRAFT_STATE_COVERAGE),
+                ("accessibility-baseline", CRAFT_ACCESSIBILITY),
+                ("animation-discipline", CRAFT_ANIMATION),
+            ] {
+                prompt.push_str(&format!("## Craft: {name}\n\n"));
+                prompt.push_str(body.trim());
+                prompt.push_str("\n\n");
+            }
+            prompt.trim_end().to_string()
+        }
+    }
+}
+
+/// 把两套模板包写到项目工作区的 `.mainline/templates/<id>/...`。
+/// 每轮原型开始时覆盖写入，保证内容与当前应用版本一致；隐藏目录不会进入产物 diff。
+pub fn stage_templates(workspace: &Path) -> Result<(), String> {
+    let root = workspace.join(TEMPLATES_DIR);
+    for template in TEMPLATES {
+        for file in template.files {
+            let dest = root.join(template.id).join(file.path);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| format!("创建模板目录失败（{}）：{err}", parent.display()))?;
+            }
+            std::fs::write(&dest, file.content)
+                .map_err(|err| format!("写入模板文件失败（{}）：{err}", dest.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_mode_keeps_the_plain_chat_protocol() {
+        assert_eq!(system_prompt(ChatMode::Chat), chat_protocol::SYSTEM_PROMPT);
+    }
+
+    #[test]
+    fn prototype_prompt_contains_the_trimmed_assets_and_craft_rules() {
+        let prompt = system_prompt(ChatMode::Prototype);
+        assert!(prompt.contains("Mainline Prototype Core Strategy"));
+        assert!(prompt.contains("Mainline General Orchestration"));
+        assert!(prompt.contains("Mainline Prototype Task Profile"));
+        for name in [
+            "typography",
+            "color",
+            "anti-ai-slop",
+            "state-coverage",
+            "accessibility-baseline",
+            "animation-discipline",
+        ] {
+            assert!(prompt.contains(&format!("## Craft: {name}")), "missing craft {name}");
+        }
+        assert!(prompt.contains("web-prototype"));
+        assert!(prompt.contains("mobile-app"));
+        assert!(prompt.contains("production-ready marker"));
+        assert!(prompt.contains("Mainline question-form protocol"));
+        assert!(prompt.contains("<question-form id=\"discovery\""));
+        // 适配后的资产不应再引用 OpenDesign 的专有文件或宿主
+        assert!(!prompt.contains("OpenDesign"));
+        assert!(!prompt.contains("DESIGN.md"));
+        assert!(!prompt.contains("<artifact>"));
+    }
+
+    #[test]
+    fn stages_both_templates_into_the_workspace_hidden_dir() {
+        let dir = std::env::temp_dir().join(format!("mainline-prompts-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        stage_templates(&dir).unwrap();
+
+        for (template, files) in [
+            (
+                "web-prototype",
+                ["SKILL.md", "assets/template.html", "references/layouts.md", "references/checklist.md"],
+            ),
+            (
+                "mobile-app",
+                ["SKILL.md", "assets/template.html", "references/layouts.md", "references/checklist.md"],
+            ),
+        ] {
+            for file in files {
+                let path = dir.join(TEMPLATES_DIR).join(template).join(file);
+                assert!(path.is_file(), "missing staged file {}", path.display());
+                assert!(!std::fs::read_to_string(&path).unwrap().is_empty());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

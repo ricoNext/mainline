@@ -14,14 +14,18 @@
       {
         "title": "Mainline",
         "width": 1440,
-        "height": 900
+        "height": 900,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
       }
     ],
     "security": {
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/workspaces/**"]
+        "scope": [
+          "$APPDATA/workspaces/**"
+        ]
       }
     }
   },

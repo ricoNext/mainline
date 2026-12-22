@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
-use crate::daemon::project_workspace_path;
+use crate::daemon::{LiveRuns, RunningSessions, project_workspace_path};
 use crate::linked_dirs::{self, RECENT_MAX};
 use crate::storage::Database;
 
@@ -54,6 +54,27 @@ impl Status {
     }
 }
 
+/// 项目类型：普通对话，或原型项目。与单轮发送模式（`daemon::chat_mode::ChatMode`）不同，
+/// 它记录项目本身是哪种，首轮发送时按当时的发送模式确定，之后不随发送模式改变。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Chat,
+    Prototype,
+}
+
+impl Mode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Mode::Chat => "chat",
+            Mode::Prototype => "prototype",
+        }
+    }
+}
+
+/// 新建项目的默认类型：普通对话
+const DEFAULT_MODE: Mode = Mode::Chat;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Device {
@@ -81,8 +102,12 @@ pub struct ProjectRecord {
     pub kind: String,
     pub status: String,
     pub device: String,
+    /// 项目类型：`chat` 普通对话，`prototype` 原型
+    pub mode: String,
     /// 本地工作目录（经过校验的真实路径），agent 经 `--add-dir` 读取
     pub linked_dirs: Vec<String>,
+    /// 是否有进行中的回合（由 `list_projects` 按 `LiveRuns` 填充，侧栏据此显示「生成中」）
+    pub running: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -97,9 +122,11 @@ pub struct ProjectPatch {
     pub device: Option<Device>,
     /// 整组替换工作目录；提供时在写入前校验
     pub linked_dirs: Option<Vec<String>>,
+    /// 项目类型（普通对话 / 原型）。只在首轮发送时写入一次，之后不再修改
+    pub mode: Option<Mode>,
 }
 
-const COLUMNS: &str = "id, name, kind, status, device, created_at, updated_at, linked_dirs_json";
+const COLUMNS: &str = "id, name, kind, status, device, created_at, updated_at, linked_dirs_json, mode";
 
 /// 解析 `linked_dirs_json`：空值或损坏的 JSON 都视为没有工作目录
 fn parse_linked_dirs(raw: Option<String>) -> Vec<String> {
@@ -117,6 +144,8 @@ fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<ProjectRecord> {
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
         linked_dirs: parse_linked_dirs(row.get(7)?),
+        mode: row.get(8)?,
+        running: false,
     })
 }
 
@@ -184,21 +213,31 @@ fn list(conn: &Connection) -> rusqlite::Result<Vec<ProjectRecord>> {
     rows.collect()
 }
 
-fn create(conn: &Connection, name: &str, now: i64) -> rusqlite::Result<ProjectRecord> {
+fn create(conn: &Connection, name: &str, mode: Mode, now: i64) -> rusqlite::Result<ProjectRecord> {
     let record = ProjectRecord {
         id: uuid::Uuid::new_v4().to_string(),
         name: name.to_string(),
         kind: DEFAULT_KIND.as_str().to_string(),
         status: Status::Draft.as_str().to_string(),
         device: DEFAULT_DEVICE.as_str().to_string(),
+        mode: mode.as_str().to_string(),
         linked_dirs: Vec::new(),
+        running: false,
         created_at: now,
         updated_at: now,
     };
     conn.execute(
-        "INSERT INTO projects (id, name, kind, status, device, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-        params![record.id, record.name, record.kind, record.status, record.device, now],
+        "INSERT INTO projects (id, name, kind, status, device, mode, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![
+            record.id,
+            record.name,
+            record.kind,
+            record.status,
+            record.device,
+            record.mode,
+            now
+        ],
     )?;
     Ok(record)
 }
@@ -227,7 +266,8 @@ fn update(
            status = COALESCE(?4, status),
            device = COALESCE(?5, device),
            linked_dirs_json = COALESCE(?6, linked_dirs_json),
-           updated_at = ?7
+           mode = COALESCE(?7, mode),
+           updated_at = ?8
          WHERE id = ?1",
         params![
             id,
@@ -236,6 +276,7 @@ fn update(
             patch.status.map(Status::as_str),
             patch.device.map(Device::as_str),
             linked_json.as_deref(),
+            patch.mode.map(Mode::as_str),
             now,
         ],
     )?;
@@ -267,16 +308,36 @@ fn now_ms() -> i64 {
 }
 
 #[tauri::command]
-pub fn list_projects(db: State<'_, Database>) -> Result<Vec<ProjectRecord>, String> {
+pub fn list_projects(
+    db: State<'_, Database>,
+    live: State<'_, LiveRuns>,
+) -> Result<Vec<ProjectRecord>, String> {
     let conn = db.connection();
-    list(&conn).map_err(|err| format!("读取项目失败：{err}"))
+    let mut records = list(&conn).map_err(|err| format!("读取项目失败：{err}"))?;
+    // 进行中的回合在后端内存中：项目只要有一条对话在运行就标记为「生成中」
+    let running = live.running_ids();
+    if !running.is_empty() {
+        let mut stmt = conn
+            .prepare("SELECT id FROM conversations WHERE project_id = ?1")
+            .map_err(|err| format!("读取项目对话失败：{err}"))?;
+        for record in &mut records {
+            let ids: Vec<String> = stmt
+                .query_map(params![record.id], |row| row.get(0))
+                .map_err(|err| format!("读取项目对话失败：{err}"))?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(|err| format!("读取项目对话失败：{err}"))?;
+            record.running = ids.iter().any(|id| running.contains(id));
+        }
+    }
+    Ok(records)
 }
 
 #[tauri::command]
-pub fn create_project(db: State<'_, Database>, name: String) -> Result<ProjectRecord, String> {
+pub fn create_project(db: State<'_, Database>, name: String, mode: Option<Mode>) -> Result<ProjectRecord, String> {
     let name = normalize_name(&name)?;
+    let mode = mode.unwrap_or(DEFAULT_MODE);
     let conn = db.connection();
-    create(&conn, &name, now_ms()).map_err(|err| format!("创建项目失败：{err}"))
+    create(&conn, &name, mode, now_ms()).map_err(|err| format!("创建项目失败：{err}"))
 }
 
 #[tauri::command]
@@ -323,15 +384,26 @@ fn insert_copy(
         kind: source.kind.clone(),
         status: source.status.clone(),
         device: source.device.clone(),
+        mode: source.mode.clone(),
         linked_dirs: source.linked_dirs.clone(),
+        running: false,
         created_at: now,
         updated_at: now,
     };
     let linked_json = serde_json::to_string(&record.linked_dirs).unwrap_or_else(|_| "[]".to_string());
     conn.execute(
-        "INSERT INTO projects (id, name, kind, status, device, linked_dirs_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-        params![record.id, record.name, record.kind, record.status, record.device, linked_json, now],
+        "INSERT INTO projects (id, name, kind, status, device, mode, linked_dirs_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        params![
+            record.id,
+            record.name,
+            record.kind,
+            record.status,
+            record.device,
+            record.mode,
+            linked_json,
+            now
+        ],
     )?;
     Ok(record)
 }
@@ -393,12 +465,28 @@ pub fn duplicate_project(
     }
 }
 
-/// 删除项目：数据库记录先删除，对话与消息随外键级联删除；工作目录随后清理。
+/// 删除项目：先取消该项目下正在运行的对话（对标 OpenDesign 删除项目时取消其运行），
+/// 数据库记录随后删除，对话与消息随外键级联删除；工作目录最后清理。
 /// 目录清理失败只记录日志，不影响删除结果（数据库中已不再有这个项目）。
 #[tauri::command]
-pub fn delete_project(app: AppHandle, db: State<'_, Database>, id: String) -> Result<(), String> {
+pub fn delete_project(
+    app: AppHandle,
+    db: State<'_, Database>,
+    running: State<'_, RunningSessions>,
+    id: String,
+) -> Result<(), String> {
     let removed = {
         let conn = db.connection();
+        // 正在生成的对话先停止：避免项目删除后 CLI 继续写入已删除的目录/记录
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM conversations WHERE project_id = ?1")
+            .and_then(|mut stmt| {
+                stmt.query_map(params![id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()
+            })
+            .unwrap_or_default();
+        for conversation_id in &ids {
+            running.cancel_conversation(conversation_id);
+        }
         conn.execute("DELETE FROM projects WHERE id = ?1", params![id])
             .map_err(|err| format!("删除项目失败：{err}"))?
     };
@@ -440,10 +528,11 @@ mod tests {
         let db = Database::open_in_memory();
         let conn = db.connection();
 
-        let created = create(&conn, "未命名项目 1", 100).unwrap();
+        let created = create(&conn, "未命名项目 1", Mode::Chat, 100).unwrap();
         assert_eq!(created.status, "draft");
         assert_eq!(created.kind, "landing");
         assert_eq!(created.device, "desktop");
+        assert_eq!(created.mode, "chat");
         assert_eq!(list(&conn).unwrap(), vec![created.clone()]);
 
         let patch = ProjectPatch {
@@ -451,6 +540,7 @@ mod tests {
             kind: Some(Kind::Mobile),
             status: Some(Status::Generated),
             device: Some(Device::Mobile),
+            mode: Some(Mode::Prototype),
             linked_dirs: None,
         };
         let updated = update(&conn, &created.id, &patch, 200).unwrap().unwrap();
@@ -458,6 +548,7 @@ mod tests {
         assert_eq!(updated.kind, "mobile");
         assert_eq!(updated.status, "generated");
         assert_eq!(updated.device, "mobile");
+        assert_eq!(updated.mode, "prototype");
         assert_eq!(updated.created_at, 100);
         assert_eq!(updated.updated_at, 200);
     }
@@ -466,19 +557,29 @@ mod tests {
     fn partial_update_keeps_other_fields() {
         let db = Database::open_in_memory();
         let conn = db.connection();
-        let created = create(&conn, "a", 1).unwrap();
+        let created = create(&conn, "a", Mode::Chat, 1).unwrap();
 
         let updated = update(&conn, &created.id, &ProjectPatch::default(), 5).unwrap().unwrap();
         assert_eq!(updated.name, "a");
         assert_eq!(updated.status, "draft");
+        assert_eq!(updated.mode, "chat");
         assert_eq!(updated.updated_at, 5);
+    }
+
+    #[test]
+    fn creating_with_prototype_mode_marks_the_project() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        let created = create(&conn, "原型", Mode::Prototype, 1).unwrap();
+        assert_eq!(created.mode, "prototype");
+        assert_eq!(get(&conn, &created.id).unwrap().unwrap().mode, "prototype");
     }
 
     #[test]
     fn linked_dirs_replace_as_a_group_and_survive_reload() {
         let db = Database::open_in_memory();
         let conn = db.connection();
-        let created = create(&conn, "p", 1).unwrap();
+        let created = create(&conn, "p", Mode::Chat, 1).unwrap();
         assert!(created.linked_dirs.is_empty());
 
         let patch = ProjectPatch {
@@ -506,7 +607,7 @@ mod tests {
     fn recent_dirs_keep_newest_first_and_are_capped() {
         let db = Database::open_in_memory();
         let conn = db.connection();
-        let created = create(&conn, "p", 1).unwrap();
+        let created = create(&conn, "p", Mode::Chat, 1).unwrap();
         for (i, dir) in ["/d1", "/d2", "/d3", "/d4", "/d5", "/d6"].iter().enumerate() {
             let patch = ProjectPatch {
                 linked_dirs: Some(vec![dir.to_string()]),
@@ -522,7 +623,7 @@ mod tests {
     fn load_linked_dirs_ignores_missing_directories_as_a_group() {
         let db = Database::open_in_memory();
         let conn = db.connection();
-        let created = create(&conn, "p", 1).unwrap();
+        let created = create(&conn, "p", Mode::Chat, 1).unwrap();
         let dir = std::env::temp_dir().join(format!("mainline-proj-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let valid = dir.display().to_string();
@@ -549,8 +650,8 @@ mod tests {
     fn list_orders_newest_first() {
         let db = Database::open_in_memory();
         let conn = db.connection();
-        let first = create(&conn, "first", 1).unwrap();
-        let second = create(&conn, "second", 2).unwrap();
+        let first = create(&conn, "first", Mode::Chat, 1).unwrap();
+        let second = create(&conn, "second", Mode::Chat, 2).unwrap();
         let ids: Vec<String> = list(&conn).unwrap().into_iter().map(|p| p.id).collect();
         assert_eq!(ids, vec![second.id, first.id]);
     }
@@ -592,6 +693,7 @@ mod tests {
                 kind: Some(Kind::Mobile),
                 status: Some(Status::Generated),
                 device: Some(Device::Mobile),
+                mode: Some(Mode::Prototype),
                 ..Default::default()
             },
             2,
@@ -607,6 +709,7 @@ mod tests {
         assert_eq!(copy.kind, "mobile");
         assert_eq!(copy.status, "generated");
         assert_eq!(copy.device, "mobile");
+        assert_eq!(copy.mode, "prototype");
         assert_eq!(copy.created_at, 3);
 
         // 源项目保持不变，且复制品没有对话记录

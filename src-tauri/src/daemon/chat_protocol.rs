@@ -35,6 +35,11 @@ pub fn done_marker(key: &str) -> String {
     format!(r#"<od-done key="{key}"/>"#)
 }
 
+/// 规划轮的生产就绪标记（对齐 OpenDesign）：该轮授权生产且计划可执行时独占最后一行。
+pub fn production_marker(key: &str) -> String {
+    format!(r#"<od-production-ready key="{key}" />"#)
+}
+
 /// 附在本轮用户消息末尾的指令：只包含本轮的 key。
 pub fn turn_instruction(key: &str) -> String {
     format!(
@@ -45,24 +50,76 @@ pub fn turn_instruction(key: &str) -> String {
     )
 }
 
+/// 原型规划轮附在用户消息末尾的生产协议指令（只包含本轮的生产标记 key）。
+pub fn production_instruction(key: &str) -> String {
+    format!(
+        "[production protocol] If this request authorizes building the prototype and your plan is ready to execute, \
+         end this reply with the production marker {marker} on its own final line, after the plan. \
+         Mainline will start the production turn automatically. \
+         Omit it for plan-only requests, questions, or direct edits already completed in this turn. \
+         Copy it verbatim and do not mention it.",
+        marker = production_marker(key)
+    )
+}
+
 /// 从完整文本中去掉本轮的标记（用于存库与返回值）。
+#[allow(dead_code)]
 pub fn strip_done_marker(text: &str, key: &str) -> String {
     text.replace(&done_marker(key), "")
 }
 
-/// 流式扫描器：边收增量边剥掉标记，并在第一次看到标记时发出 `Done` 事件。
+/// 去掉本轮实际下发的完成标记与（可选的）生产就绪标记。
+pub fn strip_protocol_markers(text: &str, done_key: &str, ready_key: Option<&str>) -> String {
+    let mut out = text.replace(&done_marker(done_key), "");
+    if let Some(key) = ready_key {
+        out = out.replace(&production_marker(key), "");
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkerKind {
+    Done,
+    ProductionReady,
+}
+
+struct Marker {
+    kind: MarkerKind,
+    text: String,
+}
+
+/// 流式扫描器：边收增量边剥掉控制标记（完成标记与可选的生产就绪标记），
+/// 并在第一次看到完成标记时发出 `Done` 事件。生产就绪标记只记录，供调用方决定是否续跑。
 ///
 /// 标记可能被切在两个增量之间（例如 `<od-do` 与 `ne key=…`），所以末尾可能是
-/// 标记前缀的部分会先留在缓冲区，等下一个增量再判断。
+/// 任一标记前缀的部分会先留在缓冲区，等下一个增量再判断。
 pub struct DoneScanner {
-    marker: String,
+    markers: Vec<Marker>,
     pending: String,
+    /// 完成标记是否已出现（`Done` 只发一次）
     seen: bool,
+    /// 是否看见了生产就绪标记
+    ready_seen: bool,
 }
 
 impl DoneScanner {
+    #[allow(dead_code)]
     pub fn new(key: &str) -> Self {
-        Self { marker: done_marker(key), pending: String::new(), seen: false }
+        Self::with_ready(key, None)
+    }
+
+    /// `ready_key` 为 `Some` 时同时剥离该轮的生产就绪标记并记录是否出现。
+    pub fn with_ready(done_key: &str, ready_key: Option<&str>) -> Self {
+        let mut markers = vec![Marker { kind: MarkerKind::Done, text: done_marker(done_key) }];
+        if let Some(key) = ready_key {
+            markers.push(Marker { kind: MarkerKind::ProductionReady, text: production_marker(key) });
+        }
+        Self { markers, pending: String::new(), seen: false, ready_seen: false }
+    }
+
+    /// 本轮是否出现了生产就绪标记。
+    pub fn production_ready(&self) -> bool {
+        self.ready_seen
     }
 
     /// 喂入一段增量文字，返回现在可以发给前端的事件（文字与 `Done`，按顺序）。
@@ -70,14 +127,30 @@ impl DoneScanner {
         self.pending.push_str(delta);
         let mut out = Vec::new();
         loop {
-            if let Some(pos) = self.pending.find(&self.marker) {
+            // 找到最早出现的标记；同位置时按登记顺序（完成标记在前）
+            let mut found: Option<(usize, usize)> = None;
+            for (index, marker) in self.markers.iter().enumerate() {
+                if let Some(pos) = self.pending.find(&marker.text) {
+                    if found.map_or(true, |(best, _)| pos < best) {
+                        found = Some((pos, index));
+                    }
+                }
+            }
+            if let Some((pos, index)) = found {
                 let before = self.pending[..pos].to_string();
                 push_text(&mut out, before);
-                if !self.seen {
-                    self.seen = true;
-                    out.push(AgentEvent::Done);
+                match self.markers[index].kind {
+                    MarkerKind::Done => {
+                        if !self.seen {
+                            self.seen = true;
+                            out.push(AgentEvent::Done);
+                        }
+                    }
+                    MarkerKind::ProductionReady => {
+                        self.ready_seen = true;
+                    }
                 }
-                let rest = self.pending[pos + self.marker.len()..].to_string();
+                let rest = self.pending[pos + self.markers[index].text.len()..].to_string();
                 self.pending = rest;
                 continue;
             }
@@ -99,16 +172,22 @@ impl DoneScanner {
         out
     }
 
-    /// 缓冲区末尾与标记前缀相同的最长长度（只在字符边界上计算）。
+    /// 缓冲区末尾与任一标记前缀相同的最长长度（只在字符边界上计算）。
     fn partial_suffix_len(&self) -> usize {
-        let max = (self.marker.len() - 1).min(self.pending.len());
-        (1..=max)
-            .rev()
-            .find(|&k| {
+        let mut longest = 0;
+        for marker in &self.markers {
+            let max = (marker.text.len() - 1).min(self.pending.len());
+            for k in (1..=max).rev() {
                 let start = self.pending.len() - k;
-                self.pending.is_char_boundary(start) && self.marker.starts_with(&self.pending[start..])
-            })
-            .unwrap_or(0)
+                if self.pending.is_char_boundary(start)
+                    && marker.text.starts_with(&self.pending[start..])
+                {
+                    longest = longest.max(k);
+                    break;
+                }
+            }
+        }
+        longest
     }
 }
 
@@ -193,5 +272,68 @@ mod tests {
         assert_eq!(a.len(), 16);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    fn render_with_ready(chunks: &[&str], ready_key: Option<&str>) -> (String, bool) {
+        let mut scanner = DoneScanner::with_ready(KEY, ready_key);
+        let mut events = Vec::new();
+        for chunk in chunks {
+            events.extend(scanner.feed(chunk));
+        }
+        events.extend(scanner.finish());
+        (render(&events), scanner.production_ready())
+    }
+
+    #[test]
+    fn production_ready_marker_is_stripped_and_flagged_after_done() {
+        let ready = "0123456789abcdef";
+        let text = format!(
+            "过程{}计划正文\n{}",
+            done_marker(KEY),
+            production_marker(ready)
+        );
+        let (out, ready_seen) = render_with_ready(&[&text], Some(ready));
+        assert_eq!(out, "过程|DONE|计划正文\n");
+        assert!(ready_seen);
+
+        // 标记被拆到多个增量里也能剥离
+        let chunks = [
+            "过程<od-done key=\"a7f3c91ed2b40561\"/>计划\n<od-pro",
+            "duction-ready key=\"0123456789abcdef\" />",
+        ];
+        let (out, ready_seen) = render_with_ready(&chunks, Some(ready));
+        assert_eq!(out, "过程|DONE|计划\n");
+        assert!(ready_seen);
+    }
+
+    #[test]
+    fn planning_without_production_marker_is_not_ready() {
+        let text = format!("过程{}只有计划", done_marker(KEY));
+        let (out, ready_seen) = render_with_ready(&[&text], Some("0123456789abcdef"));
+        assert_eq!(out, "过程|DONE|只有计划");
+        assert!(!ready_seen);
+    }
+
+    #[test]
+    fn production_marker_with_another_key_is_not_treated_as_this_turn() {
+        let text = format!("结论\n{}", production_marker("ffffffffffffffff"));
+        let (out, ready_seen) = render_with_ready(&[&text], Some("0123456789abcdef"));
+        assert_eq!(out, text);
+        assert!(!ready_seen);
+    }
+
+    #[test]
+    fn strip_protocol_markers_removes_both_markers() {
+        let ready = "0123456789abcdef";
+        let text = format!(
+            "过程{}计划\n{}",
+            done_marker(KEY),
+            production_marker(ready)
+        );
+        assert_eq!(
+            strip_protocol_markers(&text, KEY, Some(ready)),
+            "过程计划\n"
+        );
+        assert_eq!(strip_protocol_markers("纯文本", KEY, None), "纯文本");
     }
 }

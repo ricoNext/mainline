@@ -1,7 +1,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { AgentCatalog, AgentChannel, ChatAttachment, ChatMessage, ChatMode, Device, ProjectKind } from "../types";
-import { settleNarration } from "../narration";
-import { formatToolInput, summarizeToolInput } from "../toolSummary";
+import { pinPlan, settleNarration } from "../narration";
+import { hasQuestionFormContent } from "../questionForm";
+import { anchorFromToolInput, formatToolInput, summarizeToolInput } from "../toolSummary";
 import type { DaemonEvent } from "./events";
 
 export type ProjectStatus = "draft" | "generated";
@@ -13,8 +14,12 @@ export interface ProjectRecord {
   kind: ProjectKind;
   status: ProjectStatus;
   device: Device;
+  /** 项目类型：普通对话或原型项目 */
+  mode: ChatMode;
   /** 本地工作目录（后端校验后的真实路径） */
   linkedDirs: string[];
+  /** 是否有进行中的回合（后端按 LiveRuns 计算） */
+  running: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -38,6 +43,8 @@ type StoredEvent =
   /** finishedAt：工具结束的时刻（旧数据没有） */
   | { type: "tool_result"; toolUseId: string; isError: boolean; content: string; finishedAt?: number }
   | { type: "done" }
+  /** 原型两轮机制：规划轮进入生产轮的分界 */
+  | { type: "phase"; phase: "production" }
   /** 失败记录的最后一条：本轮的失败原因 */
   | { type: "error"; message: string }
   | { type: "stopped" };
@@ -145,9 +152,9 @@ export function listProjects(): Promise<ProjectRecord[]> {
   return invoke<ProjectRecord[]>("list_projects");
 }
 
-/** 新建草稿项目，ID 由后端生成 */
-export function createProject(name: string): Promise<ProjectRecord> {
-  return invoke<ProjectRecord>("create_project", { name });
+/** 新建草稿项目，ID 由后端生成；`mode` 决定项目类型（普通对话或原型），缺省为普通对话 */
+export function createProject(name: string, mode: ChatMode = "chat"): Promise<ProjectRecord> {
+  return invoke<ProjectRecord>("create_project", { name, mode });
 }
 
 /** 更新项目的部分字段，`updatedAt` 由后端刷新 */
@@ -192,9 +199,21 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
   let stopped = false;
   for (const event of events) {
     if (event.type === "text") {
-      if (event.text) messages.push({ role: "assistant", text: event.text, narration: !doneSeen });
+      if (event.text) {
+        messages.push({
+          role: "assistant",
+          text: event.text,
+          // 澄清问题表单是给用户填的可见内容，即使出现在完成标记之前也不收进执行壳
+          narration: !doneSeen && !hasQuestionFormContent(event.text),
+        });
+      }
     } else if (event.type === "done") {
       doneSeen = true;
+    } else if (event.type === "phase") {
+      // 规划轮结束：把规划结论固定为 plan 气泡，插入生产轮分隔，并重置完成标记状态
+      messages.splice(0, messages.length, ...pinPlan(messages));
+      messages.push({ role: "assistant", text: "", phase: event.phase });
+      doneSeen = false;
     } else if (event.type === "error") {
       // 失败记录：错误卡片位于本轮过程之后，可以重试
       failed = event.message;
@@ -219,6 +238,7 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
           name: event.name,
           summary: summarizeToolInput(event.input),
           input: formatToolInput(event.input),
+          anchor: anchorFromToolInput(event.input),
           status: "running",
         },
         startedAt: event.startedAt,
@@ -328,6 +348,26 @@ export async function openChat(projectId: string, onEvent: (event: DaemonEvent) 
     liveEvents: res.liveEvents,
     live: res.live,
   };
+}
+
+/** 项目原型入口 `index.html` 的状态（Rust `PrototypeArtifact` 的镜像）；还没有生成时为 null */
+export interface PrototypeArtifact {
+  /** 入口文件的绝对路径 */
+  path: string;
+  /** 最后修改时刻（毫秒时间戳） */
+  mtimeMs: number;
+  /** 字节数，与 mtime 一起判断是否被改写 */
+  size: number;
+}
+
+/** 轮询原型入口的状态；还没有生成时为 null */
+export function prototypeArtifact(projectId: string): Promise<PrototypeArtifact | null> {
+  return invoke<PrototypeArtifact | null>("prototype_artifact", { projectId });
+}
+
+/** 原型入口的源码文本（代码视图）；还没有生成时为 null，超过 2 MB 时返回错误 */
+export function prototypeSource(projectId: string): Promise<string | null> {
+  return invoke<string | null>("prototype_source", { projectId });
 }
 
 /** 读取某个渠道可选的模型与推理强度（daemon 实时读取本机 CLI，失败时回退内置列表） */

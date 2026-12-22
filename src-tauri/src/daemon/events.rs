@@ -15,6 +15,8 @@ pub enum AgentEvent {
     ToolResult { tool_use_id: String, is_error: bool, content: String },
     /// 完成标记出现：此前的文字是过程叙述，此后的文字是结论（见 `chat_protocol`）
     Done,
+    /// 原型两轮机制：规划轮结束、自动进入生产轮（目前只有 `production`）
+    Phase { phase: String },
     Result { subtype: String, is_error: bool, duration_ms: Option<u64> },
 }
 
@@ -50,6 +52,8 @@ pub enum StoredEvent {
     },
     /// 过程与结论的分界（之前是过程叙述，之后是结论）
     Done,
+    /// 原型两轮机制：规划轮进入生产轮的分界（界面据此固定规划结论并另起执行壳）
+    Phase { phase: String },
     /// 本轮失败的原因：失败记录的最后一条，界面据此显示错误卡片
     Error { message: String },
     /// 本轮被用户停止（仅在已有输出时记录）：界面据此在壳头显示「已停止」，重新打开后仍然保留
@@ -98,6 +102,7 @@ pub fn record_event(list: &mut Vec<StoredEvent>, event: &AgentEvent, now: i64) {
             finished_at: Some(now),
         }),
         AgentEvent::Done => list.push(StoredEvent::Done),
+        AgentEvent::Phase { phase } => list.push(StoredEvent::Phase { phase: phase.clone() }),
         _ => {}
     }
 }
@@ -200,6 +205,13 @@ mod tests {
         assert_eq!(
             serde_json::to_value(DaemonEvent::Error { message: "boom".into() }).unwrap(),
             json!({ "event": "error", "data": { "message": "boom" } })
+        );
+        assert_eq!(
+            serde_json::to_value(DaemonEvent::Agent(AgentEvent::Phase {
+                phase: "production".into()
+            }))
+            .unwrap(),
+            json!({ "event": "agent", "data": { "type": "phase", "phase": "production" } })
         );
     }
 }
@@ -307,5 +319,21 @@ mod record_tests {
         let json = serde_json::to_string(&parsed).unwrap();
         assert!(!json.contains("null"), "没有时间的字段不应写出 null：{json}");
         assert!(!json.contains("startedAt"));
+    }
+
+    #[test]
+    fn phase_event_round_trips_and_counts_as_structured() {
+        let mut list = Vec::new();
+        record_event(
+            &mut list,
+            &AgentEvent::Phase { phase: "production".into() },
+            5,
+        );
+        assert_eq!(list, vec![StoredEvent::Phase { phase: "production".into() }]);
+        assert!(has_structured_events(&list));
+        let json = serde_json::to_value(&list).unwrap();
+        assert_eq!(json, json!([{ "type": "phase", "phase": "production" }]));
+        let parsed: Vec<StoredEvent> = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed, list);
     }
 }

@@ -22,8 +22,8 @@ pub fn claude_bin() -> String {
         .unwrap_or_else(|| "claude".to_string())
 }
 
-/// 组装 `claude -p` 的参数：固定参数 → 会话参数（新建或续传）→ 目录校验后的额外参数（`--model` / `--effort`）。
-pub fn build_args(session: &SessionPlan, extra_args: &[String]) -> Vec<String> {
+/// 组装 `claude -p` 的参数：固定参数 → 稳定的系统提示词 → 会话参数（新建或续传）→ 目录校验后的额外参数（`--model` / `--effort`）。
+pub fn build_args(session: &SessionPlan, extra_args: &[String], system_prompt: &str) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -38,9 +38,9 @@ pub fn build_args(session: &SessionPlan, extra_args: &[String]) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    // 稳定的对话协议提示词：每轮相同，利于缓存；每轮变化的 key 放在用户消息里
+    // 稳定的系统提示词：每轮相同，利于缓存；每轮变化的 key 放在用户消息里
     args.push("--append-system-prompt".to_string());
-    args.push(super::chat_protocol::SYSTEM_PROMPT.to_string());
+    args.push(system_prompt.to_string());
     match session {
         SessionPlan::New(id) => {
             args.push("--session-id".to_string());
@@ -65,6 +65,7 @@ pub async fn run_stream<F>(
     cwd: &Path,
     session: &SessionPlan,
     extra_args: &[String],
+    system_prompt: &str,
     emit: &F,
     cancel: &CancellationToken,
 ) -> Result<RunResult, String>
@@ -74,7 +75,7 @@ where
     let before = snapshot(cwd);
 
     let mut cmd = Command::new(bin);
-    cmd.args(build_args(session, extra_args))
+    cmd.args(build_args(session, extra_args, system_prompt))
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -460,7 +461,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_m
         let events: Mutex<Vec<AgentEvent>> = Mutex::new(Vec::new());
 
         let plan = SessionPlan::New("11111111-2222-3333-4444-555555555555".into());
-        let result = run_stream(script.to_str().unwrap(), "打个招呼", &dir, &plan, &[], &|ev| {
+        let result = run_stream(script.to_str().unwrap(), "打个招呼", &dir, &plan, &[], "test-system-prompt", &|ev| {
             events.lock().unwrap().push(ev);
         }, &CancellationToken::new())
         .await
@@ -473,6 +474,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_m
         // 新会话参数确实传给了 CLI
         let args = std::fs::read_to_string(&args_file).unwrap();
         assert!(args.contains("--session-id\n11111111-2222-3333-4444-555555555555"), "args: {args}");
+        assert!(args.contains("test-system-prompt"), "args: {args}");
         assert!(!args.contains("--resume"));
         let _ = std::fs::remove_file(&args_file);
 
@@ -511,6 +513,7 @@ sleep 30
             &dir,
             &plan,
             &[],
+            crate::daemon::chat_protocol::SYSTEM_PROMPT,
             &|ev| {
                 if matches!(ev, AgentEvent::TextDelta { .. }) {
                     token.cancel();
@@ -541,6 +544,7 @@ sleep 30
             &dir,
             &plan,
             &[],
+            crate::daemon::chat_protocol::SYSTEM_PROMPT,
             &|_| {},
             &CancellationToken::new(),
         )
@@ -552,24 +556,24 @@ sleep 30
     #[test]
     fn build_args_appends_model_and_effort_after_fixed_flags() {
         let plan = SessionPlan::New("abc".into());
-        let fixed = build_args(&plan, &[]);
+        let fixed = build_args(&plan, &[], crate::daemon::chat_protocol::SYSTEM_PROMPT);
         assert_eq!(fixed.last().map(String::as_str), Some("abc"));
         assert!(!fixed.iter().any(|a| a == "--model"));
 
         let extra = vec!["--model".to_string(), "sonnet".to_string(), "--effort".to_string(), "high".to_string()];
-        let args = build_args(&plan, &extra);
+        let args = build_args(&plan, &extra, crate::daemon::chat_protocol::SYSTEM_PROMPT);
         assert_eq!(&args[args.len() - 4..], &extra[..]);
         assert_eq!(args[0], "-p");
     }
 
     #[test]
     fn build_args_uses_session_id_for_new_and_resume_for_resume() {
-        let new_args = build_args(&SessionPlan::New("abc".into()), &[]);
+        let new_args = build_args(&SessionPlan::New("abc".into()), &[], crate::daemon::chat_protocol::SYSTEM_PROMPT);
         let pos = new_args.iter().position(|a| a == "--session-id").expect("--session-id");
         assert_eq!(new_args[pos + 1], "abc");
         assert!(!new_args.iter().any(|a| a == "--resume"));
 
-        let resume_args = build_args(&SessionPlan::Resume("abc".into()), &[]);
+        let resume_args = build_args(&SessionPlan::Resume("abc".into()), &[], crate::daemon::chat_protocol::SYSTEM_PROMPT);
         let pos = resume_args.iter().position(|a| a == "--resume").expect("--resume");
         assert_eq!(resume_args[pos + 1], "abc");
         assert!(!resume_args.iter().any(|a| a == "--session-id"));
@@ -579,7 +583,7 @@ sleep 30
     fn session_flags_come_before_extra_args() {
         let plan = SessionPlan::Resume("abc".into());
         let extra = vec!["--model".to_string(), "sonnet".to_string()];
-        let args = build_args(&plan, &extra);
+        let args = build_args(&plan, &extra, crate::daemon::chat_protocol::SYSTEM_PROMPT);
         let resume = args.iter().position(|a| a == "--resume").unwrap();
         let model = args.iter().position(|a| a == "--model").unwrap();
         assert!(resume < model);

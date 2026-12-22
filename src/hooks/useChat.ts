@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { chat as requestChat, openChat, stopChat } from "../daemon/api";
 import type { DaemonEvent } from "../daemon/events";
-import { isTurnAnchor, settleNarration } from "../narration";
-import { formatToolInput, summarizeToolInput } from "../toolSummary";
+import { isTurnAnchor, pinPlan, settleNarration } from "../narration";
+import { hasQuestionFormContent } from "../questionForm";
+import { anchorFromToolInput, formatToolInput, summarizeToolInput } from "../toolSummary";
 import type { AgentChannel, ChatAttachment, ChatMessage, ChatMode, Chats, ToolCall } from "../types";
 
 interface UseChatOptions {
@@ -18,6 +19,22 @@ interface UseChatOptions {
   mode?: ChatMode;
   /** 请求失败时的回调（由上层决定如何提示用户） */
   onError?: (error: unknown) => void;
+  /**
+   * 某个项目的运行状态变化（开始 / 结束，包括重新接入进行中的回合）：
+   * 上层据此同步侧栏的「生成中」标记；切换项目不会影响其他项目的运行。
+   */
+  onRunChange?: (projectId: string, running: boolean) => void;
+  /**
+   * 一轮结束时本轮产生或改动的文件（相对工作目录的路径）；只在有文件时调用。
+   * 原型预览据此判断是否需要重新加载 index.html。
+   */
+  onArtifacts?: (projectId: string, artifactPaths: string[]) => void;
+}
+
+/** 一个项目自己的运行状态：只有该项目的回合在跑，其他项目仍可正常发送与切换 */
+interface RunState {
+  thinking: boolean;
+  reasoning: boolean;
 }
 
 /** 一轮的收尾信息：由事件顺序决定，实时接收与重新打开进行中的回合得到相同结果 */
@@ -32,15 +49,54 @@ interface TurnState {
   doneSeen: boolean;
 }
 
-/** 对话状态：按项目维度保存消息，并负责发送与流式接收（输入框内容由组件自己管理） */
-export function useChat({ activeProjectId, agent = "claude", model, effort, mode = "chat", onError }: UseChatOptions) {
+/** 对话状态：按项目维度保存消息与运行状态，并负责发送与流式接收（输入框内容由组件自己管理） */
+export function useChat({
+  activeProjectId,
+  agent = "claude",
+  model,
+  effort,
+  mode = "chat",
+  onError,
+  onRunChange,
+  onArtifacts,
+}: UseChatOptions) {
   const [chats, setChats] = useState<Chats>({});
-  const [busy, setBusy] = useState(false);
-  const [thinking, setThinking] = useState(false);
-  /** 模型正在思考：收到任何思考事件（含空增量）即为真，回复结束后清除 */
-  const [reasoning, setReasoning] = useState(false);
+  /** 正在运行的项目及其思考状态（按项目隔离：切换项目时互不影响） */
+  const [runs, setRuns] = useState<Record<string, RunState>>({});
   // 已从数据库读取过历史的项目：同一次应用运行中只读一次，之后以内存状态为准
   const loadedRef = useRef<Set<string>>(new Set());
+  const onRunChangeRef = useRef(onRunChange);
+  onRunChangeRef.current = onRunChange;
+  const onArtifactsRef = useRef(onArtifacts);
+  onArtifactsRef.current = onArtifacts;
+
+  /** 开始一轮：标记该项目为运行中（思考中） */
+  const startRun = useCallback((projectId: string) => {
+    setRuns((prev) =>
+      prev[projectId] ? prev : { ...prev, [projectId]: { thinking: true, reasoning: false } },
+    );
+  }, []);
+
+  /** 更新某个项目的思考状态；项目不在运行中时忽略 */
+  const patchRun = useCallback((projectId: string, patch: Partial<RunState>) => {
+    setRuns((prev) =>
+      prev[projectId] ? { ...prev, [projectId]: { ...prev[projectId], ...patch } } : prev,
+    );
+  }, []);
+
+  /** 结束一轮：清除该项目的运行状态 */
+  const clearRun = useCallback((projectId: string) => {
+    setRuns((prev) => {
+      if (!prev[projectId]) return prev;
+      const next = { ...prev };
+      delete next[projectId];
+      return next;
+    });
+  }, []);
+
+  const notifyRun = useCallback((projectId: string, running: boolean) => {
+    onRunChangeRef.current?.(projectId, running);
+  }, []);
 
   const append = useCallback((projectId: string, message: ChatMessage) => {
     setChats((prev) => ({
@@ -97,7 +153,10 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
           message.role !== "assistant" ||
           message.tool ||
           message.thinking !== undefined ||
-          message.narration
+          message.plan ||
+          message.phase !== undefined ||
+          message.narration ||
+          hasQuestionFormContent(message.text)
         ) {
           return message;
         }
@@ -105,6 +164,26 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
         return { ...message, narration: true };
       });
       return changed ? { ...prev, [projectId]: next } : prev;
+    });
+  }, []);
+
+  /**
+   * 原型规划轮结束（进入生产轮）：把本轮的规划结论固定为 plan 气泡，
+   * 并插入生产轮分隔标记；之后生产轮的过程叙述不会折叠规划计划。
+   */
+  const pinPlanTurn = useCallback((projectId: string) => {
+    setChats((prev) => {
+      const list = prev[projectId] ?? [];
+      let start = list.length - 1;
+      while (start >= 0 && !isTurnAnchor(list[start])) start -= 1;
+      const prefix = list.slice(0, start + 1);
+      const turn = list.slice(start + 1);
+      const next = [
+        ...prefix,
+        ...pinPlan(turn),
+        { role: "assistant" as const, text: "", phase: "production" as const },
+      ];
+      return { ...prev, [projectId]: next };
     });
   }, []);
 
@@ -203,7 +282,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
       const appendDelta = (delta: string) => {
         thinkingStarted = false;
         // 出现过过程消息、且还没有完成标记：这段文字是过程叙述（进执行壳）；否则是结论气泡
-        const narration = processSeen && !state.doneSeen;
+        const baseNarration = processSeen && !state.doneSeen;
         const now = Date.now();
         setChats((prev) => {
           const list = prev[projectId] ?? [];
@@ -214,14 +293,27 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
             last.role === "assistant" &&
             !last.tool &&
             !last.error &&
-            last.thinking === undefined &&
-            (last.narration ?? false) === narration
+            !last.plan &&
+            last.phase === undefined &&
+            last.thinking === undefined
           ) {
-            return {
-              ...prev,
-              [projectId]: [...list.slice(0, -1), { ...last, text: last.text + delta, updatedAt: now }],
-            };
+            const combined = last.text + delta;
+            // 澄清问题表单是给用户填的可见内容：一旦出现表单标记，就从执行壳里挪回结论气泡
+            const narration = baseNarration && !hasQuestionFormContent(combined);
+            if (
+              (last.narration ?? false) === narration ||
+              (last.narration === true && !narration)
+            ) {
+              return {
+                ...prev,
+                [projectId]: [
+                  ...list.slice(0, -1),
+                  { ...last, text: combined, narration, updatedAt: now },
+                ],
+              };
+            }
           }
+          const narration = baseNarration && !hasQuestionFormContent(delta);
           return {
             ...prev,
             [projectId]: [...list, { role: "assistant", text: delta, narration, startedAt: now, updatedAt: now }],
@@ -239,13 +331,12 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
             const ev = event.data;
             switch (ev.type) {
               case "text_delta":
-                setThinking(false);
+                patchRun(projectId, { thinking: false });
                 appendDelta(ev.delta);
                 break;
               case "thinking_delta":
                 // 事件驱动：只要收到思考事件就显示"思考中"，即使内容为空（claude 的保活帧）
-                setThinking(false);
-                setReasoning(true);
+                patchRun(projectId, { thinking: false, reasoning: true });
                 // 空增量不生成空的思考块，但仍算一次活动（保活帧也代表还在想）
                 if (ev.delta) appendThinking(ev.delta);
                 else touchProcess(projectId);
@@ -264,6 +355,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
                     name: ev.name,
                     summary: summarizeToolInput(ev.input),
                     input: formatToolInput(ev.input),
+                    anchor: anchorFromToolInput(ev.input),
                     status: "running",
                   },
                   startedAt: now,
@@ -280,6 +372,16 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
                 thinkingStarted = false;
                 narrateTurn(projectId);
                 break;
+              case "phase":
+                if (ev.phase === "production") {
+                  // 规划轮结束：固定规划结论，重置完成标记与过程状态，生产轮重新开始叙述判定
+                  state.doneSeen = false;
+                  processSeen = false;
+                  thinkingStarted = false;
+                  pinPlanTurn(projectId);
+                  patchRun(projectId, { thinking: true, reasoning: false });
+                }
+                break;
               case "result":
                 console.log("[chat] result", ev);
                 break;
@@ -291,18 +393,21 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
           case "error":
             state.sawError = true;
             console.error("[chat] daemon error:", event.data.message);
-            setThinking(false);
+            patchRun(projectId, { thinking: false });
             // 运行期失败：daemon 已把这一轮记入库中，错误卡片可以重试
             appendError(projectId, event.data.message, true);
             break;
           case "end":
-            setThinking(false);
+            patchRun(projectId, { thinking: false });
             console.log("[chat] end · artifactPaths:", event.data.artifactPaths, event.data);
             if (event.data.status === "cancelled") {
               state.cancelled = true;
               // 停止的状态由执行壳头表达（「已停止」），不再在正文末尾追加说明
               markTurnStopped(projectId);
             }
+            // 本轮的产物（新增或改动的文件）：交给上层刷新原型预览
+            const artifacts = event.data.artifactPaths ?? [];
+            if (artifacts.length > 0) onArtifactsRef.current?.(projectId, artifacts);
             onEnd?.();
             break;
         }
@@ -310,7 +415,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
 
       return { handle, state };
     },
-    [append, appendError, finishTool, touchProcess, narrateTurn, markTurnStopped],
+    [append, appendError, finishTool, touchProcess, narrateTurn, pinPlanTurn, markTurnStopped, patchRun],
   );
 
   // 激活项目时从本地数据库恢复历史消息；若有进行中的回合，接管它并回放已错过的事件（C-09）
@@ -329,12 +434,12 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
         // 若加载期间已经发送过新消息，保留内存中的状态，不用数据库结果覆盖
         setChats((prev) => (prev[pid] ? prev : { ...prev, [pid]: messages }));
         if (!live) return;
-        // 回合仍在进行：界面恢复为运行中，回放已错过的事件，之后的事件实时处理
-        setBusy(true);
-        setThinking(true);
+        // 回合仍在进行（例如页面重载后切回）：该项目恢复为运行中，回放已错过的事件，之后的事件实时处理
+        startRun(pid);
+        notifyRun(pid, true);
         const handler = createTurnHandler(pid, () => {
-          setReasoning(false);
-          setBusy(false);
+          clearRun(pid);
+          notifyRun(pid, false);
           finishTurn(pid, handler.state.doneSeen);
         });
         turn = handler;
@@ -344,7 +449,7 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
         loadedRef.current.delete(pid); // 失败后允许下次切换时重试
         console.error("[chat] 读取历史消息失败：", err);
       });
-  }, [activeProjectId, createTurnHandler, finishTurn]);
+  }, [activeProjectId, createTurnHandler, finishTurn, startRun, clearRun, notifyRun]);
 
   /**
    * 发送已去除首尾空白的文本；生成中或没有激活项目时忽略。
@@ -359,10 +464,11 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
       const attachments = options?.attachments ?? [];
       // 首条消息发生在项目刚创建之后：可以显式指定项目，不依赖闭包里尚未更新的 activeProjectId
       const pid = options?.projectId ?? activeProjectId;
-      // 文字与附件至少有一样；重试时文字沿用库里的记录（可能为空，只有附件）
-      if ((!text && attachments.length === 0 && !retry) || busy || !pid) return false;
+      // 文字与附件至少有一样；只禁止同一个项目重复发送，其他项目仍可并行运行
+      if ((!text && attachments.length === 0 && !retry) || !pid || runs[pid]) return false;
 
-      setBusy(true);
+      startRun(pid);
+      notifyRun(pid, true);
       if (retry) {
         // 重试沿用已有的用户消息（库里已经有一条），错误卡片成为本轮的起点
         markRetryStart(pid);
@@ -375,7 +481,6 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
           ...(attachments.length > 0 ? { attachments } : {}),
         });
       }
-      setThinking(true);
 
       const turn = createTurnHandler(pid);
       let succeeded = false;
@@ -402,15 +507,15 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
           onError?.(err);
         }
       } finally {
-        setThinking(false);
-        setReasoning(false);
-        setBusy(false);
+        // 只清当前项目的运行状态：用户可能在生成期间已切到别的项目
+        clearRun(pid);
+        notifyRun(pid, false);
         finishTurn(pid, turn.state.doneSeen);
       }
       return succeeded;
     },
     [
-      busy,
+      runs,
       activeProjectId,
       agent,
       model,
@@ -421,6 +526,9 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
       markRetryStart,
       createTurnHandler,
       finishTurn,
+      startRun,
+      clearRun,
+      notifyRun,
       onError,
     ],
   );
@@ -430,13 +538,13 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
    * 用户消息沿用库里已有的那一条，不会重复出现。
    */
   const retry = useCallback(async (): Promise<boolean> => {
-    if (!activeProjectId || busy) return false;
+    if (!activeProjectId || runs[activeProjectId]) return false;
     const list = chats[activeProjectId] ?? [];
     const last = list[list.length - 1];
     const user = [...list].reverse().find((m) => m.role === "user");
     if (!last?.error?.retryable || !user) return false;
     return await send(user.text, { retry: true });
-  }, [activeProjectId, busy, chats, send]);
+  }, [activeProjectId, runs, chats, send]);
 
   /** 停止当前项目正在运行的 agent；已生成的部分内容会保留并标注为已停止 */
   const stop = useCallback(() => {
@@ -448,6 +556,13 @@ export function useChat({ activeProjectId, agent = "claude", model, effort, mode
   }, [activeProjectId, onError]);
 
   const messages = activeProjectId ? (chats[activeProjectId] ?? []) : [];
+  // 当前项目的运行状态：其他项目在后台运行时，当前项目仍可正常发送与切换
+  const activeRun = activeProjectId ? runs[activeProjectId] : undefined;
+  const busy = !!activeRun;
+  const thinking = activeRun?.thinking ?? false;
+  const reasoning = activeRun?.reasoning ?? false;
+  /** 正在运行的项目 id（侧栏据此显示「生成中」） */
+  const runningIds = useMemo(() => new Set(Object.keys(runs)), [runs]);
 
-  return { messages, thinking, reasoning, busy, send, stop, retry };
+  return { messages, thinking, reasoning, busy, runningIds, send, stop, retry };
 }
