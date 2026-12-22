@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { getVersion } from "@tauri-apps/api/app";
 import { isTauri } from "@tauri-apps/api/core";
 import { ProviderLogo } from "../../../components/AgentPicker";
 import { DialogShell, dlgClose } from "../../../components/DialogShell";
 import { AGENT_CHANNELS, CUSTOM_INSTRUCTIONS_MAX, DEFAULT_PREFS, FMT_LABEL, PALETTE_SWATCHES } from "../../../data";
 import { resolveSelection, useAgentCatalog, type CatalogStatus } from "../../../hooks/useAgentCatalog";
+import type { AppUpdater } from "../../../hooks/useUpdater";
 import { Icon, type IconName } from "../../../icons";
 import type { AgentCatalog, AgentChannel, AgentSelection, ExportFmt, PaletteKey, Prefs } from "../../../types";
 
@@ -23,6 +23,8 @@ interface SettingsDialogProps {
   /** 设置修改即保存（自动保存），由工作区写入本地偏好 */
   onChange: (next: Prefs) => void;
   onClose: () => void;
+  /** 应用内更新状态（关于分区的手动检查与安装弹窗） */
+  updater: AppUpdater;
 }
 
 const fieldCls = "flex flex-col gap-[5px]";
@@ -37,11 +39,10 @@ function catalogStatusLabel(status: CatalogStatus, catalog: AgentCatalog | null)
 }
 
 /** 设置弹窗：左侧分区导航 + 右侧内容区，更改自动保存 */
-export function SettingsDialog({ open, prefs, onChange, onClose }: SettingsDialogProps) {
+export function SettingsDialog({ open, prefs, onChange, onClose, updater }: SettingsDialogProps) {
   const [section, setSection] = useState<SectionId>("general");
   const [savedFlash, setSavedFlash] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [version, setVersion] = useState("");
   // 只用于判断 prefs 是否真的发生了变化，避免打开弹窗时闪现「已保存」
   const initialPrefsRef = useRef(prefs);
 
@@ -56,20 +57,6 @@ export function SettingsDialog({ open, prefs, onChange, onClose }: SettingsDialo
   useEffect(() => {
     if (!open) return;
     setConfirmReset(false);
-    if (isTauri()) {
-      let cancelled = false;
-      getVersion()
-        .then((v) => {
-          if (!cancelled) setVersion(v);
-        })
-        .catch(() => {
-          if (!cancelled) setVersion("未知");
-        });
-      return () => {
-        cancelled = true;
-      };
-    }
-    setVersion("开发预览");
   }, [open]);
 
   useEffect(() => {
@@ -178,7 +165,7 @@ export function SettingsDialog({ open, prefs, onChange, onClose }: SettingsDialo
             {section === "about" ? (
               <AboutSection
                 prefs={prefs}
-                version={version}
+                updater={updater}
                 confirmReset={confirmReset}
                 onRequestReset={() => setConfirmReset(true)}
                 onCancelReset={() => setConfirmReset(false)}
@@ -476,23 +463,25 @@ function InstructionsSection({
 
 function AboutSection({
   prefs,
-  version,
+  updater,
   confirmReset,
   onRequestReset,
   onCancelReset,
   onConfirmReset,
 }: {
   prefs: Prefs;
-  version: string;
+  updater: AppUpdater;
   confirmReset: boolean;
   onRequestReset: () => void;
   onCancelReset: () => void;
   onConfirmReset: () => void;
 }) {
   const channel = AGENT_CHANNELS.find((c) => c.key === prefs.agent);
+  const desktop = isTauri();
+  const manualStatus = updater.manualStatus;
   const rows: { label: string; value: string }[] = [
     { label: "应用", value: "Mainline" },
-    { label: "版本", value: version || "读取中…" },
+    { label: "版本", value: updater.currentVersion || "读取中…" },
     { label: "运行环境", value: isTauri() ? "Tauri 桌面端" : "浏览器预览" },
     { label: "平台", value: typeof navigator !== "undefined" ? navigator.platform || "未知" : "未知" },
     { label: "默认渠道", value: channel ? `${channel.label}（${channel.cli} CLI）` : prefs.agent },
@@ -510,6 +499,46 @@ function AboutSection({
             </div>
           ))}
         </dl>
+      </SettingsCard>
+
+      <SettingsCard
+        title="软件更新"
+        hint={
+          updater.currentVersion
+            ? `当前版本 ${updater.currentVersion}，发现新版本时会弹窗展示更新内容，确认后才会下载安装。`
+            : "发现新版本时会弹窗展示更新内容，确认后才会下载安装。"
+        }
+        action={
+          <button
+            type="button"
+            onClick={() => void updater.check("manual")}
+            disabled={!desktop || manualStatus.kind === "checking"}
+            className="inline-flex h-9 flex-none items-center gap-1.5 rounded-md border border-border bg-white px-3.5 text-md font-medium text-fg transition-[background-color,border-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Icon
+              name="refresh"
+              size={15}
+              className={manualStatus.kind === "checking" ? "animate-spin" : ""}
+            />
+            检查更新
+          </button>
+        }
+      >
+        <p
+          className={`m-0 text-sm ${
+            manualStatus.kind === "error" ? "text-danger" : "text-muted"
+          }`}
+        >
+          {!desktop
+            ? "浏览器预览不支持检查更新，请在桌面端使用。"
+            : manualStatus.kind === "checking"
+              ? "正在检查更新…"
+              : manualStatus.kind === "uptodate"
+                ? "当前已是最新版本。应用启动时也会自动检查一次。"
+                : manualStatus.kind === "error"
+                  ? `检查失败：${manualStatus.message}`
+                  : "应用启动时会自动检查一次，也可以随时手动检查。"}
+        </p>
       </SettingsCard>
 
       <SettingsCard title="重置设置" hint="恢复默认渠道、默认配色、默认导出格式、各渠道默认模型与推理强度，并清空全局规则。">

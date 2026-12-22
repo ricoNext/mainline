@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { AppUpdater } from "../../../hooks/useUpdater";
 import type { Prefs } from "../../../types";
 import { Icon } from "../../../icons";
 import { SettingsDialog } from "./SettingsDialog";
@@ -6,10 +7,11 @@ import { SettingsDialog } from "./SettingsDialog";
 interface AccountEntryProps {
   prefs: Prefs;
   onChange: (next: Prefs) => void;
+  updater: AppUpdater;
 }
 
 /** 账户入口：自己管理设置弹窗的开关；设置修改即时保存后交给页面处理 */
-export function AccountEntry({ prefs, onChange }: AccountEntryProps) {
+export function AccountEntry({ prefs, onChange, updater }: AccountEntryProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   return (
@@ -38,6 +40,7 @@ export function AccountEntry({ prefs, onChange }: AccountEntryProps) {
         prefs={prefs}
         onChange={onChange}
         onClose={() => setSettingsOpen(false)}
+        updater={updater}
       />
     </>
   );

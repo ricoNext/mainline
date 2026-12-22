@@ -39,6 +39,15 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJERDNCNDUwQTI5NDQxRkYKUldUL1FaU2lVTFRUTFFJbXJteDd3bUxYL3FXYmQzN01GeTNtS0EyNVYyVzBTNGI4Vm5ydDJHT1kK",
+      "endpoints": [
+        "https://github.com/ricoNext/mainline/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

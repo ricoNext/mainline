@@ -23,21 +23,39 @@ interface DialogShellProps {
   labelledBy: string;
   /** default：常规表单弹窗；wide：设置等两栏弹窗 */
   size?: "default" | "wide";
+  /** 弹窗被 Esc / 点击遮罩关闭时是否允许关闭（下载安装中禁止关闭） */
+  closeDisabled?: boolean;
   children: ReactNode;
 }
 
 /** 原生 <dialog> 的封装：根据 open 打开 / 关闭，并把关闭事件回传给调用方 */
-export function DialogShell({ open, onClose, labelledBy, size = "default", children }: DialogShellProps) {
+export function DialogShell({
+  open,
+  onClose,
+  labelledBy,
+  size = "default",
+  closeDisabled = false,
+  children,
+}: DialogShellProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const closeDisabledRef = useRef(closeDisabled);
+  closeDisabledRef.current = closeDisabled;
 
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
     const handleClose = () => onCloseRef.current();
+    const handleCancel = (e: Event) => {
+      if (closeDisabledRef.current) e.preventDefault();
+    };
     d.addEventListener("close", handleClose);
-    return () => d.removeEventListener("close", handleClose);
+    d.addEventListener("cancel", handleCancel);
+    return () => {
+      d.removeEventListener("close", handleClose);
+      d.removeEventListener("cancel", handleCancel);
+    };
   }, []);
 
   useEffect(() => {
@@ -59,7 +77,7 @@ export function DialogShell({ open, onClose, labelledBy, size = "default", child
       ref={ref}
       aria-labelledby={labelledBy}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onCloseRef.current();
+        if (e.target === e.currentTarget && !closeDisabledRef.current) onCloseRef.current();
       }}
       className={`m-auto overflow-hidden rounded-[14px] border border-border bg-white p-0 text-fg shadow-deep backdrop:bg-[rgba(16,24,40,0.36)] ${
         size === "wide"

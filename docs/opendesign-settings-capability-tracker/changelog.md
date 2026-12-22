@@ -33,3 +33,15 @@
     模型与推理强度、目录重新读取）、指令与规则（`prefs.customInstructions`，
     经 `chat` 命令注入系统提示词）、关于（环境信息与恢复默认设置）
   - 设置变更即时写入 `mainline.prefs`，头部展示「更改自动保存 / 已保存」状态
+- 2026-12-22：补齐 Mainline 版本更新全套流程，参考同级 octopus 项目的 Tauri updater 方案：
+  - 勾选 `S-90`（更新检查与操作）；进度 95 项中完成 5 项
+  - 客户端：`src/hooks/useUpdater.ts`（静默 / 手动检查、下载进度、安装重启）、
+    `src/components/UpdateDialog.tsx`（更新说明与进度弹窗），工作区挂载后 4 秒
+    静默检查；设置「关于」分区新增「软件更新」卡片与状态提示
+  - 发布端：`scripts/release.mjs`（`pnpm release -- patch|minor|major|<version>`
+    同步提升 4 处版本号、更新 changelog、提交并推送 tag）、
+    `.github/workflows/release.yml`（签名预检、构建并发布 GitHub Release 与
+    `latest.json`）、`build-macos.yml`（手动出包）、签名包装脚本
+  - 配置：`src-tauri/tauri.conf.json` 的 `plugins.updater` 与
+    `createUpdaterArtifacts`、`updater:default` / `process:allow-restart` 权限、
+    Rust 插件注册、`changelog.md` 初始版本记录

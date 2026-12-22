@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Toast } from "../../components/Toast";
+import { UpdateDialog } from "../../components/UpdateDialog";
 import { validateLinkedDirs } from "../../daemon/api";
 import { detectKind, makeProjectName } from "../../data";
 import { Icon } from "../../icons";
@@ -9,6 +10,7 @@ import { useAgentCatalog, resolveSelection } from "../../hooks/useAgentCatalog";
 import { useChat } from "../../hooks/useChat";
 import { COLUMN_LIMITS, defaultSidebarWidth, useColumnWidths } from "../../hooks/useColumnWidths";
 import { usePreferences } from "../../hooks/usePreferences";
+import { useUpdater } from "../../hooks/useUpdater";
 import { useProjects } from "../../hooks/useProjects";
 import { useToast } from "../../hooks/useToast";
 import type { ChatAttachment, ChatMode, ProjectKind } from "../../types";
@@ -46,6 +48,14 @@ export function Workspace() {
   const toast = useToast();
   const projects = useProjects({ onError: () => toast.show("项目保存失败，请检查本地数据库") });
   const { prefs, savePrefs } = usePreferences();
+  const updater = useUpdater();
+
+  // 启动 4 秒后静默检查一次更新；失败不打扰用户，设置页可随时手动检查
+  const checkUpdate = updater.check;
+  useEffect(() => {
+    const timer = window.setTimeout(() => void checkUpdate("silent"), 4000);
+    return () => window.clearTimeout(timer);
+  }, [checkUpdate]);
 
   // 供应商控件：当前渠道的目录与选择（选择先对齐到目录，失效值回退为「默认」）
   const { catalog, status: catalogStatus } = useAgentCatalog(prefs.agent);
@@ -361,7 +371,7 @@ export function Workspace() {
                 onRename={handleRename}
                 onDuplicate={handleDuplicate}
                 onDelete={handleDelete}
-                footer={<AccountEntry prefs={prefs} onChange={savePrefs} />}
+                footer={<AccountEntry prefs={prefs} onChange={savePrefs} updater={updater} />}
               />
             </div>
             {!sidebarOverlay && (
@@ -422,6 +432,14 @@ export function Workspace() {
         )}
       </div>
       <Toast message={toast.message} visible={toast.visible} />
+      <UpdateDialog
+        open={updater.dialogOpen}
+        phase={updater.phase}
+        info={updater.updateInfo}
+        error={updater.dialogError}
+        onInstall={() => void updater.install()}
+        onDismiss={updater.dismiss}
+      />
     </div>
   );
 }

@@ -1,0 +1,85 @@
+name: Release
+
+# release.mjs 打 tag 推送后触发：构建 dmg、生成 latest.json 并发布到 GitHub Releases。
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    # Tauri CLI 只会从构建进程的环境变量读取 updater 私钥。
+    # 放在 job 级别，确保 shell 预检和 tauri-action 使用完全相同的环境。
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      # 提前校验签名私钥，避免完整构建跑完才因缺 Secret 失败。
+      - name: 校验签名私钥
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY 未注入当前 job。请确认它是 Settings → Secrets and variables → Actions 下的 Repository secret，而不是本机文件或普通变量。"
+            exit 1
+          fi
+
+          # 用与正式构建完全相同的环境变量签名一个临时文件，提前验证
+          # 私钥内容和密码，而不是等完整构建结束后才失败。
+          test_file="$RUNNER_TEMP/tauri-signing-preflight.txt"
+          printf 'tauri updater signing preflight\n' > "$test_file"
+          pnpm tauri signer sign "$test_file"
+
+      # tauri-action@v0 在 macOS 上会替换构建子进程的环境变量，
+      # 因此把密钥临时写入工作区，由构建包装脚本重新导出。
+      - name: 准备 Tauri 签名文件
+        run: |
+          umask 077
+          printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" > .tauri-signing-private-key
+          printf '%s' "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" > .tauri-signing-private-key-password
+
+      # 从 changelog.md 提取最顶部的版本段落作为 Release 说明，
+      # tauri-action 会把它写入 latest.json 的 notes，应用内更新弹窗据此展示更新内容。
+      - name: 提取更新说明
+        id: changelog
+        run: |
+          {
+            echo 'body<<CHANGELOG_EOF'
+            awk '/^## \[/{if (found) exit; found=1} found{print}' changelog.md
+            echo 'CHANGELOG_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 构建并发布
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tauriScript: bash scripts/tauri-build-with-signing.sh
+          tagName: ${{ github.ref_name }}
+          releaseName: Mainline ${{ github.ref_name }}
+          releaseBody: ${{ steps.changelog.outputs.body }}
+          releaseDraft: false
+          prerelease: false
+
+      - name: 清理 Tauri 签名文件
+        if: ${{ always() }}
+        run: rm -f .tauri-signing-private-key .tauri-signing-private-key-password

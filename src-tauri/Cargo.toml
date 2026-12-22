@@ -28,6 +28,8 @@ tokio-util = "0.7"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
 
 # 停止运行时向 CLI 的进程组发送 SIGKILL
 [target.'cfg(unix)'.dependencies]
