@@ -17,6 +17,8 @@ const ICONS = {
     '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>',
   monitor:
     '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>',
+  maximize:
+    '<path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M3 16v3a2 2 0 0 0 2 2h3"/>',
   tablet:
     '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 18h6"/>',
   download: '<path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/>',

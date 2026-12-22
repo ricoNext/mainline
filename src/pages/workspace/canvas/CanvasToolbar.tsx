@@ -1,6 +1,7 @@
 import { Icon } from "../../../icons";
 import type { CanvasMode, Device, Project } from "../../../types";
 import { DeviceSwitcher } from "./DeviceSwitcher";
+import { PresentMenu, type PresentMode } from "./PresentView";
 
 const tbGhost =
   "inline-flex h-[34px] w-[34px] flex-none items-center justify-center rounded-[10px] border-0 bg-transparent text-fg2 transition-[background-color,color] duration-[180ms] ease-out hover:bg-surface-warm";
@@ -26,6 +27,10 @@ interface CanvasToolbarProps {
   /** 构建预览是否开启（关闭时回到普通实时预览） */
   buildingPreview?: boolean;
   onBuildingPreviewChange?: (on: boolean) => void;
+  /** 是否已有可演示的原型产物 */
+  presentAvailable?: boolean;
+  /** 选择演示方式 */
+  onPresent?: (mode: PresentMode) => void;
 }
 
 /** 画布顶部工具栏：纯展示，状态与回调都由 CanvasPanel 传入 */
@@ -40,15 +45,19 @@ export function CanvasToolbar({
   buildingAvailable = false,
   buildingPreview = true,
   onBuildingPreviewChange,
+  presentAvailable = false,
+  onPresent,
 }: CanvasToolbarProps) {
   return (
     <div className="flex flex-none flex-col gap-1.5 border-b border-border-soft bg-white px-4 pb-3 pt-2.5 max-[760px]:gap-1 max-[760px]:px-3 max-[760px]:pb-2.5 max-[760px]:pt-2">
       {/* 第一行：演示 / 历史 / 导出 / 分享 / 头像 / 更多 */}
       <div className={toolbarRow}>
         <span className="flex-1" />
-        <button type="button" className={tbChip} aria-label="切换演示视图" title="演示视图">
-          <Icon name="monitor" size={16} />
-        </button>
+        <PresentMenu
+          available={presentAvailable && Boolean(onPresent)}
+          resetKey={`${project.id}|${presentAvailable ? "ready" : "empty"}`}
+          onPresent={(mode) => onPresent?.(mode)}
+        />
         <button type="button" className={tbChip} aria-label="历史版本" title="历史版本">
           <Icon name="history" size={16} />
         </button>

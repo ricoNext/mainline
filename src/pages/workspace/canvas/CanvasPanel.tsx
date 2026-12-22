@@ -3,6 +3,7 @@ import type { CanvasMode, ChatMessage, Device, Prefs, Project } from "../../../t
 import { CanvasFrame } from "./CanvasFrame";
 import { CanvasToolbar } from "./CanvasToolbar";
 import { ExportDialog } from "./ExportDialog";
+import { PrototypePresent, type PresentMode } from "./PresentView";
 import { usePrototypeArtifact } from "./PrototypeView";
 import { runSteps, turnInProduction, turnStartedAt, writtenThisTurn } from "./prototypeRun";
 
@@ -43,6 +44,8 @@ export function CanvasPanel({
   const [refreshCount, setRefreshCount] = useState(0);
   // 用户临时关掉构建预览回普通实时预览；每次新运行开始自动恢复
   const [buildingDismissed, setBuildingDismissed] = useState(false);
+  // 演示视图：null 表示未演示，否则记录进入时选择的演示方式
+  const [presentMode, setPresentMode] = useState<PresentMode | null>(null);
 
   const projectId = current?.id ?? null;
   const revision = artifactRevision + refreshCount;
@@ -65,6 +68,20 @@ export function CanvasPanel({
   useEffect(() => {
     if (running) setBuildingDismissed(false);
   }, [projectId, running]);
+
+  // 切换项目或产物消失时退出演示，避免把上一个项目的页面留在浮层里
+  useEffect(() => {
+    setPresentMode(null);
+  }, [projectId]);
+  useEffect(() => {
+    if (artifact == null) setPresentMode(null);
+  }, [artifact]);
+
+  const handlePresent = (mode: PresentMode) => {
+    // 与 OpenDesign 一致：进入演示前先切回预览视图
+    setMode("preview");
+    setPresentMode(mode);
+  };
 
   const handleBuildingPreviewChange = (on: boolean) => {
     setBuildingDismissed(!on);
@@ -101,6 +118,8 @@ export function CanvasPanel({
             buildingAvailable={written}
             buildingPreview={buildingPreview}
             onBuildingPreviewChange={handleBuildingPreviewChange}
+            presentAvailable={artifact != null}
+            onPresent={handlePresent}
           />
           <CanvasFrame
             project={current}
@@ -123,6 +142,17 @@ export function CanvasPanel({
         prefs={prefs}
         onClose={() => setExportOpen(false)}
       />
+
+      {current && artifact && presentMode ? (
+        <PrototypePresent
+          key={`${current.id}|${presentMode}`}
+          fullscreen={presentMode === "fullscreen"}
+          projectId={current.id}
+          artifact={artifact}
+          revision={revision}
+          onClose={() => setPresentMode(null)}
+        />
+      ) : null}
     </>
   );
 }

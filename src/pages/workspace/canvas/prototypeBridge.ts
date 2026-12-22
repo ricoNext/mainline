@@ -176,6 +176,15 @@ function injectBeforeBodyClose(doc: string, snippet: string): string {
   return `${doc}${snippet}`;
 }
 
+/** 片段自动包一层最小文档壳（与 OpenDesign 一致）；完整文档原样透传 */
+function wrapDocument(source: string): string {
+  const trimmed = source.trimStart();
+  const isFullDocument = /^<!doctype/i.test(trimmed) || /^<html\b/i.test(trimmed);
+  return isFullDocument
+    ? source
+    : `<!doctype html><html><head></head><body>${source}</body></html>`;
+}
+
 /**
  * 组装构建预览文档：
  * - 片段自动包一层最小文档壳（与 OpenDesign 一致）；
@@ -186,16 +195,51 @@ export function buildPreviewDocument(
   source: string,
   options: { baseHref: string; version: string },
 ): string {
-  const trimmed = source.trimStart();
-  const isFullDocument = /^<!doctype/i.test(trimmed) || /^<html\b/i.test(trimmed);
-  let doc = isFullDocument
-    ? source
-    : `<!doctype html><html><head></head><body>${source}</body></html>`;
+  let doc = wrapDocument(source);
   doc = injectAfterHeadOpen(
     doc,
     `<base href="${escapeAttr(options.baseHref)}" data-mainline-preview-base>${SANDBOX_SHIM}${BUILD_FOCUS_BRIDGE}`,
   );
   doc = injectBeforeBodyClose(doc, `<!-- mainline-preview:${options.version.replace(/--/g, "")} -->`);
+  return doc;
+}
+
+/** 演示视图：iframe → 宿主，按下 Esc 后请求退出演示 */
+export const PRESENT_ESCAPE_TYPE = "mainline:present-escape";
+
+/** 演示桥：捕获 Esc 并通知宿主（iframe 沙箱里的按键不会冒泡到宿主文档） */
+const PRESENT_BRIDGE = `<script data-mainline-present-bridge>(function(){
+  window.addEventListener('keydown', function(ev){
+    if (!ev || ev.key !== 'Escape') return;
+    try { window.parent.postMessage({ type: '${PRESENT_ESCAPE_TYPE}' }, '*'); } catch (_) {}
+  }, true);
+})();</script>`;
+
+/** 校验 iframe 发来的退出演示消息（内容来自不可信页面，只认精确类型） */
+export function isPresentEscape(value: unknown): boolean {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    (value as Record<string, unknown>).type === PRESENT_ESCAPE_TYPE
+  );
+}
+
+/**
+ * 组装演示文档：
+ * - 与构建预览相同的最小文档壳、`<base>` 与存储垫片；
+ * - 注入 Esc 桥，让 iframe 内的按键也能退出演示；
+ * - 不注入构建焦点桥（演示态不跟随生成步骤定位）。
+ */
+export function buildPresentDocument(
+  source: string,
+  options: { baseHref: string; version: string },
+): string {
+  let doc = wrapDocument(source);
+  doc = injectAfterHeadOpen(
+    doc,
+    `<base href="${escapeAttr(options.baseHref)}" data-mainline-preview-base>${SANDBOX_SHIM}${PRESENT_BRIDGE}`,
+  );
+  doc = injectBeforeBodyClose(doc, `<!-- mainline-present:${options.version.replace(/--/g, "")} -->`);
   return doc;
 }
 
