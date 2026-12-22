@@ -67,7 +67,9 @@ function releaseNotes() {
   return commits ? commits.split("\n").map((commit) => `- ${commit}`) : ["- 版本号更新。"];
 }
 
-const [requested] = process.argv.slice(2);
+const args = process.argv.slice(2);
+if (args[0] === "--") args.shift();
+const [requested] = args;
 if (!requested || requested.startsWith("-")) {
   console.error("用法：pnpm release -- patch|minor|major|<version>");
   process.exit(1);
