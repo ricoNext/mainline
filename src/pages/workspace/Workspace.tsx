@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Toast } from "../../components/Toast";
 import { UpdateDialog } from "../../components/UpdateDialog";
+import { GithubEntry } from "../../components/GithubEntry";
 import { validateLinkedDirs } from "../../daemon/api";
 import { detectKind, makeProjectName } from "../../data";
 import { Icon } from "../../icons";
@@ -340,6 +341,9 @@ export function Workspace() {
         >
           <Icon name="layout" size={16} />
         </button>
+        <div className="ml-auto flex flex-none items-center">
+          <GithubEntry />
+        </div>
       </header>
       <div ref={rowRef} className="relative flex min-h-0 flex-[1_1_0px]">
         {/* 默认宽度与未拖动前的布局一致；拖动后改用保存的像素宽度；隐藏时整栏不展示 */}
