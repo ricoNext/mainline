@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Toast } from "../../components/Toast";
+import { validateLinkedDirs } from "../../daemon/api";
 import { detectKind, makeProjectName } from "../../data";
 import { Icon } from "../../icons";
 import type { AgentControl } from "../../components/AgentPicker";
 import { useAgentCatalog, resolveSelection } from "../../hooks/useAgentCatalog";
 import { useChat } from "../../hooks/useChat";
-import { COLUMN_LIMITS, defaultSidebarWidth, useColumnWidths, useMediaQuery } from "../../hooks/useColumnWidths";
+import { COLUMN_LIMITS, defaultSidebarWidth, useColumnWidths } from "../../hooks/useColumnWidths";
 import { usePreferences } from "../../hooks/usePreferences";
 import { useProjects } from "../../hooks/useProjects";
 import { useToast } from "../../hooks/useToast";
@@ -78,16 +79,26 @@ export function Workspace() {
     },
   });
 
-  // 工作目录：属于当前项目，项目内所有对话共享；后端校验，失败由选择器提示
-  const workingDir: WorkingDirControl = {
-    dirs: projects.current?.linkedDirs ?? [],
-    disabled: projects.current === null,
-    onChange: async (dirs) => {
-      const id = projects.current?.id;
-      if (!id) return;
-      await projects.setLinkedDirs(id, dirs);
-    },
-  };
+  const current = projects.current;
+
+  // 尚无项目时选好的工作目录先留在本地草稿，首次发送创建项目时一并写入；
+  // 已有项目时属于项目记录，由后端校验并整组替换
+  const [pendingLinkedDirs, setPendingLinkedDirs] = useState<string[]>([]);
+  const workingDir: WorkingDirControl = current
+    ? {
+        dirs: current.linkedDirs,
+        disabled: false,
+        onChange: async (dirs) => {
+          await projects.setLinkedDirs(current.id, dirs);
+        },
+      }
+    : {
+        dirs: pendingLinkedDirs,
+        disabled: false,
+        onChange: async (dirs) => {
+          setPendingLinkedDirs(await validateLinkedDirs(dirs));
+        },
+      };
 
   const agentControl: AgentControl = {
     agent: prefs.agent,
@@ -107,15 +118,13 @@ export function Workspace() {
   const promptRef = useRef<HTMLTextAreaElement>(null);
 
   // 尚无项目（点了「新建」或还没有任何项目），或新建草稿且尚无消息：对话栏展示欢迎区（与原型 homeView 一致）
-  const current = projects.current;
   const freshDraft = current === null || (!!current.draft && !current.generated && chat.messages.length === 0);
 
-  // 三栏宽度：窄屏（上下堆叠）时不使用拖动后的像素宽度
+  // 三栏宽度：始终横向排布，不随窗口变窄切换为上下布局
   const rowRef = useRef<HTMLDivElement>(null);
-  const stacked = useMediaQuery("(max-width: 759.98px)");
   const columns = useColumnWidths(rowRef);
-  const sidebarFixed = !stacked && columns.widths.sidebar !== null;
-  const chatFixed = !stacked && columns.widths.chat !== null;
+  const sidebarFixed = columns.widths.sidebar !== null;
+  const chatFixed = columns.widths.chat !== null;
 
   // 监听整行实际宽度：空间不足以同时容纳项目栏、对话栏最小宽度与画布栏最小宽度时，直接隐藏左侧项目栏
   const [rowWidth, setRowWidth] = useState(0);
@@ -142,7 +151,6 @@ export function Workspace() {
   // 普通对话项目没有画布栏，不要求给画布留出最小宽度
   const canvasNeed = showCanvas ? COLUMN_LIMITS.canvasMin : 0;
   const sidebarAutoHidden =
-    !stacked &&
     rowWidth > 0 &&
     (rowWidth <= SIDEBAR_AUTO_HIDE_WIDTH ||
       rowWidth + 1 < sidebarWidth + COLUMN_LIMITS.chatMin + canvasNeed + 2);
@@ -152,6 +160,8 @@ export function Workspace() {
     if (!sidebarAutoHidden) setSidebarForcedOpen(false);
   }, [sidebarAutoHidden]);
   const hideSidebar = columns.sidebarCollapsed || (sidebarAutoHidden && !sidebarForcedOpen);
+  // 自动隐藏后在窄窗口临时展开：项目栏以左侧浮层显示，不挤压对话与画布
+  const sidebarOverlay = sidebarAutoHidden && sidebarForcedOpen;
   const toggleSidebar = () => {
     if (hideSidebar) {
       columns.expandSidebar();
@@ -162,24 +172,25 @@ export function Workspace() {
     }
   };
 
-  // 对话栏最小宽度：不被压缩到输入框工具栏放不下；窄屏堆叠时恢复自适应
-  const chatColumnStyle = stacked
-    ? undefined
-    : chatFixed
-      ? {
-          flex: `0 0 ${Math.max(columns.widths.chat ?? COLUMN_LIMITS.chatMin, COLUMN_LIMITS.chatMin)}px`,
-          minWidth: COLUMN_LIMITS.chatMin,
-        }
-      : { minWidth: COLUMN_LIMITS.chatMin };
+  // 对话栏最小宽度：不被压缩到输入框工具栏放不下
+  const chatColumnStyle = chatFixed
+    ? {
+        flex: `0 0 ${Math.max(columns.widths.chat ?? COLUMN_LIMITS.chatMin, COLUMN_LIMITS.chatMin)}px`,
+        minWidth: COLUMN_LIMITS.chatMin,
+      }
+    : { minWidth: COLUMN_LIMITS.chatMin };
 
   // 生成期间允许切换项目：运行在后端按项目隔离，切走的项目会在后台继续输出（与 OpenDesign 一致）
   const handleSelect = (id: string) => {
     projects.select(id);
+    setPendingLinkedDirs([]);
+    if (sidebarOverlay) setSidebarForcedOpen(false);
   };
 
   // 新建：只进入欢迎区，不写库；项目在第一次发送时才创建（与 OpenDesign 一致）
   const handleCreate = () => {
     projects.startNew();
+    setPendingLinkedDirs([]);
   };
 
   // 项目更多操作：生成中不再禁用（删除正在生成的项目时后端会先取消其运行）
@@ -244,7 +255,7 @@ export function Workspace() {
 
     let project;
     try {
-      project = await projects.createDraft(name, chatMode);
+      project = await projects.createDraft(name, chatMode, pendingLinkedDirs);
     } catch (err) {
       console.error("[projects] 新建项目失败：", err);
       toast.show("新建项目失败");
@@ -264,6 +275,7 @@ export function Workspace() {
 
     // 项目与附件都就绪：切入新项目，并在同一批更新中发出第一条消息
     projects.adopt(project);
+    setPendingLinkedDirs([]);
     const ok = await chat.send(text, { attachments, projectId: project.id });
     // 发送失败时项目保留在列表中，对话里有可重试的错误卡片
     if (ok) {
@@ -323,17 +335,25 @@ export function Workspace() {
           <Icon name="layout" size={16} />
         </button>
       </header>
-      <div ref={rowRef} className="flex min-h-0 flex-[1_1_0px] max-[760px]:flex-col">
-        {/* 默认宽度与未拖动前的布局一致；拖动后改用保存的像素宽度（窄屏堆叠时不生效）；隐藏时整栏不展示 */}
+      <div ref={rowRef} className="relative flex min-h-0 flex-[1_1_0px]">
+        {/* 默认宽度与未拖动前的布局一致；拖动后改用保存的像素宽度；隐藏时整栏不展示 */}
         {!hideSidebar && (
           <>
             <div
               data-column="sidebar"
-              style={sidebarFixed ? { width: columns.widths.sidebar ?? undefined } : undefined}
+              style={
+                sidebarOverlay
+                  ? { width: sidebarWidth }
+                  : sidebarFixed
+                    ? { width: columns.widths.sidebar ?? undefined }
+                    : undefined
+              }
               className={
-                sidebarFixed
-                  ? "flex min-w-0 flex-none"
-                  : "flex w-[268px] min-w-0 flex-none max-[1120px]:w-[232px] max-[760px]:w-full"
+                sidebarOverlay
+                  ? "absolute inset-y-0 left-0 z-20 flex min-w-0 flex-none shadow-[2px_0_12px_rgba(16,24,40,.12)]"
+                  : sidebarFixed
+                    ? "flex min-w-0 flex-none"
+                    : "flex w-[268px] min-w-0 flex-none max-[1120px]:w-[232px]"
               }
             >
               <ProjectSidebar
@@ -348,12 +368,14 @@ export function Workspace() {
                 footer={<AccountEntry prefs={prefs} onSave={handleSaveSettings} />}
               />
             </div>
-            <ColumnDivider
-              kind="sidebar"
-              label="调整项目栏宽度"
-              active={columns.dragging === "sidebar"}
-              handlers={columns.handlersFor("sidebar")}
-            />
+            {!sidebarOverlay && (
+              <ColumnDivider
+                kind="sidebar"
+                label="调整项目栏宽度"
+                active={columns.dragging === "sidebar"}
+                handlers={columns.handlersFor("sidebar")}
+              />
+            )}
           </>
         )}
         <div

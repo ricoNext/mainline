@@ -213,7 +213,18 @@ fn list(conn: &Connection) -> rusqlite::Result<Vec<ProjectRecord>> {
     rows.collect()
 }
 
+#[cfg(test)]
 fn create(conn: &Connection, name: &str, mode: Mode, now: i64) -> rusqlite::Result<ProjectRecord> {
+    create_with_linked_dirs(conn, name, mode, &[], now)
+}
+
+fn create_with_linked_dirs(
+    conn: &Connection,
+    name: &str,
+    mode: Mode,
+    linked_dirs: &[String],
+    now: i64,
+) -> rusqlite::Result<ProjectRecord> {
     let record = ProjectRecord {
         id: uuid::Uuid::new_v4().to_string(),
         name: name.to_string(),
@@ -221,14 +232,15 @@ fn create(conn: &Connection, name: &str, mode: Mode, now: i64) -> rusqlite::Resu
         status: Status::Draft.as_str().to_string(),
         device: DEFAULT_DEVICE.as_str().to_string(),
         mode: mode.as_str().to_string(),
-        linked_dirs: Vec::new(),
+        linked_dirs: linked_dirs.to_vec(),
         running: false,
         created_at: now,
         updated_at: now,
     };
+    let linked_json = serde_json::to_string(&record.linked_dirs).unwrap_or_else(|_| "[]".to_string());
     conn.execute(
-        "INSERT INTO projects (id, name, kind, status, device, mode, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        "INSERT INTO projects (id, name, kind, status, device, mode, linked_dirs_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
         params![
             record.id,
             record.name,
@@ -236,9 +248,14 @@ fn create(conn: &Connection, name: &str, mode: Mode, now: i64) -> rusqlite::Resu
             record.status,
             record.device,
             record.mode,
+            linked_json,
             now
         ],
     )?;
+    // 新建时选好的工作目录也进入“最近使用”，与后续更新行为一致
+    for dir in linked_dirs {
+        remember_recent(conn, dir, now)?;
+    }
     Ok(record)
 }
 
@@ -333,11 +350,28 @@ pub fn list_projects(
 }
 
 #[tauri::command]
-pub fn create_project(db: State<'_, Database>, name: String, mode: Option<Mode>) -> Result<ProjectRecord, String> {
+pub fn create_project(
+    db: State<'_, Database>,
+    name: String,
+    mode: Option<Mode>,
+    linked_dirs: Option<Vec<String>>,
+) -> Result<ProjectRecord, String> {
     let name = normalize_name(&name)?;
     let mode = mode.unwrap_or(DEFAULT_MODE);
+    // 新建项目时若已在欢迎区选好工作目录，和项目记录一起落库（先校验，失败则不创建）
+    let dirs = match linked_dirs {
+        Some(dirs) => linked_dirs::validate(&dirs)?,
+        None => Vec::new(),
+    };
     let conn = db.connection();
-    create(&conn, &name, mode, now_ms()).map_err(|err| format!("创建项目失败：{err}"))
+    create_with_linked_dirs(&conn, &name, mode, &dirs, now_ms())
+        .map_err(|err| format!("创建项目失败：{err}"))
+}
+
+/// 校验并规范化工作目录（供尚无项目的欢迎区在新建前即时校验）
+#[tauri::command]
+pub fn validate_linked_dirs(dirs: Vec<String>) -> Result<Vec<String>, String> {
+    linked_dirs::validate(&dirs)
 }
 
 #[tauri::command]
@@ -573,6 +607,17 @@ mod tests {
         let created = create(&conn, "原型", Mode::Prototype, 1).unwrap();
         assert_eq!(created.mode, "prototype");
         assert_eq!(get(&conn, &created.id).unwrap().unwrap().mode, "prototype");
+    }
+
+    #[test]
+    fn creating_with_linked_dirs_saves_and_remembers_them() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        let created =
+            create_with_linked_dirs(&conn, "带目录", Mode::Prototype, &["/w1".to_string()], 1).unwrap();
+        assert_eq!(created.linked_dirs, vec!["/w1"]);
+        assert_eq!(get(&conn, &created.id).unwrap().unwrap().linked_dirs, vec!["/w1"]);
+        assert_eq!(list_recent(&conn).unwrap(), vec!["/w1"]);
     }
 
     #[test]

@@ -88,7 +88,7 @@ export function CanvasPanel({
         <section
           id="canvasPanel"
           aria-label="实时预览"
-          className="flex min-w-0 flex-[1.12_1_0] flex-col bg-surface-canvas max-[760px]:flex-[1_1_0px]"
+          className="flex min-w-0 flex-[1.12_1_0] flex-col bg-surface-canvas"
         >
           <CanvasToolbar
             project={current}

@@ -152,9 +152,18 @@ export function listProjects(): Promise<ProjectRecord[]> {
   return invoke<ProjectRecord[]>("list_projects");
 }
 
-/** 新建草稿项目，ID 由后端生成；`mode` 决定项目类型（普通对话或原型），缺省为普通对话 */
-export function createProject(name: string, mode: ChatMode = "chat"): Promise<ProjectRecord> {
-  return invoke<ProjectRecord>("create_project", { name, mode });
+/** 新建草稿项目，ID 由后端生成；`mode` 决定项目类型，`linkedDirs` 可一并保存欢迎区选好的工作目录 */
+export function createProject(
+  name: string,
+  mode: ChatMode = "chat",
+  linkedDirs: string[] = [],
+): Promise<ProjectRecord> {
+  return invoke<ProjectRecord>("create_project", { name, mode, linkedDirs });
+}
+
+/** 校验并规范化工作目录；新建项目前用于即时反馈非法目录 */
+export function validateLinkedDirs(dirs: string[]): Promise<string[]> {
+  return invoke<string[]>("validate_linked_dirs", { dirs });
 }
 
 /** 更新项目的部分字段，`updatedAt` 由后端刷新 */
@@ -368,6 +377,33 @@ export function prototypeArtifact(projectId: string): Promise<PrototypeArtifact 
 /** 原型入口的源码文本（代码视图）；还没有生成时为 null，超过 2 MB 时返回错误 */
 export function prototypeSource(projectId: string): Promise<string | null> {
   return invoke<string | null>("prototype_source", { projectId });
+}
+
+/** 反 AI 味检查的严重级别（Rust `LintSeverity` 的镜像） */
+export type LintSeverity = "P0" | "P1" | "P2";
+
+/** 单条反 AI 味检查结果（Rust `LintFinding` 的镜像） */
+export interface ArtifactLintFinding {
+  severity: LintSeverity;
+  /** 稳定的规则 id，例如 purple-gradient、ai-default-indigo */
+  id: string;
+  message: string;
+  /** 面向生成 agent 的修复建议 */
+  fix: string;
+  /** 命中的片段（能定位时提供） */
+  snippet?: string;
+}
+
+/** 反 AI 味检查结果（Rust `LintReport` 的镜像） */
+export interface ArtifactLintReport {
+  findings: ArtifactLintFinding[];
+  /** 预渲染的 `<artifact-lint>` 块；没有 findings 时为空字符串 */
+  agentMessage: string;
+}
+
+/** 对项目原型入口运行反 AI 味检查；还没有 index.html 时为 null */
+export function prototypeLint(projectId: string): Promise<ArtifactLintReport | null> {
+  return invoke<ArtifactLintReport | null>("prototype_lint", { projectId });
 }
 
 /** 读取某个渠道可选的模型与推理强度（daemon 实时读取本机 CLI，失败时回退内置列表） */

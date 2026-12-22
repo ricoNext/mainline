@@ -105,19 +105,6 @@ function persist(widths: ColumnWidths) {
   }
 }
 
-/** 监听媒体查询（用于判断是否为上下堆叠的窄屏布局） */
-export function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
-  useEffect(() => {
-    const mql = window.matchMedia(query);
-    const update = () => setMatches(mql.matches);
-    update();
-    mql.addEventListener("change", update);
-    return () => mql.removeEventListener("change", update);
-  }, [query]);
-  return matches;
-}
-
 /**
  * 三栏宽度状态与分隔线交互。
  * - 鼠标拖动：按下时记录三栏的起始宽度，之后按位移计算；松开时保存。

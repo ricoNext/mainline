@@ -120,9 +120,10 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
   /** 「新建」：取消选中，进入欢迎区；不写库 */
   const startNew = useCallback(() => setActiveId(null), []);
 
-  /** 首次发送时才写库创建草稿项目；`mode` 是项目类型（普通对话或原型），随创建写入。只返回记录，不改界面（由 `adopt` 决定何时切入） */
+  /** 首次发送时才写库创建草稿项目；`mode` 是项目类型（普通对话或原型），`linkedDirs` 是欢迎区已选的工作目录。只返回记录，不改界面（由 `adopt` 决定何时切入） */
   const createDraft = useCallback(
-    async (name: string, mode: ChatMode): Promise<Project> => toProject(await createProject(name, mode)),
+    async (name: string, mode: ChatMode, linkedDirs: string[] = []): Promise<Project> =>
+      toProject(await createProject(name, mode, linkedDirs)),
     [],
   );
 

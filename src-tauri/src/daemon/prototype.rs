@@ -10,7 +10,7 @@ use super::sessions;
 /// 原型入口文件名（与原型模式的指令保持一致）
 pub const PROTOTYPE_FILE: &str = "index.html";
 /// 源码视图最多读取的字节数，超过时直接拒绝，避免大文件撑爆界面
-const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// 工作目录里的原型入口：必须是普通文件（目录同名时视为不存在）
 pub fn prototype_file(workspace: &Path) -> Option<PathBuf> {
@@ -78,6 +78,18 @@ pub fn prototype_source(app: tauri::AppHandle, project_id: String) -> Result<Opt
     std::fs::read_to_string(&path)
         .map(Some)
         .map_err(|err| format!("读取原型失败：{err}"))
+}
+
+/// 对原型入口运行反 AI 味 lint；还没有生成时返回 `null`。
+/// 返回的 `agentMessage` 为空表示没有 findings。
+#[tauri::command]
+pub fn prototype_lint(
+    app: tauri::AppHandle,
+    project_id: String,
+) -> Result<Option<super::lint_artifact::LintReport>, String> {
+    let project_id = sessions::validate_id(project_id.trim())?;
+    let workspace = super::project_workspace_path(&app, &project_id)?;
+    super::lint_artifact::lint_workspace(&workspace)
 }
 
 #[cfg(test)]

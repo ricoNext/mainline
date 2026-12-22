@@ -4,7 +4,6 @@ import { pickAttachmentPaths } from "../../../daemon/dialog";
 import { useAttachmentDrop, useAttachments } from "../../../hooks/useAttachments";
 import { Icon } from "../../../icons";
 import type { ChatAttachment, ChatMessage, ChatMode } from "../../../types";
-import { ModeChip } from "./ChatModeSwitch";
 import { ThinkingOrb } from "../canvas/ThinkingOrb";
 import { AttachmentTray } from "./Attachments";
 import { MessageList } from "./MessageList";
@@ -68,7 +67,7 @@ export function ChatPane({
   return (
     <section
       aria-label="项目工作区"
-      className="flex min-w-0 flex-[1_1_0px] flex-col bg-white max-[760px]:border-b max-[760px]:border-b-border-soft max-[760px]:border-r-0"
+      className="flex min-w-0 flex-[1_1_0px] flex-col bg-white"
     >
       <div id="chatPane" className="flex min-h-0 flex-[1_1_0px] flex-col">
         {fresh ? (
@@ -107,8 +106,6 @@ export function ChatPane({
               agentControl={agentControl}
               workingDir={workingDir}
               notify={notify}
-              chatMode={chatMode}
-              onChatModeChange={onChatModeChange}
             />
           </>
         )}
@@ -127,8 +124,6 @@ interface PromptComposerProps {
   agentControl: AgentControl;
   workingDir: WorkingDirControl;
   notify: (message: string) => void;
-  chatMode: ChatMode;
-  onChatModeChange: (mode: ChatMode) => void;
 }
 
 /** 输入区：输入内容只属于输入框本身，因此由它自己持有 */
@@ -142,8 +137,6 @@ function PromptComposer({
   agentControl,
   workingDir,
   notify,
-  chatMode,
-  onChatModeChange,
 }: PromptComposerProps) {
   const [prompt, setPrompt] = useState("");
   const staging = useAttachments(projectId);
@@ -229,7 +222,6 @@ function PromptComposer({
           >
             <Icon name="plus" size={15} />
           </button>
-          <ModeChip value={chatMode} onChange={onChatModeChange} />
           <span className="min-w-0 flex-1" />
           <WorkingDirPicker control={workingDir} notify={notify} variant="pill" />
           <AgentPicker control={agentControl} notify={notify} />

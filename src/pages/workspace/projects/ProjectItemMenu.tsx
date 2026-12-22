@@ -91,7 +91,7 @@ export function ProjectItemMenu({ projectName, disabled, onRename, onDuplicate, 
         title={disabled ? "生成中，暂不可操作" : "更多操作"}
         disabled={disabled}
         onClick={toggle}
-        className="inline-flex h-7 w-7 flex-none items-center justify-center rounded-md border-0 bg-transparent text-muted opacity-0 transition-[opacity,background-color,color] duration-[180ms] ease-out group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-surface-warm hover:text-fg focus-visible:opacity-100 aria-expanded:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 max-[760px]:opacity-100"
+        className="inline-flex h-7 w-7 flex-none items-center justify-center rounded-md border-0 bg-transparent text-muted opacity-0 transition-[opacity,background-color,color] duration-[180ms] ease-out group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-surface-warm hover:text-fg focus-visible:opacity-100 aria-expanded:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
       >
         <Icon name="more" size={15} />
       </button>

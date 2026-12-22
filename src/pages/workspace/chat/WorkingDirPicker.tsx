@@ -5,9 +5,8 @@ import { Icon } from "../../../icons";
 
 /** 工作目录控件的全部输入（由工作区持有并逐层传入） */
 export interface WorkingDirControl {
-  /** 当前项目的工作目录；没有激活项目时为空数组 */
+  /** 当前项目的工作目录；尚未创建项目时为待创建草稿的目录 */
   dirs: string[];
-  /** 没有激活项目时禁用 */
   disabled: boolean;
   /** 整组替换工作目录；失败时抛出错误，由调用方提示 */
   onChange: (dirs: string[]) => Promise<void>;

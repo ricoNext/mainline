@@ -18,7 +18,7 @@ export function AccountEntry({ prefs, onSave }: AccountEntryProps) {
         onClick={() => setSettingsOpen(true)}
         title="偏好设置"
         aria-label="打开偏好设置"
-        className="flex items-center gap-2 border-t border-border-soft pt-3 text-left max-[760px]:hidden"
+        className="flex items-center gap-2 border-t border-border-soft pt-3 text-left"
       >
         <span
           aria-hidden="true"

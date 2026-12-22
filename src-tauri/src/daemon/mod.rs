@@ -20,6 +20,7 @@ mod events;
 mod history;
 mod live;
 pub(crate) mod prototype;
+mod lint_artifact;
 mod prompts;
 mod sessions;
 
@@ -40,6 +41,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{linked_dirs, projects, storage};
 use chat_mode::ChatMode;
+use lint_artifact::LintSeverity;
 use events::{AgentEvent, DaemonEvent, RunResult, StoredEvent, new_run_id};
 use live::Run;
 use sessions::{SessionPlan, StoredSession};
@@ -189,6 +191,8 @@ pub async fn chat(
     if mode == ChatMode::Prototype {
         prompts::stage_templates(&workspace)?;
     }
+    // 下一轮原型对话前检查上一条产物：存在 P0 问题时把 `<artifact-lint>` 提醒附给本轮 agent
+    let lint_hint = if mode == ChatMode::Prototype { lint_feedback_hint(&workspace) } else { String::new() };
     let cwd_key = workspace.display().to_string();
     eprintln!("[mainline-daemon] chat workspace: {cwd_key} (agent={agent_id})");
 
@@ -295,6 +299,7 @@ pub async fn chat(
         ready_key.as_deref(),
         &linked_hint,
         &attachment_hint,
+        &lint_hint,
     )
     .await;
 
@@ -325,6 +330,7 @@ pub async fn chat(
             ready_key.as_deref(),
             &linked_hint,
             &attachment_hint,
+            &lint_hint,
         )
         .await;
     }
@@ -362,6 +368,7 @@ pub async fn chat(
                         &cancel,
                         &production_turn_key,
                         None,
+                        "",
                         "",
                         "",
                     )
@@ -471,6 +478,19 @@ pub async fn chat(
     }
 }
 
+/// 生成下一轮的原型 lint 提醒：只有在工作区已有 `index.html` 且存在 P0 问题时
+/// 才返回 `<artifact-lint>` 块，避免把 P1/P2 建议反复塞进提示词。
+fn lint_feedback_hint(workspace: &Path) -> String {
+    let report = match lint_artifact::lint_workspace(workspace) {
+        Ok(Some(report)) => report,
+        _ => return String::new(),
+    };
+    if !report.findings.iter().any(|f| f.severity == LintSeverity::P0) {
+        return String::new();
+    }
+    format!("\n\n{}", report.agent_message)
+}
+
 /// 启动一次 CLI 调用，并把事件实时推给前端；同时记录是否已经输出过文字。
 /// 返回本轮结果，以及（原型规划轮）是否看到了生产就绪标记。
 // 参数较多是为了把一次运行所需的上下文直接传入，与 `chat` 的理由相同
@@ -490,6 +510,7 @@ async fn run_agent(
     production_key: Option<&str>,
     linked_hint: &str,
     attachment_hint: &str,
+    lint_hint: &str,
 ) -> Result<(RunResult, bool), String> {
     // 每轮的指令段：工作目录说明在前（与 OpenDesign 一致，位于用户请求之前），
     // 然后是用户消息，附件列表紧随其后（与 OpenDesign 的 `projectAttachmentReferences` 位置一致），
@@ -500,7 +521,7 @@ async fn run_agent(
         protocol.push_str("\n\n");
         protocol.push_str(&chat_protocol::production_instruction(key));
     }
-    let message = format!("{linked_hint}{message}{attachment_hint}\n\n{protocol}");
+    let message = format!("{linked_hint}{message}{attachment_hint}{lint_hint}\n\n{protocol}");
     // 扫描器：剥掉正文里的完成标记与生产就绪标记，并在第一次看到完成标记时发出 Done 分界
     let scanner = Mutex::new(chat_protocol::DoneScanner::with_ready(turn_key, production_key));
 
@@ -657,6 +678,39 @@ mod tests {
         assert_eq!(combined.artifact_paths, vec!["a.html".to_string(), "index.html".to_string()]);
         assert_eq!(combined.session_id.as_deref(), Some("s-prod"));
         assert!(!combined.cancelled);
+    }
+
+    #[test]
+    fn lint_feedback_hint_only_fires_for_p0_findings() {
+        let dir = std::env::temp_dir().join(format!("mainline-lint-hint-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 还没有 index.html：不追加任何提醒
+        assert!(lint_feedback_hint(&dir).is_empty());
+
+        // 干净产物：不提醒
+        std::fs::write(dir.join("index.html"), "<section data-od-id=\"a\"><h1>Hi</h1></section>").unwrap();
+        assert!(lint_feedback_hint(&dir).is_empty());
+
+        // 只有 P1/P2：不自动回灌，留给 UI 展示
+        std::fs::write(
+            dir.join("index.html"),
+            r#"<section><img src="https://placehold.co/10x10" alt=""></section>"#,
+        )
+        .unwrap();
+        assert!(lint_feedback_hint(&dir).is_empty());
+
+        // 含 P0：附上 <artifact-lint> 块供下一轮自纠
+        std::fs::write(
+            dir.join("index.html"),
+            r#"<div style="background: linear-gradient(90deg, #8b5cf6, #ec4899)">Hi</div>"#,
+        )
+        .unwrap();
+        let hint = lint_feedback_hint(&dir);
+        assert!(hint.contains("<artifact-lint>"));
+        assert!(hint.contains("purple-gradient"));
+        assert!(hint.contains("P0 (must fix)"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
