@@ -31,6 +31,11 @@ interface CanvasToolbarProps {
   presentAvailable?: boolean;
   /** 选择演示方式 */
   onPresent?: (mode: PresentMode) => void;
+  /** 是否已有可查看历史版本的原型产物 */
+  versionsAvailable?: boolean;
+  /** 历史版本面板是否打开 */
+  versionsOpen?: boolean;
+  onToggleVersions?: () => void;
 }
 
 /** 画布顶部工具栏：纯展示，状态与回调都由 CanvasPanel 传入 */
@@ -47,6 +52,9 @@ export function CanvasToolbar({
   onBuildingPreviewChange,
   presentAvailable = false,
   onPresent,
+  versionsAvailable = false,
+  versionsOpen = false,
+  onToggleVersions,
 }: CanvasToolbarProps) {
   return (
     <div className="flex flex-none flex-col gap-1.5 border-b border-border-soft bg-white px-4 pb-3 pt-2.5 max-[760px]:gap-1 max-[760px]:px-3 max-[760px]:pb-2.5 max-[760px]:pt-2">
@@ -58,7 +66,18 @@ export function CanvasToolbar({
           resetKey={`${project.id}|${presentAvailable ? "ready" : "empty"}`}
           onPresent={(mode) => onPresent?.(mode)}
         />
-        <button type="button" className={tbChip} aria-label="历史版本" title="历史版本">
+        <button
+          type="button"
+          data-version-entry="true"
+          disabled={!versionsAvailable}
+          aria-label="历史版本"
+          aria-expanded={versionsOpen}
+          title={versionsAvailable ? "历史版本" : "生成原型后可查看历史版本"}
+          onClick={() => onToggleVersions?.()}
+          className={`${tbChip} disabled:cursor-not-allowed disabled:opacity-45 ${
+            versionsOpen ? "bg-[#eef0f3] text-fg" : ""
+          }`}
+        >
           <Icon name="history" size={16} />
         </button>
         <button id="exportBtn" type="button" onClick={onExport} className={btnTb}>

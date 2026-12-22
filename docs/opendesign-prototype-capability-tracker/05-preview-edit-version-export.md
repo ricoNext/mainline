@@ -79,7 +79,7 @@
 
 ## 版本历史与交付物
 
-- [ ] `PG-149` 文件版本历史
+- [x] `PG-149` 文件版本历史
   - OpenDesign：`apps/daemon/src/routes/project/index.ts`
     （`/api/projects/:id/files/:name/versions` 系列路由）
   - 要点：仅对 HTML 文件开放版本历史；支持列出、创建 / 保存、读取单个版本、
@@ -87,6 +87,11 @@
     否则用版本记录的 prompt，再回退项目最近 prompt；版本存于 `.file-versions`
     目录（不进入协作者镜像）；首次读取时可由有写权限的调用方引导生成基线版本
     （`bootstrap=0` 可关闭），只读成员看到真实空历史而非伪造历史。
+  - Mainline 实现：`src-tauri/src/daemon/file_versions.rs` 与 Tauri 命令
+    `prototype_versions` / `prototype_version` / `prototype_version_restore`；
+    原型轮次成功结束时自动快照 `index.html`（内容未变去重），首次打开为已有
+    页面补基线版本，回退写回文件并生成 `restore` 版本；前端浮动面板见
+    `src/pages/workspace/canvas/VersionHistoryPanel.tsx`。
 
 - [ ] `PG-150` 产物清单（artifact manifest）契约
   - OpenDesign：`apps/daemon/src/artifacts/manifest.ts`

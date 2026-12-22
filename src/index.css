@@ -510,3 +510,174 @@
     animation: none;
   }
 }
+
+/* 历史版本浮动面板（对齐 OpenDesign 的 artifact-version-panel 时间线样式） */
+.version-history-panel {
+  position: fixed;
+  top: 58px;
+  right: 24px;
+  z-index: 85;
+  width: min(390px, calc(100vw - 48px));
+  max-height: min(76vh, 720px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: #fff;
+  box-shadow: var(--shadow-deep);
+}
+
+.version-preview {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  flex: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 12%, transparent), transparent 46%),
+    linear-gradient(180deg, var(--color-surface-warm), #fff);
+}
+
+.version-preview iframe {
+  position: absolute;
+  inset: 0;
+  width: 161.3%;
+  height: 161.3%;
+  border: 0;
+  background: #fff;
+  pointer-events: none;
+  transform: scale(0.62);
+  transform-origin: top left;
+}
+
+.version-preview::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, transparent 48%, rgba(255, 255, 255, 0.88));
+}
+
+.version-source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.version-source-badge.ai {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.version-source-badge.manual {
+  background: var(--color-surface-warm);
+  color: var(--color-muted);
+}
+
+.version-source-badge.restore {
+  background: #fef3e2;
+  color: var(--color-warn);
+}
+
+.version-source-badge.sync {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+}
+
+.version-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  height: auto;
+  white-space: normal;
+  padding: 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--color-fg);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease-out;
+}
+
+.version-card:hover {
+  background: var(--color-surface-warm);
+}
+
+/* 时间线连接线：虚线穿过节点列，当前节点的出线为绿色实线 */
+.version-card::before,
+.version-card::after {
+  content: "";
+  position: absolute;
+  left: 26.5px;
+  width: 0;
+  border-left: 1px dashed var(--color-border-strong);
+  pointer-events: none;
+}
+
+.version-card::before {
+  top: -8px;
+  height: calc(8px + 10px);
+}
+
+.version-card::after {
+  top: calc(10px + 34px);
+  bottom: 0;
+}
+
+.version-card:first-child::before,
+.version-card:last-child::after {
+  content: none;
+}
+
+.version-card.is-current::after {
+  border-left-style: solid;
+  border-left-color: var(--color-success);
+}
+
+.version-card__mark {
+  position: relative;
+  z-index: 1;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--color-border-strong);
+  background: #fff;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.version-card.is-current .version-card__mark {
+  border-color: var(--color-success);
+  box-shadow: inset 0 0 0 1px var(--color-success);
+  color: var(--color-success);
+}
+
+.version-card.is-selected .version-card__mark {
+  border-color: var(--color-fg);
+  background: var(--color-fg);
+  box-shadow: none;
+  color: #fff;
+}
+
+.version-card__title {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}

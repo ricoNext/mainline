@@ -2,6 +2,9 @@
 
 返回总览：[OpenDesign 原型生成能力梳理与跟踪](../opendesign-prototype-capability-tracker.md)
 
+- 2026-12-22：实现 `PG-149` 文件版本历史（Mainline：`.file-versions` 存储、
+  Tauri 命令 `prototype_versions / prototype_version / prototype_version_restore`、
+  轮次结束自动快照与画布右上角历史版本浮动面板），勾选该能力。
 - 2026-12-21：第二轮深化梳理，参照 OpenDesign commit `a23b2a34d5`（2026-12-16）。
   在不改动 `PG-01` 至 `PG-49` 编号的前提下，新增 6 个模块文件与
   `PG-50` 至 `PG-170` 共 121 项能力：

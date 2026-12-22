@@ -243,6 +243,24 @@ export function buildPresentDocument(
   return doc;
 }
 
+/**
+ * 组装历史版本预览文档：
+ * - 与构建预览相同的最小文档壳、`<base>` 与存储垫片；
+ * - 不注入构建焦点桥与演示 Esc 桥（历史预览只读展示）。
+ */
+export function buildVersionPreviewDocument(
+  source: string,
+  options: { baseHref: string; version: string },
+): string {
+  let doc = wrapDocument(source);
+  doc = injectAfterHeadOpen(
+    doc,
+    `<base href="${escapeAttr(options.baseHref)}" data-mainline-preview-base>${SANDBOX_SHIM}`,
+  );
+  doc = injectBeforeBodyClose(doc, `<!-- mainline-version:${options.version.replace(/--/g, "")} -->`);
+  return doc;
+}
+
 /** 沙箱 iframe（无 allow-same-origin）里的存储与历史 API 垫片：不可用时退回内存实现 */
 const SANDBOX_SHIM = String.raw`<script data-mainline-preview-sandbox-shim>(function(){
   function makeStore(){

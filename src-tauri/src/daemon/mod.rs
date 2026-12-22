@@ -12,6 +12,7 @@
 
 pub(crate) mod attachments;
 mod catalog;
+pub(crate) mod file_versions;
 mod chat_mode;
 mod chat_protocol;
 mod claude;
@@ -390,6 +391,14 @@ pub async fn chat(
 
     match result {
         Ok(out) => {
+            // 原型轮次成功结束：给本轮写出的 index.html 拍一份版本快照（内容未变时自动跳过）。
+            // 快照失败不影响本轮结果，只记录日志。
+            if mode == ChatMode::Prototype && !out.cancelled {
+                let prompt = (!message.is_empty()).then_some(message);
+                if let Err(err) = file_versions::snapshot_ai(&workspace, prompt) {
+                    eprintln!("[mainline-daemon] snapshot prototype version failed: {err}");
+                }
+            }
             let status = if out.cancelled { "cancelled" } else { "succeeded" };
             // 被停止且已有输出：记录停止标记，重新打开后壳头仍显示「已停止」。
             // 没有任何输出时不记录（与未记录的回合一致，用户消息留给下一轮补全）。

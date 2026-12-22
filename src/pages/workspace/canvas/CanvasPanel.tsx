@@ -5,6 +5,7 @@ import { CanvasToolbar } from "./CanvasToolbar";
 import { ExportDialog } from "./ExportDialog";
 import { PrototypePresent, type PresentMode } from "./PresentView";
 import { usePrototypeArtifact } from "./PrototypeView";
+import { VersionHistoryPanel } from "./VersionHistoryPanel";
 import { runSteps, turnInProduction, turnStartedAt, writtenThisTurn } from "./prototypeRun";
 
 interface CanvasPanelProps {
@@ -46,6 +47,8 @@ export function CanvasPanel({
   const [buildingDismissed, setBuildingDismissed] = useState(false);
   // 演示视图：null 表示未演示，否则记录进入时选择的演示方式
   const [presentMode, setPresentMode] = useState<PresentMode | null>(null);
+  // 历史版本浮动面板是否打开
+  const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
 
   const projectId = current?.id ?? null;
   const revision = artifactRevision + refreshCount;
@@ -76,6 +79,21 @@ export function CanvasPanel({
   useEffect(() => {
     if (artifact == null) setPresentMode(null);
   }, [artifact]);
+
+  // 切换项目或产物消失时关闭历史版本面板
+  useEffect(() => {
+    setVersionHistoryOpen(false);
+  }, [projectId]);
+  useEffect(() => {
+    if (artifact == null) setVersionHistoryOpen(false);
+  }, [artifact]);
+
+  const handleVersionRestored = (version: { version: number }) => {
+    setVersionHistoryOpen(false);
+    // 产物文件已写回：递增刷新键让画布重新读取最新的 index.html
+    setRefreshCount((count) => count + 1);
+    notify(`已回退并生成版本 v${version.version}`);
+  };
 
   const handlePresent = (mode: PresentMode) => {
     // 与 OpenDesign 一致：进入演示前先切回预览视图
@@ -120,6 +138,12 @@ export function CanvasPanel({
             onBuildingPreviewChange={handleBuildingPreviewChange}
             presentAvailable={artifact != null}
             onPresent={handlePresent}
+            versionsAvailable={artifact != null}
+            versionsOpen={versionHistoryOpen}
+            onToggleVersions={() => {
+              if (artifact == null) return;
+              setVersionHistoryOpen((open) => !open);
+            }}
           />
           <CanvasFrame
             project={current}
@@ -142,6 +166,16 @@ export function CanvasPanel({
         prefs={prefs}
         onClose={() => setExportOpen(false)}
       />
+
+      {current && artifact && versionHistoryOpen ? (
+        <VersionHistoryPanel
+          projectId={current.id}
+          artifactPath={artifact.path}
+          reloadKey={`${revision}-${artifact.version}`}
+          onClose={() => setVersionHistoryOpen(false)}
+          onRestored={handleVersionRestored}
+        />
+      ) : null}
 
       {current && artifact && presentMode ? (
         <PrototypePresent

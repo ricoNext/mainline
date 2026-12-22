@@ -382,6 +382,54 @@ export function prototypeSource(projectId: string): Promise<string | null> {
   return invoke<string | null>("prototype_source", { projectId });
 }
 
+/** 原型 HTML 文件的版本来源 */
+export type ProjectFileVersionSource = "ai" | "manual" | "restore" | "sync";
+
+/** 单个历史版本的元数据（Rust `FileVersion` 的镜像） */
+export interface ProjectFileVersion {
+  id: string;
+  fileName: string;
+  version: number;
+  label: string;
+  /** 创建时刻（毫秒时间戳） */
+  createdAt: number;
+  source: ProjectFileVersionSource;
+  /** 生成该版本的提示词（基线版本或早期版本可能没有） */
+  prompt: string | null;
+  promptSource?: string;
+  /** 回退版本记录：回退自哪个版本 */
+  restoreFromVersionId?: string;
+  size: number;
+  mime: string;
+  kind: string;
+  /** 是否是当前工作文件对应的版本 */
+  current: boolean;
+}
+
+/** 单个版本的元数据与完整 HTML 内容 */
+export interface ProjectFileVersionContent {
+  version: ProjectFileVersion;
+  content: string;
+}
+
+/** 列出原型文件的历史版本（按时间从旧到新） */
+export function prototypeVersions(projectId: string): Promise<ProjectFileVersion[]> {
+  return invoke<ProjectFileVersion[]>("prototype_versions", { projectId });
+}
+
+/** 读取某个历史版本的元数据与完整内容 */
+export function prototypeVersion(projectId: string, versionId: string): Promise<ProjectFileVersionContent> {
+  return invoke<ProjectFileVersionContent>("prototype_version", { projectId, versionId });
+}
+
+/** 回退到指定版本：写回 index.html 并生成一个 restore 来源的新版本 */
+export function restorePrototypeVersion(
+  projectId: string,
+  versionId: string,
+): Promise<{ version: ProjectFileVersion }> {
+  return invoke<{ version: ProjectFileVersion }>("prototype_version_restore", { projectId, versionId });
+}
+
 /** 反 AI 味检查的严重级别（Rust `LintSeverity` 的镜像） */
 export type LintSeverity = "P0" | "P1" | "P2";
 
