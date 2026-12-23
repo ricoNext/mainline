@@ -33,6 +33,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "shortDescription": "Local-first AI prototyping and design workbench — prompt to deliverable HTML prototypes.",
+    "longDescription": "Mainline 是一款开源、本地优先的 AI 设计工作台与原型生成工具。用自然语言描述想法，调用本机 Claude Code / CodeBuddy Code，生成可实时预览、可导出、可继续修改的高保真 HTML 原型、落地页与移动端页面。",
+    "homepage": "https://github.com/ricoNext/mainline",
+    "category": "DeveloperTool",
+    "copyright": "Copyright © 2026 ricoNext",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

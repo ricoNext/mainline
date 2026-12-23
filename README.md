@@ -1,10 +1,19 @@
 # Mainline
 
+[![GitHub release](https://img.shields.io/github/v/release/ricoNext/mainline?color=2563eb)](https://github.com/ricoNext/mainline/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](./LICENSE)
+[![Platform: macOS](https://img.shields.io/badge/platform-macOS-111827.svg)](#快速开始)
+[![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB.svg)](https://tauri.app)
+[![React 19](https://img.shields.io/badge/React-19-61DAFB.svg)](https://react.dev)
+[![GitHub stars](https://img.shields.io/github/stars/ricoNext/mainline?style=social)](https://github.com/ricoNext/mainline)
+
 **一句话，生成可交付的 HTML 原型。**
 
-Mainline 是一款面向产品经理、设计师和开发者的本地桌面 AI 设计工作台。你只需用自然语言描述想法，Mainline 就会调用本机已经装好的 AI 编程助手，帮你做出可以打开、可以演示、可以继续修改的高保真原型页面。
+> **Mainline** 是一款开源、本地优先的 **AI 设计工作台** 与 **AI 原型生成工具**（AI prototyping workbench / AI design tool）。你只需用自然语言描述想法，Mainline 就会调用本机已经装好的 AI 编程助手（Claude Code / CodeBuddy Code），帮你做出可以打开、可以演示、可以继续修改的**高保真 HTML 原型、落地页与移动端 App 页面**。不用写代码，不用等排期，也不用把数据上传到云端。
+>
+> **English:** Mainline is an open-source, local-first AI prototyping & design workbench for macOS. Describe a product, landing page, or mobile app in natural language, and Mainline drives your locally installed AI coding agent (Claude Code / CodeBuddy Code) to generate editable, deliverable HTML prototypes and mockups — no coding, no cloud, no lock-in.
 
-不用写代码，不用等排期。从一句话到一个能拿给老板看的页面，只需要一个对话。
+📖 [English README](./README.en.md) · 🚀 [下载安装](https://github.com/ricoNext/mainline/releases) · 💬 [问题反馈](https://github.com/ricoNext/mainline/issues)
 
 ---
 
@@ -112,6 +121,42 @@ pnpm tauri build
 1. **选择渠道**：在设置里选择 Claude Code 或 CodeBuddy Code，挑好默认模型与推理强度。
 2. **描述需求**：在输入框写下你想做的页面，打开「原型」开关，按下 Enter。
 3. **预览与迭代**：右侧画布实时预览，满意就导出，不满意就继续对话调整。
+
+---
+
+## 常见问题（FAQ）
+
+### Mainline 是什么？
+
+Mainline 是一款面向产品经理、设计师和独立开发者的 **AI 设计工具 / AI 原型生成器**：在桌面端输入一句话，借助本机 Claude Code 或 CodeBuddy Code 生成高保真 HTML 原型，实时预览、继续对话修改并导出交付。
+
+### Mainline 和直接在终端里用 Claude Code 有什么区别？
+
+Mainline 把生成流程做成了可视化工作台：自带实时预览画布、多设备切换、全屏演示、历史版本与一键回退、设计质量检查、反 AI 味检查、附件拖拽和 HTML/PNG/PDF 导出，同时仍然复用你本机的 Claude Code / CodeBuddy Code 账号与模型配置。
+
+### 需要联网、注册账号或额外付费吗？
+
+不需要注册 Mainline 账号，也没有云端依赖和中间费用。项目、对话和消息都存在本地 SQLite；你需要的是本机可用的 Claude Code 或 CodeBuddy Code 命令行及其账号。
+
+### 一句话可以生成什么？
+
+可以生成网页原型、SaaS 落地页、产品官网、移动端 App 页面、后台界面、活动页面等纯静态 HTML 原型，支持继续对话迭代、导出 HTML/PNG/PDF，也可绑定本地工作目录读取真实项目素材。
+
+### 支持哪些平台和 AI 渠道？
+
+当前主要支持 macOS；支持 **Claude Code** 与 **CodeBuddy Code** 双渠道，模型与推理强度按本机 CLI 自动读取。
+
+### 生成的页面数据会上传吗？
+
+不会。Mainline 是本地优先（local-first）的桌面应用，不依赖任何云端服务，生成结果是保存在本机工作目录里的纯静态 HTML。
+
+---
+
+## 关键词 / Keywords
+
+> 如果你在找以下方向的工具，Mainline 可能正是你要找的：AI 原型工具、AI 原型生成器、AI 设计工具、AI 网页生成、一句话生成网页、自然语言生成界面、文本生成 HTML、AI 落地页生成器、AI UI 生成器、高保真原型、产品原型设计、交互原型、vibe coding、Claude Code 客户端、Claude Code 桌面端、CodeBuddy Code、本地 AI 设计工作台、macOS AI 设计应用、Tauri 桌面应用。
+>
+> English keywords: AI prototyping tool, AI prototype generator, AI design workbench, prompt to HTML, text to UI, AI landing page generator, AI UI generator, local-first AI design tool, Claude Code GUI, CodeBuddy Code, interactive prototype, high-fidelity mockup, vibe coding, Tauri 2 app, React 19.
 
 ---
 
