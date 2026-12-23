@@ -284,26 +284,6 @@ fn create_entry_locked(
     Ok(public_version(&entry, Some(id.as_str())))
 }
 
-/// 如果当前版本内容已经一致，直接返回当前版本；否则新建一个版本
-fn ensure_current_locked(
-    workspace: &Path,
-    file_name: &str,
-    content: &str,
-    options: CreateOptions<'_>,
-) -> Result<FileVersion, String> {
-    let manifest = read_manifest(workspace, file_name)?;
-    if let Some(current_id) = manifest.current_version_id.as_deref() {
-        if let Some(current) = manifest.entries.iter().find(|entry| entry.id == current_id) {
-            if let Ok(prior) = fs::read_to_string(entry_content_path(workspace, file_name, current)) {
-                if prior == content {
-                    return Ok(public_version(current, Some(current_id)));
-                }
-            }
-        }
-    }
-    create_entry_locked(workspace, file_name, content, options)
-}
-
 fn list_versions_locked(workspace: &Path, file_name: &str) -> Result<Vec<FileVersion>, String> {
     let mut manifest = read_manifest(workspace, file_name)?;
     // 首次打开历史：给工作区已有页面补一个基线版本（与 OpenDesign 的 bootstrap 一致）

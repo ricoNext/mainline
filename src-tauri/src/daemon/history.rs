@@ -57,6 +57,7 @@ pub struct HistoryMessage {
 }
 
 /// 写入一条消息，返回它在对话内分配到的序号。
+#[cfg(test)]
 pub fn insert_message(
     conn: &Connection,
     conversation_id: &str,

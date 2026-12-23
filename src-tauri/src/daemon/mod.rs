@@ -129,14 +129,6 @@ pub(crate) fn workspace_dir_for(
     Ok(workspace)
 }
 
-/// 兼容旧调用：托管目录不存在时创建。
-pub(crate) fn workspace_dir(app: &tauri::AppHandle, project_id: &str) -> Result<PathBuf, String> {
-    let workspace = project_workspace_path(app, project_id)?;
-    std::fs::create_dir_all(&workspace)
-        .map_err(|err| format!("创建工作区失败（{}）：{err}", workspace.display()))?;
-    Ok(workspace)
-}
-
 /// 渠道归一化：claude（默认）| codebuddy（含短别名 cbc）
 fn resolve_agent_id(agent: Option<String>) -> Result<&'static str, String> {
     let agent_name = agent.unwrap_or_default().trim().to_ascii_lowercase();

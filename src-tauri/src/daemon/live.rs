@@ -41,6 +41,7 @@ impl LiveRuns {
     }
 
     /// 某条对话是否有进行中的回合（用于项目/对话列表的运行状态标记）
+    #[cfg(test)]
     pub fn is_running(&self, conversation_id: &str) -> bool {
         self.lock().contains_key(conversation_id)
     }

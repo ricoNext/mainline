@@ -181,10 +181,6 @@ pub fn is_html_path(path: &std::path::Path) -> bool {
     matches!(ext_of(path).as_str(), "html" | "htm")
 }
 
-pub fn is_text_kind(kind: &str) -> bool {
-    matches!(kind, "html" | "css" | "js" | "jsx" | "ts" | "tsx" | "json" | "markdown" | "text") || kind == "image_svg"
-}
-
 fn mtime_ms(meta: &std::fs::Metadata) -> u64 {
     meta.modified()
         .ok()
@@ -385,14 +381,6 @@ pub fn html_files(workspace: &Path) -> Result<Vec<String>, String> {
         }
     }
     Ok(result)
-}
-
-/// 工作目录里的原型入口绝对路径（保留给 lint/测试使用）
-pub fn entry_file(workspace: &Path) -> Option<PathBuf> {
-    scan_project(workspace)
-        .ok()
-        .and_then(|project| project.entry)
-        .map(|entry| PathBuf::from(entry.path))
 }
 
 /// 读取文本文件内容（相对路径）；不存在时返回 `None`，超过大小上限时返回错误。

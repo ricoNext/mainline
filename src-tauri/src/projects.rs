@@ -253,6 +253,7 @@ fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<ProjectRecord> {
 
 /// 读取项目的工作目录，并重新校验（目录可能已被删除或移动）。
 /// 与 OpenDesign 一致：任一目录无效时整组忽略，并记录日志；对话照常进行。
+#[cfg(test)]
 pub fn load_linked_dirs(conn: &Connection, id: &str) -> Vec<String> {
     load_linked_state(conn, id).0
 }
@@ -352,6 +353,7 @@ fn create(conn: &Connection, name: &str, mode: Mode, now: i64) -> rusqlite::Resu
     create_with_linked_dirs(conn, name, mode, &[], now)
 }
 
+#[cfg(test)]
 fn create_with_linked_dirs(
     conn: &Connection,
     name: &str,
@@ -362,6 +364,7 @@ fn create_with_linked_dirs(
     create_with_options(conn, name, mode, linked_dirs, &ProjectMetadata::default(), now)
 }
 
+#[cfg(test)]
 fn create_with_options(
     conn: &Connection,
     name: &str,

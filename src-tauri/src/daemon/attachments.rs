@@ -101,6 +101,7 @@ fn too_large(name: &str) -> String {
 }
 
 /// 把用户从磁盘选中的文件复制进工作目录（选择器与拖拽都走这里）。
+#[cfg(test)]
 pub fn import_paths(workspace: &Path, sources: &[String]) -> Result<Vec<Attachment>, String> {
     import_paths_into(workspace, sources, None)
 }
