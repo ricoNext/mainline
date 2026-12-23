@@ -6,7 +6,7 @@
 
 ### 变更
 - docs(changelog): 脱敏更新日志中的对标产品名称 (6c796b1)
-- feat(prototype): 对齐 OpenDesign 聊天与原型能力并移除网站复刻 (8d185fc)
+- feat(prototype): 完善聊天与原型能力并移除网站复刻 (8d185fc)
 
 ## [0.0.4] - 2026-12-22
 
