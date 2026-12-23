@@ -10,7 +10,7 @@
 ## [0.0.3] - 2026-12-22
 
 ### 变更
-- feat(prototype): 对齐 OpenDesign 多文件工作区与项目目录能力 (94cc403)
+- feat(prototype): 支持多文件工作区与项目目录能力 (94cc403)
 - docs(readme): 重写项目介绍文档 (80fd3bf)
 - feat(workspace): 顶部栏新增 GitHub star 入口 (e27ce66)
 
@@ -27,11 +27,11 @@
 - fix(release): 兼容 pnpm 传入的前导 -- 参数 (fe66bfd)
 - feat(updater): 接入应用内版本更新与发布流程 (a9ab27b)
 - feat(settings): 实现分区设置弹窗与全局自定义指令 (06f0fa1)
-- feat(workspace): 对齐 OpenDesign 原型检查并完善工作区交互 (694aaaf)
-- feat(prototype): 对齐 OpenDesign 原型流程并新增澄清问题表单 (acd64d0)
+- feat(workspace): 完善原型检查与工作区交互 (694aaaf)
+- feat(prototype): 完善原型流程并新增澄清问题表单 (acd64d0)
 - feat(workspace): 新建项目改为首次发送时才创建，草稿与附件保留 (2b3bd4e)
 - style(workspace): 项目侧栏时间移到名称下方并隐藏风格说明 (2ece07b)
-- feat(chat): 原型模式的选择与交互对齐 OpenDesign (d506146)
+- feat(chat): 完善原型模式的选择与交互 (d506146)
 - feat(workspace): 新增项目重命名、复制与删除，并支持普通对话/原型发送模式 (274d1b0)
 - docs(chat): 按模块拆分对标文档并记录附件后续差距 (4616b11)
 - fix(chat): 修复用户消息气泡因宽度计算异常换行 (90e9e9d)
