@@ -1,9 +1,14 @@
 [package]
 name = "mainline"
 version = "0.0.5"
-description = "Mainline"
+description = "Mainline — local-first AI prototyping and design workbench for macOS. Turn natural-language prompts into deliverable HTML prototypes with Claude Code / CodeBuddy Code."
 authors = []
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/ricoNext/mainline"
+homepage = "https://github.com/ricoNext/mainline"
+keywords = ["ai", "prototyping", "design-tool", "tauri", "html"]
+categories = ["gui", "development-tools"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -25,7 +30,7 @@ serde_json = "1"
 regex = "1"
 base64 = "0.21"
 zip = "9"
-tokio = { version = "1", features = ["process", "io-util", "rt", "macros", "time"] }
+tokio = { version = "1", features = ["process", "io-util", "rt", "macros", "time", "sync"] }
 tokio-util = "0.7"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 uuid = { version = "1.29.3", features = ["v4"] }
@@ -40,8 +45,10 @@ libc = "0.2"
 # macOS：运行时设置 Dock 图标（Tauri 没有对应 API，需直接调用 AppKit）
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage"] }
-objc2-foundation = { version = "0.3", features = ["NSData"] }
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage", "NSBitmapImageRep"] }
+objc2-foundation = { version = "0.3", features = ["NSData", "NSDictionary", "NSError", "NSString"] }
+objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKSnapshotConfiguration", "block2"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

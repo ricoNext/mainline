@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { importAttachmentPaths, prototypeFileDelete, prototypeFileRename } from "../../../daemon/api";
 import type { DesignSystemRecord, PrototypeFile } from "../../../daemon/api";
-import { contextAttachmentFor, stageContextAttachment } from "../../../hooks/useAttachments";
+import { contextAttachmentFor, stageAttachmentFiles, stageContextAttachment } from "../../../hooks/useAttachments";
 import type { CanvasMode, ChatAttachment, ChatMessage, Device, Prefs, Project } from "../../../types";
 import { CanvasFrame } from "./CanvasFrame";
 import { CanvasFileActions, CanvasToolbar } from "./CanvasToolbar";
 import { DesignFiles } from "./DesignFiles";
 import { ExportDialog } from "./ExportDialog";
 import { PrototypePresent, type PresentMode } from "./PresentView";
+import { capturePreviewScreenshot } from "./screenshot";
 import { usePrototypeProject, type PrototypeArtifactInfo } from "./PrototypeView";
 import { VersionHistoryPanel } from "./VersionHistoryPanel";
 import { DESIGN_FILES_TAB, WorkspaceTabs } from "./WorkspaceTabs";
@@ -99,6 +100,8 @@ export function CanvasPanel({
   const [exportOpen, setExportOpen] = useState(false);
   // 手动刷新的次数：与产物版本相加，两者都只增不减，任一变化都会触发重新加载
   const [refreshCount, setRefreshCount] = useState(0);
+  // 预览缩放比例（百分比）：仅影响预览视图，切换项目时重置为 100
+  const [zoom, setZoom] = useState(100);
   // 用户临时关掉构建预览回普通实时预览；每次新运行开始自动恢复
   const [buildingDismissed, setBuildingDismissed] = useState(false);
   // 演示视图：null 表示未演示，否则记录进入时选择的演示方式
@@ -111,6 +114,7 @@ export function CanvasPanel({
 
   const openFilesRef = useRef(openFiles);
   const activeTabRef = useRef(activeTab);
+  const screenshotBusyRef = useRef(false);
   const bootedProjectRef = useRef<string | null>(null);
   const savedTabsRef = useRef<SavedWorkspaceTabs | null>(null);
   openFilesRef.current = openFiles;
@@ -274,16 +278,17 @@ export function CanvasPanel({
 
   const showCanvas = current !== null;
 
-  // 当前打开的文件自动作为对话上下文（C-40）；只随当前项目活动标签变化
+  // 当前打开的文件自动作为对话上下文（C-40）；只随当前项目活动标签变化。
+  // 与 OpenDesign 对齐：仅当项目以外部文件夹作为目录（等价 importedFrom === "folder"）时生效
   const activeContext = useMemo(() => {
-    if (!activeFile) return null;
+    if (!baseDir?.trim() || !activeFile) return null;
     const isImage = activeFile.kind === "image" || activeFile.mime.startsWith("image/");
     return contextAttachmentFor(activeFile.relativePath, {
       name: activeFile.name,
       kind: isImage ? "image" : "file",
       size: activeFile.size,
     });
-  }, [activeFile?.relativePath, activeFile?.name, activeFile?.kind, activeFile?.mime, activeFile?.size]);
+  }, [baseDir, activeFile?.relativePath, activeFile?.name, activeFile?.kind, activeFile?.mime, activeFile?.size]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -317,6 +322,9 @@ export function CanvasPanel({
 
   useEffect(() => {
     setPresentMode(null);
+  }, [projectId]);
+  useEffect(() => {
+    setZoom(100);
   }, [projectId]);
   useEffect(() => {
     if (artifact == null) setPresentMode(null);
@@ -395,6 +403,23 @@ export function CanvasPanel({
     setMode("preview");
     setRefreshCount((count) => count + 1);
     notify("预览已刷新");
+  };
+
+  /** 预览截图发送到对话输入框：截取预览 iframe 的可见区域，放进输入区待发送托盘（不自动发送） */
+  const handleScreenshotToChat = async () => {
+    if (!current || screenshotBusyRef.current) return;
+    screenshotBusyRef.current = true;
+    try {
+      const iframe = document.querySelector<HTMLIFrameElement>("#frame iframe");
+      if (!iframe) throw new Error("未找到预览画面");
+      const file = await capturePreviewScreenshot(iframe);
+      stageAttachmentFiles(current.id, [file]);
+    } catch (err) {
+      console.error("[prototype] 截图失败：", err);
+      notify(`截图失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      screenshotBusyRef.current = false;
+    }
   };
 
   const withFilesError = async (task: () => Promise<void>, fallback: string) => {
@@ -498,6 +523,9 @@ export function CanvasPanel({
       buildingPreview={buildingPreview}
       onBuildingPreviewChange={handleBuildingPreviewChange}
       showViewControls={showViewControls}
+      zoom={zoom}
+      onZoomChange={setZoom}
+      onScreenshot={workingFile?.kind === "html" ? () => void handleScreenshotToChat() : undefined}
     />
   ) : null;
 
@@ -554,6 +582,7 @@ export function CanvasPanel({
                     building={building}
                     steps={steps}
                     phase={phase}
+                    zoom={zoom}
                   />
                 </>
               )}
@@ -602,6 +631,7 @@ export function CanvasPanel({
                 building={building}
                 steps={steps}
                 phase={phase}
+                zoom={zoom}
               />
             </>
           )}

@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import type { PrototypeFile } from "../../../daemon/api";
 import { KIND_META } from "../../../data";
 import type { CanvasMode, Project } from "../../../types";
@@ -25,6 +26,8 @@ interface CanvasFrameProps {
   steps: RunStep[];
   /** 原型两轮阶段：规划轮 / 生产轮（决定生成中舞台的标题文案） */
   phase: "planning" | "production";
+  /** 预览缩放比例（百分比，100 为原始大小）；代码视图不缩放 */
+  zoom: number;
 }
 
 /**
@@ -45,11 +48,48 @@ export function CanvasFrame({
   building,
   steps,
   phase,
+  zoom,
 }: CanvasFrameProps) {
   const device = project.device;
   const meta = KIND_META[project.kind] || KIND_META.landing;
   const frameWidth =
     device === "mobile" ? "w-[400px]" : device === "tablet" ? "w-[600px]" : "w-full";
+  // 预览缩放：按设备基准宽度渲染后整体缩放，外层容器按缩放后的尺寸占位，滚动条保持正确
+  const scale = mode === "preview" && zoom > 0 ? zoom / 100 : 1;
+  const canvasBodyRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const [frameHeight, setFrameHeight] = useState(0);
+
+  // 桌面预览跟随画布可用宽度（与原来的 w-full 一致）；测量画布内容区宽度
+  useLayoutEffect(() => {
+    const el = canvasBodyRef.current;
+    if (!el) return;
+    const measure = () => {
+      const style = window.getComputedStyle(el);
+      const paddingX =
+        (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      setViewportWidth(Math.max(0, el.clientWidth - paddingX));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // 帧的自然高度（transform 不影响布局高度）：外层容器据此占位
+  useLayoutEffect(() => {
+    const el = frameRef.current;
+    if (!el) return;
+    const measure = () => setFrameHeight(el.offsetHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const deviceWidth = device === "mobile" ? 400 : device === "tablet" ? 600 : null;
+  const baseWidth = deviceWidth ?? (viewportWidth > 0 ? viewportWidth : null);
   const codeText = `<section data-design="${project.kind}">\n  <h1>${project.name}</h1>\n  <p>${meta.summary}</p>\n</section>`;
 
   const hasPrototype = artifact !== null && artifact !== undefined;
@@ -120,15 +160,34 @@ export function CanvasFrame({
 
   return (
     <div
+      ref={canvasBodyRef}
       id="canvasBody"
-      className="flex min-h-0 flex-[1_1_0px] items-start justify-center overflow-y-auto overscroll-contain p-5 max-[760px]:p-3"
+      className="flex min-h-0 flex-[1_1_0px] items-start overflow-auto overscroll-contain p-5 max-[760px]:p-3"
     >
       <div
-        id="frame"
-        className={`${frameWidth} max-w-full overflow-hidden rounded-xl border border-border bg-white shadow-raised transition-[width] duration-[260ms] ease-out max-[560px]:w-full`}
+        className={`mx-auto flex-none ${baseWidth ? "" : "w-full"}`}
+        style={
+          baseWidth
+            ? {
+                width: baseWidth * scale,
+                height: frameHeight > 0 ? frameHeight * scale : undefined,
+              }
+            : undefined
+        }
       >
-        <div id="frameView" className={flush ? "p-0" : "p-5"}>
-          {body}
+        <div
+          ref={frameRef}
+          id="frame"
+          style={{
+            width: baseWidth ? `${baseWidth}px` : undefined,
+            transform: scale !== 1 ? `scale(${scale})` : undefined,
+            transformOrigin: "top left",
+          }}
+          className={`${baseWidth ? "" : frameWidth} overflow-hidden rounded-xl border border-border bg-white shadow-raised transition-[width] duration-[260ms] ease-out`}
+        >
+          <div id="frameView" className={flush ? "p-0" : "p-5"}>
+            {body}
+          </div>
         </div>
       </div>
     </div>

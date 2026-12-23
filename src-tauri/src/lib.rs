@@ -5,6 +5,7 @@ mod design_systems;
 mod linked_dirs;
 mod projects;
 mod storage;
+mod webview_capture;
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -27,6 +28,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
+            webview_capture::capture_webview,
             daemon::health,
             daemon::chat,
             daemon::steer_chat,

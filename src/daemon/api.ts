@@ -550,6 +550,11 @@ export interface PrototypeProject {
   revision: string;
 }
 
+/** 截取主窗口 WebView 当前画面，返回 PNG data URL（预览截图用） */
+export function captureWebview(): Promise<string> {
+  return invoke<string>("capture_webview");
+}
+
 /** 扫描原型项目：入口、文件列表与 revision */
 export function prototypeProject(
   projectId: string,

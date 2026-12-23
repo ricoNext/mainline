@@ -35,10 +35,17 @@ export interface PrototypeArtifactInfo extends PrototypeFile {
 /** 运行中轮询原型项目的间隔（毫秒）：每个写盘批次后尽快刷新构建预览 */
 const POLL_MS = 400;
 
-function sameProject(a: PrototypeProjectInfo | null, b: PrototypeProjectInfo | null): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return a.revision === b.revision;
+/** 预览内容签名：排除截图附件（screenshot-*.png），它们落盘不应触发预览重载。 */
+function previewSignature(files: PrototypeFile[]): string {
+  return files
+    .filter((file) => !/^screenshot-.*\.png$/i.test(file.name))
+    .map((file) => `${file.relativePath}:${file.size}:${file.mtimeMs}`)
+    .join("\n");
+}
+
+/** 全部文件签名：用于判断文件列表是否需要更新（如新增截图）。 */
+function filesSignature(files: PrototypeFile[]): string {
+  return files.map((file) => `${file.relativePath}:${file.size}:${file.mtimeMs}`).join("\n");
 }
 
 /**
@@ -81,15 +88,32 @@ export function usePrototypeProject(
                 }
               : null;
           setEntry((prev) => {
+            const prevProject =
+              prev && prev.projectId === projectId && prev.baseKey === baseKey ? prev.project : null;
+            if (!prevProject && !project) {
+              return prev && prev.projectId === projectId && prev.baseKey === baseKey
+                ? prev
+                : { projectId, baseKey, project };
+            }
+            let next = project;
             if (
-              prev &&
-              prev.projectId === projectId &&
-              prev.baseKey === baseKey &&
-              sameProject(prev.project, project)
+              prevProject &&
+              next &&
+              prevProject.entry?.relativePath === next.entry?.relativePath &&
+              previewSignature(prevProject.files) === previewSignature(next.files)
+            ) {
+              // 只有截图附件等非预览文件变化：沿用旧 version，避免预览 iframe 重新加载闪烁
+              next = { ...next, version: prevProject.version };
+            }
+            if (
+              prevProject &&
+              next &&
+              prevProject.version === next.version &&
+              filesSignature(prevProject.files) === filesSignature(next.files)
             ) {
               return prev;
             }
-            return { projectId, baseKey, project };
+            return { projectId, baseKey, project: next };
           });
         })
         .catch((err) => {

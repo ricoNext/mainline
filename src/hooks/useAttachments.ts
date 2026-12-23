@@ -73,6 +73,40 @@ export function stageContextAttachment(detail: ContextAttachmentDetail): void {
   window.dispatchEvent(new CustomEvent<ContextAttachmentDetail>(ATTACH_CONTEXT_EVENT, { detail }));
 }
 
+/** 预览截图等场景直接把本地 File 放进当前对话输入区托盘的自定义事件。 */
+export const ATTACH_FILES_EVENT = "mainline:attach-files";
+
+/** 事件详情：要放进托盘的本地文件 + 目标项目 ID（避免广播到其他项目的输入区）。 */
+export interface AttachFilesDetail {
+  projectId?: string | null;
+  files: File[];
+}
+
+/** 把本地 File 放进当前对话输入区的待发送托盘（预览截图等）。 */
+export function stageAttachmentFiles(projectId: string | null, files: File[]): void {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function" || files.length === 0) return;
+  window.dispatchEvent(new CustomEvent<AttachFilesDetail>(ATTACH_FILES_EVENT, { detail: { projectId, files } }));
+}
+
+/** 输入区监听本地文件添加事件：走与粘贴图片相同的上传与缩略图流程，并把焦点放回输入框。 */
+export function useAttachmentFileEvents(
+  projectId: string | null,
+  addFiles: (files: File[]) => void,
+  focus?: RefObject<HTMLTextAreaElement | null>,
+): void {
+  useEffect(() => {
+    const onFiles = (event: Event) => {
+      const detail = (event as CustomEvent<AttachFilesDetail | undefined>).detail;
+      if (!detail?.files?.length) return;
+      if (detail.projectId && detail.projectId !== projectId) return;
+      addFiles(detail.files);
+      if (focus) window.requestAnimationFrame(() => focus.current?.focus());
+    };
+    window.addEventListener(ATTACH_FILES_EVENT, onFiles);
+    return () => window.removeEventListener(ATTACH_FILES_EVENT, onFiles);
+  }, [projectId, addFiles, focus]);
+}
+
 /** 输入区监听上下文添加事件（文件树按钮等），把文件作为就绪附件放进托盘。 */
 export function useContextAttachmentEvents(
   projectId: string | null,

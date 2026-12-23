@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "../../../icons";
 import type { CanvasMode, Device, Project } from "../../../types";
 import { DeviceSwitcher } from "./DeviceSwitcher";
@@ -10,7 +11,84 @@ const fileActionIcon =
 const segBtn =
   "inline-flex h-[30px] items-center gap-1.5 rounded-lg border-0 bg-transparent px-3 text-md font-medium text-muted transition-[background-color,color,box-shadow] duration-[180ms] ease-out hover:text-fg";
 const toolbarRow =
-  "flex items-center gap-1.5 max-[760px]:overflow-x-auto max-[760px]:[scrollbar-width:none] max-[760px]:[&>*]:flex-none";
+  "flex flex-1 items-center gap-1.5 max-[760px]:overflow-x-auto max-[760px]:[scrollbar-width:none] max-[760px]:[&>*]:flex-none";
+
+/** 预览缩放档位（对齐 OpenDesign 的缩放菜单） */
+const ZOOM_LEVELS = [50, 75, 100, 125, 150, 200];
+
+function ZoomMenu({ zoom, onChange }: { zoom: number; onChange: (zoom: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div className="relative flex-none" ref={rootRef}>
+      <button
+        type="button"
+        data-testid="canvas-zoom-trigger"
+        aria-label={`缩放比例 ${zoom}%`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="缩放比例"
+        onClick={() => setOpen((value) => !value)}
+        className={`inline-flex h-[30px] flex-none items-center rounded-lg border-0 px-2.5 text-md font-medium tabular-nums transition-[background-color,color] duration-[180ms] ease-out ${
+          open ? "bg-surface-warm text-fg" : "bg-transparent text-fg2 hover:bg-surface-warm hover:text-fg"
+        }`}
+      >
+        {zoom}%
+      </button>
+      {open ? (
+        <div
+          role="menu"
+          aria-label="缩放比例"
+          data-testid="canvas-zoom-menu"
+          className="absolute right-0 top-[calc(100%+6px)] z-30 flex w-[116px] flex-col rounded-xl border border-border bg-white p-1 shadow-raised"
+        >
+          {ZOOM_LEVELS.map((level) => {
+            const active = zoom === level;
+            return (
+              <button
+                key={level}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active}
+                onClick={() => {
+                  onChange(level);
+                  setOpen(false);
+                }}
+                className={`flex h-[34px] w-full items-center justify-between rounded-lg border-0 px-2.5 text-left text-md tabular-nums transition-[background-color] duration-[180ms] ease-out ${
+                  active
+                    ? "bg-accent-soft font-semibold text-accent"
+                    : "bg-transparent font-medium text-fg2 hover:bg-surface-warm"
+                }`}
+              >
+                <span>{level}%</span>
+                <span aria-hidden="true" className={active ? "opacity-100" : "opacity-0"}>
+                  <Icon name="check" size={14} />
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 interface CanvasFileActionsProps {
   projectId: string;
@@ -79,9 +157,14 @@ interface CanvasToolbarProps {
   onBuildingPreviewChange?: (on: boolean) => void;
   /** 是否展示预览/代码切换与设备切换（HTML 查看器或尚无文件时） */
   showViewControls?: boolean;
+  /** 预览缩放比例（百分比） */
+  zoom?: number;
+  onZoomChange?: (zoom: number) => void;
+  /** 把当前预览截图发送到对话输入框 */
+  onScreenshot?: () => void;
 }
 
-/** 查看器工具栏：生成预览开关 / 刷新 / 预览|代码 / 设备 */
+/** 查看器工具栏：生成预览开关 / 刷新 / 预览|代码 / 设备 / 缩放 */
 export function CanvasToolbar({
   project,
   mode,
@@ -92,6 +175,9 @@ export function CanvasToolbar({
   buildingPreview = true,
   onBuildingPreviewChange,
   showViewControls = true,
+  zoom,
+  onZoomChange,
+  onScreenshot,
 }: CanvasToolbarProps) {
   return (
     <div className="flex flex-none items-center border-b border-border-soft bg-white px-4 pb-3 pt-2.5 max-[760px]:px-3 max-[760px]:pb-2.5 max-[760px]:pt-2">
@@ -158,6 +244,26 @@ export function CanvasToolbar({
             disabled={project.draft === true}
           />
         )}
+
+        {showViewControls && mode === "preview" && (onScreenshot || (zoom !== undefined && onZoomChange)) ? (
+          <div className="ml-auto flex flex-none items-center gap-1.5">
+            {onScreenshot ? (
+              <button
+                type="button"
+                data-testid="canvas-screenshot-to-chat"
+                aria-label="截图发送到对话输入框"
+                title="截图发送到对话输入框"
+                onClick={onScreenshot}
+                className={tbGhost}
+              >
+                <Icon name="camera" size={16} />
+              </button>
+            ) : null}
+            {zoom !== undefined && onZoomChange ? (
+              <ZoomMenu zoom={zoom} onChange={onZoomChange} />
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </div>
   );

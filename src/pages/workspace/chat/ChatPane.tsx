@@ -5,6 +5,7 @@ import { composeQuotedPrompt, normalizeQuoteText } from "../../../quoteText";
 import { pickAttachmentPaths } from "../../../daemon/dialog";
 import {
   readClipboardImageFiles,
+  useAttachmentFileEvents,
   useContextAttachmentEvents,
   useAttachmentDrop,
   useAttachments,
@@ -27,7 +28,7 @@ import { QueuedSendStack } from "./QueuedSendStack";
 import { QuoteSelectionBar } from "./QuoteSelectionBar";
 import { QuotedRefs } from "./QuotedRefs";
 import { WelcomeHome, type StartProjectHandler } from "./WelcomeHome";
-import { WorkingDirPicker, type WorkingDirControl } from "./WorkingDirPicker";
+import type { WorkingDirControl } from "./WorkingDirPicker";
 
 interface ChatPaneProps {
   /** 当前项目 id（欢迎区用它作为 key，切换项目时清空输入） */
@@ -236,6 +237,8 @@ function PromptComposer({
   const staging = useAttachments(projectId);
   // 文件树「添加到对话上下文」按钮把文件放进当前输入区的托盘（C-40）
   useContextAttachmentEvents(projectId, staging.restore);
+  // 预览工具栏「截图发送到对话输入框」：本地截图文件走与粘贴图片相同的上传与托盘流程
+  useAttachmentFileEvents(projectId, staging.addFiles, textareaRef);
   // @ 引用项目文件（C-11）：列出工作目录里的文件，选中后插入 `@path` 并作为附件随消息发出
   const [projectFiles, setProjectFiles] = useState<PrototypeFile[]>([]);
   const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
@@ -276,13 +279,14 @@ function PromptComposer({
     (prompt.trim().length > 0 || staging.readyCount > 0 || quotes.length > 0 || hasActiveFile) &&
     (canSend || busy);
 
-  // 输入框自适应高度（与原型 autoGrow 一致）
+  // 输入框自适应高度（与原型 autoGrow 一致）；编辑中模式高度与 OpenDesign 对齐
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    const maxHeight = hasActiveFile ? Math.min(300, window.innerHeight * 0.32) : 120;
     el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 120) + "px";
-  }, [prompt, textareaRef]);
+    el.style.height = Math.min(el.scrollHeight, maxHeight) + "px";
+  }, [prompt, hasActiveFile, textareaRef]);
 
   const submit = () => {
     if (!sendable) return;
@@ -400,13 +404,13 @@ function PromptComposer({
         data-drag-active={dragActive}
         className={`flex flex-col gap-2 rounded-lg border border-border bg-white px-3 pb-2.5 pt-3 transition-[border-color,box-shadow] duration-[180ms] ease-out focus-within:border-accent focus-within:shadow-[0_0_0_3px_rgba(26,115,232,.22)] ${dragActive ? "outline-2 outline-dashed outline-accent -outline-offset-4 bg-accent-soft" : ""}`}
       >
-        {activeFileContext ? <ActiveFileChip path={activeFileContext.path} /> : null}
         <AttachmentTray
           projectId={projectId}
           items={staging.items}
           onRemove={staging.remove}
           onRetry={staging.retry}
         />
+        {activeFileContext ? <ActiveFileChip path={activeFileContext.path} /> : null}
         {quotes.length > 0 && <QuotedRefs quotes={quotes} onClear={onClearQuotes} />}
         {mention && (
           <div
@@ -495,8 +499,16 @@ function PromptComposer({
               submit();
             }
           }}
-          placeholder="描述你想生成的设计，例如：做一个极简风格的落地页，蓝白配色……"
-          className="max-h-[132px] min-h-[46px] w-full resize-none border-0 bg-transparent px-0.5 pt-0.5 text-base leading-[1.55] outline-none placeholder:text-meta"
+          placeholder={
+            hasActiveFile
+              ? `让 Mainline 修改 ${activeFileContext?.name ?? activeFileContext?.path ?? ""}...`
+              : "描述你想生成的设计，例如：做一个极简风格的落地页，蓝白配色……"
+          }
+          className={`w-full resize-none border-0 bg-transparent px-0.5 pt-0.5 text-base leading-[1.55] outline-none placeholder:text-meta ${
+            hasActiveFile
+              ? "min-h-[clamp(150px,20vh,210px)] max-h-[min(300px,32vh)]"
+              : "max-h-[132px] min-h-[46px]"
+          }`}
         />
         <div className="flex items-center gap-2">
           <ComposerPlusMenu
@@ -507,7 +519,6 @@ function PromptComposer({
             triggerClassName="inline-flex h-[30px] w-[30px] flex-none items-center justify-center rounded-full border border-border bg-white text-fg2 transition-[background-color,border-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm"
           />
           <span className="min-w-0 flex-1" />
-          <WorkingDirPicker control={workingDir} notify={notify} variant="pill" />
           <AgentPicker control={agentControl} notify={notify} />
           {busy && !hasDraftContent ? (
             <button

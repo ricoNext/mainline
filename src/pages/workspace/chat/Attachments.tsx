@@ -470,11 +470,11 @@ export function ActiveFileChip({ path }: { path: string }) {
     <div
       data-testid="composer-active-file"
       title={path}
-      className="flex min-w-0 items-center gap-1.5 self-start rounded-lg border border-border-soft bg-surface-warm px-2 py-1 text-[11px] text-fg2"
+      className="flex w-fit min-w-0 max-w-full items-center gap-[7px] self-start rounded-lg border border-border-soft px-2 py-[5px] text-xs leading-[1.25] text-fg"
+      style={{ background: "color-mix(in srgb, var(--accent) 7%, #fff)" }}
     >
-      <Icon name="code" size={12} className="flex-none text-accent" />
-      <span className="flex-none font-semibold text-accent">编辑中</span>
-      <span className="min-w-0 truncate">{path}</span>
+      <span className="flex-none font-semibold text-muted">编辑中</span>
+      <span className="min-w-0 max-w-[260px] truncate font-semibold">{path}</span>
     </div>
   );
 }
