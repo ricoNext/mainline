@@ -1,7 +1,7 @@
 {
   "name": "mainline",
   "private": true,
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "Mainline — 开源、本地优先的 AI 设计工作台与 AI 原型生成工具：一句话，生成可交付的 HTML 原型。Local-first AI prototyping and design workbench for macOS.",
   "homepage": "https://github.com/ricoNext/mainline",
   "repository": {
