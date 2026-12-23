@@ -111,12 +111,43 @@ const MIGRATIONS: &[&str] = &[
         CHECK (mode IN ('chat', 'prototype'));
     UPDATE projects SET mode = 'prototype' WHERE status = 'generated';
     "#,
+    // 008：用户消息的发送失败状态（C-45）与助手回复的赞/踩反馈（C-19）
+    r#"
+    ALTER TABLE messages ADD COLUMN send_failed INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE messages ADD COLUMN send_error TEXT;
+    ALTER TABLE messages ADD COLUMN feedback_json TEXT;
+    "#,
+    // 009：关联目录的来源上下文（项目引用 / 本地代码），以及设计系统包
+    r#"
+    ALTER TABLE projects ADD COLUMN linked_dir_contexts_json TEXT;
+    CREATE TABLE design_systems (
+        id               TEXT PRIMARY KEY,
+        project_id       TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+        name             TEXT NOT NULL,
+        status           TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published')),
+        import_mode      TEXT NOT NULL DEFAULT 'normalized'
+                         CHECK (import_mode IN ('normalized', 'hybrid', 'verbatim')),
+        company          TEXT,
+        notes            TEXT,
+        source_urls_json TEXT,
+        figma_urls_json  TEXT,
+        code_folders_json TEXT,
+        asset_files_json TEXT,
+        created_at       INTEGER NOT NULL,
+        updated_at       INTEGER NOT NULL
+    );
+    CREATE INDEX idx_design_systems_project ON design_systems (project_id);
+    "#,
+    // 010：设计系统创建页的 GitHub 来源链接
+    r#"
+    ALTER TABLE design_systems ADD COLUMN github_urls_json TEXT;
+    "#,
 ];
 
 /// 应用当前应有的数据库版本号：SQL 迁移条数加上末尾的 schema 修复步骤。
 const LATEST_VERSION: usize = MIGRATIONS.len() + 1;
 
-/// 008：兼容修复。部分已有的本地数据库 `user_version` 已经是 7，但 `projects` 表里并没有
+/// 009：兼容修复。部分已有的本地数据库 `user_version` 已经是 7，但 `projects` 表里并没有
 /// `mode` 列（早期版本使用过不同的表结构），导致 007 被跳过、新建项目时 INSERT 失败。
 /// 这里按实际列补齐，已存在时不做任何改动。
 fn ensure_project_mode(conn: &Connection) -> Result<(), Box<dyn Error>> {
@@ -223,10 +254,53 @@ fn ensure_project_metadata(conn: &Connection) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// 补齐 009 的列与表。部分已有数据库的 `user_version` 已等于本次迁移前的修复版本
+/// （009 之前为 9），会跳过迁移数组末尾的新脚本；这里按实际 schema 幂等补齐。
+fn ensure_linked_context_schema(conn: &Connection) -> Result<(), Box<dyn Error>> {
+    let columns: Vec<String> = {
+        let mut stmt = conn.prepare("PRAGMA table_info(projects)")?;
+        stmt.query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if !columns.iter().any(|name| name == "linked_dir_contexts_json") {
+        conn.execute_batch("ALTER TABLE projects ADD COLUMN linked_dir_contexts_json TEXT;")?;
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS design_systems (
+            id               TEXT PRIMARY KEY,
+            project_id       TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+            name             TEXT NOT NULL,
+            status           TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published')),
+            import_mode      TEXT NOT NULL DEFAULT 'normalized'
+                             CHECK (import_mode IN ('normalized', 'hybrid', 'verbatim')),
+            company          TEXT,
+            notes            TEXT,
+            source_urls_json TEXT,
+            github_urls_json TEXT,
+            figma_urls_json  TEXT,
+            code_folders_json TEXT,
+            asset_files_json TEXT,
+            created_at       INTEGER NOT NULL,
+            updated_at       INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_design_systems_project ON design_systems (project_id);",
+    )?;
+    let design_system_columns: Vec<String> = {
+        let mut stmt = conn.prepare("PRAGMA table_info(design_systems)")?;
+        stmt.query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if !design_system_columns.iter().any(|name| name == "github_urls_json") {
+        conn.execute_batch("ALTER TABLE design_systems ADD COLUMN github_urls_json TEXT;")?;
+    }
+    Ok(())
+}
+
 fn apply_repair(conn: &mut Connection, index: usize) -> Result<(), Box<dyn Error>> {
     let tx = conn.transaction()?;
     ensure_project_mode(&tx)?;
     ensure_project_metadata(&tx)?;
+    ensure_linked_context_schema(&tx)?;
     let has_violation = {
         let mut stmt = tx.prepare("PRAGMA foreign_key_check")?;
         stmt.exists([])?
@@ -371,6 +445,17 @@ mod tests {
                 updated_at       INTEGER NOT NULL,
                 linked_dirs_json TEXT,
                 metadata_json    TEXT
+            );
+            CREATE TABLE messages (
+                id               TEXT PRIMARY KEY,
+                conversation_id  TEXT NOT NULL,
+                seq              INTEGER NOT NULL,
+                role             TEXT NOT NULL,
+                agent            TEXT,
+                content          TEXT NOT NULL,
+                created_at       INTEGER NOT NULL,
+                events_json      TEXT,
+                attachments_json TEXT
             );
             INSERT INTO projects (id, name, kind, status, device, created_at, updated_at)
                 VALUES ('p1', '已生成', 'landing', 'generated', 'desktop', 1, 2);

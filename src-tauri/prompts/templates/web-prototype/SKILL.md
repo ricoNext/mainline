@@ -39,7 +39,7 @@ web-prototype/
 
 1. **Read `assets/template.html` end-to-end** — at minimum through the `<style>` block. The class inventory at the top of `references/layouts.md` lists every class that must be defined there; if one is missing, add it to `<style>` rather than re-defining it inline on every section.
 2. **Read `references/layouts.md`** so you know which section skeletons exist. Don't write a section type that isn't covered — pick the closest layout and adapt.
-3. **Decide the visual direction from the request and conversation.** No design-system file is provided: choose a palette and type personality that fit the product, set them on the six `:root` variables in the seed, and don't introduce new tokens.
+3. **Decide the visual direction from the request, conversation, and reference evidence.** If reference evidence exists — a linked project, linked local code, brand guidelines, screenshots, attachments, an existing artifact, or a design system — extract its real palette, font stacks, and layout conventions first and map them into the six `:root` variables of the seed. Never guess colors or fonts, and let reference evidence outrank the seed defaults. Only when no reference evidence or design system is provided, choose a palette and type personality that fit the product, set them on the six `:root` variables, and state the choice in one sentence. Do not introduce new tokens.
 
 ### Step 1 — Prepare the entry and screen files from the seed
 

@@ -22,7 +22,7 @@
 - [ ] `C-19` 复制整轮、反馈与导出日志
   - OpenDesign：`copyable-turn.ts`，`POST /api/runs/:id/feedback`，
     `ExportLogsAction.tsx`
-  - Mainline 现状：无
+  - Mainline 现状：完成行（复制回复 + `HH:mm` 时间）已实现，最新一轮常驻、历史轮 hover/focus-within 显现；用时在执行壳头显示。**反馈（赞/踩）已完成**：完成行顺序为赞/踩 → 复制 → 时间，点击即保存评分并展开原因面板（正/负各一组原因胶囊 + 常驻补充框 + 取消/提交），再点同项取消；反馈写入本地 SQLite（迁移 008 `messages.feedback_json`，仅助手消息可写），前端乐观更新、失败回滚。复制整轮与导出运行日志仍未实现。
   - 补充：回复结束后的完成行（用时、复制、反馈）同属此项
   - 目标：支持复制整轮回复、点赞点踩、导出运行日志
 

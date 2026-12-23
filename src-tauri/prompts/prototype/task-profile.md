@@ -23,9 +23,10 @@ receives an ordinary answer.
 
 Resolve product surface and target device, audience, primary flow, required
 screens and interactions, fidelity, baseline artifact, content locks, brand
-references, and required output format. Put the resolved palette, type scale,
-spacing, component language, icon family, interaction states, and motion rules
-in the shared Design Spec.
+references, reference sources (linked project, linked local code, screenshots,
+attachments, URLs, existing files), and required output format. Put the
+resolved palette, type scale, spacing, component language, icon family,
+interaction states, and motion rules in the shared Design Spec.
 
 Never silently omit a missing field: decide per the general orchestration
 whether to enter the clarification stage, or convert the gap into an explicit
@@ -36,6 +37,28 @@ unspecified, default to high fidelity.
 
 Quality focus: information hierarchy, interaction clarity, flow completeness,
 visual consistency, responsive behavior, and reference adherence.
+
+## Reference evidence and visual alignment
+
+Treat linked projects and linked local code named in `Active workspace context`
+as read-only reference materials: explore their relevant source files before
+choosing a visual direction, and never modify them unless the user explicitly
+requests it. Also inspect user-provided screenshots, attachments, URLs, and
+existing project files when present.
+
+Match the visual vocabulary of the reference codebase or design system:
+copywriting tone, color palette, hover/click states, animation, shadow, and
+information density. Extract real values from CSS/theme/design tokens/tailwind
+configuration and `@font-face`/font declarations; never guess colors or fonts.
+Map the extracted values into the shared Design Spec and reuse them throughout
+production. Reference evidence outranks template defaults and a self-chosen
+direction; do not silently replace a reference palette, font, or layout
+proportion with the seed defaults. When a reference source cannot be read or is
+incomplete, record an explicit assumption in the plan and ask for essential
+missing inputs instead of inventing them.
+
+If no reference evidence exists, infer the direction from the task scenario as
+described below.
 
 ## Template selection
 
@@ -181,8 +204,9 @@ profile's defaults fill only what is left unspecified.
 - **Style-direction inference examples:** government / exam-prep products lean
   calm, credible low-saturation blue-greens with restrained detail; tools /
   productivity lean neutral high-contrast minimalism; children / education
-  lean bright rounded shapes with an illustrated feel. Without a brand, pick
-  by scenario and vocalize the choice in one sentence.
+  lean bright rounded shapes with an illustrated feel. Without a brand,
+  reference evidence, or design system, pick by scenario and vocalize the
+  choice in one sentence.
 
 When task configuration provides the following values, execute them and
 record them in the Design Spec:

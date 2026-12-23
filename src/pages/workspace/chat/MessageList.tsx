@@ -1,4 +1,17 @@
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type WheelEvent } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+  type WheelEvent,
+} from "react";
+import { ProviderLogo } from "../../../components/AgentPicker";
+import { AGENT_CHANNELS } from "../../../data";
 import { Icon, type IconName } from "../../../icons";
 import { SentAttachments } from "./Attachments";
 import { Markdown } from "./Markdown";
@@ -7,6 +20,7 @@ import { TerminalOutput } from "./TerminalOutput";
 import { StatusMark } from "./StatusMark";
 import { elideFileName } from "../../../toolDisplay";
 import { ThinkingOrb } from "../canvas/ThinkingOrb";
+import { useCharReveal } from "./useCharReveal";
 import {
   distanceFromBottom,
   nextFollowIntent,
@@ -23,15 +37,22 @@ import {
   splitOnQuestionForms,
   stripTrailingOpenQuestionForm,
 } from "../../../questionForm";
-import type { ChatMessage, ToolCall, ToolDelta, ToolKind } from "../../../types";
-
-const avatarBase =
-  "mt-0.5 flex h-7 w-7 flex-none items-center justify-center rounded-full text-xs font-semibold";
-const bubbleBase = "min-w-0 max-w-[84%] wrap-anywhere rounded-[10px] px-3.5 py-2.5 text-md leading-[1.62]";
-const assistantTone = "border border-border-soft bg-surface-warm text-fg";
+import type {
+  AgentChannel,
+  ChatMessage,
+  ChatMessageFeedback,
+  ChatMessageFeedbackChange,
+  FeedbackRating,
+  FeedbackReasonCode,
+  ToolCall,
+  ToolDelta,
+  ToolKind,
+} from "../../../types";
 
 /** 把当前项目 ID 传给深层的用户气泡（附件缩略图需要它） */
 const SentProjectContext = createContext<string | null>(null);
+/** 已发送附件卡点击打开项目文件（C-37） */
+const SentOpenFileContext = createContext<((path: string) => void) | null>(null);
 
 interface MessageListProps {
   messages: ChatMessage[];
@@ -43,13 +64,38 @@ interface MessageListProps {
   resetKey: string | null;
   /** 当前项目：用户消息的附件靠它拼出缩略图地址 */
   projectId: string | null;
+  /** 当前渠道：助手角色行显示对应供应商名称与图标 */
+  agent: AgentChannel;
   /** 本轮是否仍在生成中；执行壳据此判断是否还在进行 */
   busy: boolean;
   /** 重试上一轮失败的回合（错误卡片上的「重试」） */
   onRetry: () => void;
   /** 提交澄清问题表单：把格式化后的答案作为下一条用户消息发出去 */
   onSubmitQuestionForm: (text: string) => Promise<boolean>;
+  /** 点击已发送的附件文件卡，在文件查看器中打开对应项目文件（C-37） */
+  onOpenFile?: (path: string) => void;
+  /** 重试发送失败的用户消息（C-45） */
+  onResendFailed?: (message: ChatMessage) => void;
+  /** 保存助手回复完成行的赞 / 踩反馈（C-19） */
+  onFeedback?: (message: ChatMessage, change: ChatMessageFeedbackChange | null) => void;
 }
+
+/** 完成行反馈面板的原因选项（与 OpenDesign 的文案一致） */
+const FEEDBACK_REASONS: Record<FeedbackRating, Array<{ code: FeedbackReasonCode; label: string }>> = {
+  positive: [
+    { code: "matched_request", label: "理解了我的需求" },
+    { code: "strong_visual", label: "视觉效果满意" },
+    { code: "useful_structure", label: "结构有帮助" },
+    { code: "easy_to_continue", label: "方便继续修改" },
+    { code: "other", label: "其他" },
+  ],
+  negative: [
+    { code: "missed_request", label: "没按我说的改" },
+    { code: "weak_visual", label: "视觉不一致" },
+    { code: "incomplete_output", label: "产物不完整" },
+    { code: "hard_to_use", label: "不方便使用" },
+  ],
+};
 
 /** 执行过程消息：工具行、思考块，以及完成标记之前的文字叙述。连续的一段会收进同一个执行壳 */
 function isProcess(message: ChatMessage): boolean {
@@ -64,28 +110,83 @@ function hasProcessBeforeNextUser(messages: ChatMessage[], from: number): boolea
   return false;
 }
 
+/** 这一条是否是这个回合的最终回复（其后到下一个回合起点之前没有别的助手文字） */
+function isFinalReply(messages: ChatMessage[], index: number): boolean {
+  const message = messages[index];
+  if (
+    !message ||
+    message.role !== "assistant" ||
+    message.tool ||
+    message.thinking !== undefined ||
+    message.error ||
+    message.phase !== undefined ||
+    message.narration ||
+    !message.text.trim()
+  ) {
+    return false;
+  }
+  for (let j = index + 1; j < messages.length; j += 1) {
+    const next = messages[j];
+    // 运行中引导（C-13）不另起回合，也不切断本轮最终回复的判定
+    if (next.role === "user" && !next.steer) break;
+    if (
+      next.role === "assistant" &&
+      !next.tool &&
+      next.thinking === undefined &&
+      !next.error &&
+      next.phase === undefined &&
+      !next.narration &&
+      next.text.trim()
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
- * 把消息列表切成：连续的执行过程段（执行壳）与普通消息（气泡）。
- * 带发送时刻的用户消息之后，即使还没有任何过程消息，也会先放一个执行壳（思考中 / 用时），
- * 与 OpenDesign 一致：壳从这一轮开始就存在，不依赖 CLI 是否发出工具或非空思考。
+ * 把消息列表切成回合：每轮用户消息之后是一组助手内容（角色行 + 执行壳 / 结论 / 报错卡 / 完成行）。
+ * 对齐 OpenDesign 的角色行与无头像全宽流：助手回合最大宽度 620px，用户消息右对齐。
+ * 带发送时刻的用户消息之后，即使还没有任何过程消息，也会先放一个执行壳（思考中 / 用时）。
  */
 function renderRows(
   messages: ChatMessage[],
   busy: boolean,
+  agent: AgentChannel,
   onRetry: () => void,
   onSubmitQuestionForm: (text: string) => Promise<boolean>,
+  onResendFailed?: (message: ChatMessage) => void,
+  onFeedback?: (message: ChatMessage, change: ChatMessageFeedbackChange | null) => void,
 ) {
   const rows: ReactNode[] = [];
   let i = 0;
+  let turnId = 0;
+  let turnRows: ReactNode[] = [];
+
+  const flushTurn = () => {
+    if (turnRows.length === 0) return;
+    rows.push(
+      <div
+        key={`assistant-turn-${turnId++}`}
+        className="chat-turn mt-3 flex min-w-0 max-w-[min(100%,620px)] flex-col first:mt-0"
+      >
+        <RoleRow agent={agent} />
+        <div className="flex min-w-0 flex-col gap-3">{turnRows}</div>
+      </div>,
+    );
+    turnRows = [];
+  };
+
   while (i < messages.length) {
     if (!isProcess(messages[i])) {
       const message = messages[i];
+      if (message.role === "user") flushTurn();
       if (message.phase === "production") {
-        rows.push(<PhaseDivider key={i} label="开始生成原型" />);
+        turnRows.push(<PhaseDivider key={`phase-${i}`} label="开始生成原型" />);
       } else if (message.error) {
-        rows.push(
+        turnRows.push(
           <ErrorCard
-            key={i}
+            key={`error-${i}`}
             message={message}
             // 只有最后一个失败回合可以重试；之后出现新的内容，它就只是记录
             retryable={message.error.retryable && i === messages.length - 1}
@@ -93,32 +194,64 @@ function renderRows(
             onRetry={onRetry}
           />,
         );
-      } else {
+      } else if (message.role === "user") {
         // 表单之后的下一条用户消息就是它的答案（若存在）：用来锁定表单并回放已答摘要
-        const nextUser = messages.slice(i + 1).find((m) => m.role === "user");
         rows.push(
-          <Bubble
-            key={i}
+          <UserMessage
+            key={`user-${i}`}
             message={message}
+            busy={busy}
+            onResend={onResendFailed ? () => onResendFailed(message) : undefined}
+          />,
+        );
+      } else {
+        const nextUser = messages.slice(i + 1).find((m) => m.role === "user" && !m.steer);
+        const latestTurn = nextUser === undefined;
+        // 只有最新一轮的最终回复会流动式逐字显现；历史消息保持落定态
+        const live = busy && i === messages.length - 1;
+        turnRows.push(
+          <AssistantText
+            key={`reply-${i}`}
+            message={message}
+            live={live}
             nextUserContent={nextUser?.text}
             answerable={!busy && nextUser === undefined}
             busy={busy}
             onSubmitQuestionForm={onSubmitQuestionForm}
           />,
         );
+        if (isFinalReply(messages, i) && (!latestTurn || !busy)) {
+          turnRows.push(
+            <AssistantFooter
+              key={`footer-${i}`}
+              text={message.text}
+              createdAt={message.createdAt}
+              latest={latestTurn}
+              feedback={message.feedback}
+              onFeedback={onFeedback ? (change) => onFeedback(message, change) : undefined}
+            />,
+          );
+        }
       }
+      const current = message;
       i += 1;
-      if (isTurnAnchor(message) && message.startedAt !== undefined && !hasProcessBeforeNextUser(messages, i)) {
+      if (
+        isTurnAnchor(current) &&
+        current.startedAt !== undefined &&
+        !current.sendFailed &&
+        !hasProcessBeforeNextUser(messages, i)
+      ) {
         // 只有最新一条用户消息、且之后还没有任何回复时，这一轮才是进行中；出现文字即视为完成
-        rows.push(
+        turnRows.push(
           <ExecutionShell
-            key={`shell-${i}`}
+            key={`shell-empty-${i}`}
             items={[]}
-            running={busy && i === messages.length && !message.stopped}
-            stopped={message.stopped === true}
+            // 运行中引导（C-13）追在回合末尾时，原回合仍按进行中处理
+            running={busy && messages.slice(i).every((m) => m.steer) && !current.stopped}
+            stopped={current.stopped === true}
             failed={messages[i]?.error !== undefined}
-            startedAt={message.startedAt}
-            endedAt={message.updatedAt}
+            startedAt={current.startedAt}
+            endedAt={current.updatedAt}
           />,
         );
       }
@@ -127,18 +260,28 @@ function renderRows(
     let end = i;
     while (end < messages.length && isProcess(messages[end])) end += 1;
     // 紧跟在回合起点（用户消息或重试的错误卡片）后的第一段，计时从它的开始时刻算起
-    const previous = messages[i - 1];
-    const anchored = previous !== undefined && isTurnAnchor(previous);
+    // 运行中引导（C-13）不另起回合：跳过引导消息，沿用原回合的起点与结束时刻
+    let previous: ChatMessage | undefined = messages[i - 1];
+    if (previous?.steer) {
+      previous = undefined;
+      for (let j = i - 2; j >= 0; j -= 1) {
+        if (isTurnAnchor(messages[j])) {
+          previous = messages[j];
+          break;
+        }
+      }
+    }
+    const anchor = previous !== undefined && isTurnAnchor(previous) ? previous : undefined;
     // 回合已被停止：不再是进行中，秒数定格在停止时刻
-    const stopped = anchored && previous.stopped === true;
+    const stopped = anchor?.stopped === true;
     // 只有最后一段、并且本轮仍在生成时，这段执行过程才是进行中；之后出现文字即视为完成
     const running = busy && end === messages.length && !stopped;
     // 紧跟着错误卡片即本轮失败：壳头显示「运行失败」，默认收起
     const failed = messages[end]?.error !== undefined;
-    const startedAt = anchored ? previous.startedAt : undefined;
+    const startedAt = anchor?.startedAt;
     // 结束时刻同样取本轮的结束时刻：过程之后的结论也属于这一轮的用时（历史消息只知道本轮结束时刻）
-    const endedAt = anchored ? previous.updatedAt : undefined;
-    rows.push(
+    const endedAt = anchor?.updatedAt;
+    turnRows.push(
       <ExecutionShell
         key={`shell-${i}`}
         items={messages.slice(i, end)}
@@ -151,6 +294,7 @@ function renderRows(
     );
     i = end;
   }
+  flushTurn();
   return rows;
 }
 
@@ -158,7 +302,20 @@ function renderRows(
  * 消息列表：自己负责滚动。只有用户停在底部时才跟随新输出，用户往上翻看时不抢滚动条。
  * 对齐 OpenDesign 的 stick-to-bottom：意图只由用户动作改变，见 `followScroll.ts`。
  */
-export function MessageList({ messages, thinking, reasoning, resetKey, projectId, busy, onRetry, onSubmitQuestionForm }: MessageListProps) {
+export function MessageList({
+  messages,
+  thinking,
+  reasoning,
+  resetKey,
+  projectId,
+  agent,
+  busy,
+  onRetry,
+  onSubmitQuestionForm,
+  onOpenFile,
+  onResendFailed,
+  onFeedback,
+}: MessageListProps) {
   const logRef = useRef<HTMLDivElement>(null);
   const intentRef = useRef<FollowIntent>({ following: true, escaped: false });
   const baselineRef = useRef<ScrollSample | null>(null);
@@ -249,7 +406,7 @@ export function MessageList({ messages, thinking, reasoning, resetKey, projectId
   };
 
   // 本轮执行壳从发送时刻就显示「思考中」，此时底部的等待提示不再重复出现
-  const latestUser = [...messages].reverse().find((m) => m.role === "user");
+  const latestUser = [...messages].reverse().find((m) => m.role === "user" && !m.steer);
   const shellOwnsWait = busy && latestUser?.startedAt !== undefined;
 
   return (
@@ -260,11 +417,13 @@ export function MessageList({ messages, thinking, reasoning, resetKey, projectId
         onScroll={handleScroll}
         onWheel={handleWheel}
         aria-live="polite"
-        className="flex min-h-0 flex-[1_1_0px] flex-col gap-4 overflow-y-auto overscroll-contain px-5 pb-4 pt-5"
+        className="flex min-h-0 flex-[1_1_0px] flex-col gap-3 overflow-y-auto overscroll-contain px-5 pb-4 pt-5"
       >
-        {messages.length === 0 && !thinking && <EmptyHint />}
+        {messages.length === 0 && !thinking && <EmptyHint agent={agent} />}
         <SentProjectContext.Provider value={projectId}>
-          {renderRows(messages, busy, onRetry, onSubmitQuestionForm)}
+          <SentOpenFileContext.Provider value={onOpenFile ?? null}>
+            {renderRows(messages, busy, agent, onRetry, onSubmitQuestionForm, onResendFailed, onFeedback)}
+          </SentOpenFileContext.Provider>
         </SentProjectContext.Provider>
         {thinking && !shellOwnsWait && <ThinkingHint />}
         {reasoning && !shellOwnsWait && <ReasoningHint />}
@@ -288,108 +447,460 @@ export function MessageList({ messages, thinking, reasoning, resetKey, projectId
   );
 }
 
-/** 事件驱动的"思考中…"：只表示模型正在思考，不展示思考内容 */
-function ReasoningHint() {
+/** 助手角色行：供应商图标 + 名称（每一轮助手内容出现一次） */
+function RoleRow({ agent }: { agent: AgentChannel }) {
+  const channel = AGENT_CHANNELS.find((c) => c.key === agent) ?? AGENT_CHANNELS[0];
   return (
-    <div className="flex max-w-full items-start gap-2">
-      <Avatar role="assistant" />
-      <div className={`flex min-w-0 max-w-[84%] items-center gap-2 rounded-[10px] px-3.5 py-2.5 text-sm text-muted ${assistantTone}`}>
-        <span className="whitespace-nowrap">思考中…</span>
-        <span aria-hidden="true" className="flex gap-0.5">
-          <span className="size-1 animate-pulse rounded-full bg-muted" />
-          <span className="size-1 animate-pulse rounded-full bg-muted [animation-delay:150ms]" />
-          <span className="size-1 animate-pulse rounded-full bg-muted [animation-delay:300ms]" />
-        </span>
+    <div
+      className="mb-[5px] flex items-center gap-2 text-[14px] font-semibold leading-tight text-fg"
+      data-testid="assistant-role"
+    >
+      <ProviderLogo agent={agent} size={20} />
+      <span>{channel.label}</span>
+    </div>
+  );
+}
+
+/** 24 小时制 HH:mm（发送 / 完成时间只用时分） */
+function formatClock(ts: number | null | undefined): string | null {
+  if (ts == null || !Number.isFinite(ts)) return null;
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** 写入剪贴板：优先异步剪贴板，失败时退回临时 textarea */
+async function copyText(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 继续尝试兜底方案
+  }
+  if (typeof document === "undefined") return false;
+  try {
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.style.position = "fixed";
+    el.style.opacity = "0";
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(el);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** 复制状态：成功显示 2 秒的「已复制」勾 */
+function useCopy(text: string): [boolean, () => void] {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    },
+    [],
+  );
+  const copy = useCallback(() => {
+    void copyText(text).then((ok) => {
+      if (!ok) return;
+      if (timerRef.current) clearTimeout(timerRef.current);
+      setCopied(true);
+      timerRef.current = setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 2000);
+    });
+  }, [text]);
+  return [copied, copy];
+}
+
+function CopyButton({
+  text,
+  className,
+  iconSize = 15,
+  label = "复制",
+}: {
+  text: string;
+  className: string;
+  iconSize?: number;
+  label?: string;
+}) {
+  const [copied, copy] = useCopy(text);
+  const title = copied ? "已复制" : label;
+  return (
+    <button type="button" className={className} onClick={copy} aria-label={title} title={title}>
+      <Icon name={copied ? "check" : "copy"} size={iconSize} />
+    </button>
+  );
+}
+
+/**
+ * 用户消息：右对齐气泡（深底白字，右下缺口），附件在上、随消息右对齐。
+ * 正文超过 6 行时折叠，文末留「…」并在气泡下方给出「查看全部 / 收起」；
+ * 悬停或键盘聚焦时在气泡下方显示发送时间与复制（触屏常驻）。
+ */
+function UserMessage({
+  message,
+  busy = false,
+  onResend,
+}: {
+  message: ChatMessage;
+  busy?: boolean;
+  onResend?: () => void;
+}) {
+  const projectId = useContext(SentProjectContext);
+  const onOpenFile = useContext(SentOpenFileContext);
+  const attachments = message.attachments ?? [];
+  const txtRef = useRef<HTMLSpanElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const cut = useIsTextClamped(txtRef, message.text, expanded);
+  // 表单答案已经以摘要形式挂在表单卡片上：不再重复显示带 `[form answers]` 头的用户气泡；
+  // 发送失败的答案没有挂到表单上，必须保留气泡作为失败与重试的唯一凭据（C-45）
+  if (isFormAnswersMessage(message.text) && !message.sendFailed) return null;
+  const clock = formatClock(message.createdAt ?? message.startedAt);
+  const actions =
+    message.text || message.sendFailed ? (
+      <>
+        <div className="chat-user-actions">
+          {clock && <span className="chat-user-time">{clock}</span>}
+          {message.text ? (
+            <CopyButton text={message.text} className="chat-user-copy" iconSize={16} label="复制消息" />
+          ) : null}
+          {message.sendFailed ? (
+            <button
+              type="button"
+              className="chat-user-retry"
+              data-testid="user-send-failed"
+              aria-label="发送失败,重试"
+              title="发送失败,重试"
+              disabled={busy}
+              onClick={onResend}
+            >
+              <Icon name="refresh" size={13} />
+              <span>重试</span>
+            </button>
+          ) : null}
+        </div>
+        {message.sendFailed ? (
+          <div className="chat-user-error" role="alert">
+            {message.sendError ? `发送失败：${message.sendError}` : "发送失败"}
+          </div>
+        ) : null}
+      </>
+    ) : null;
+  return (
+    <div
+      className="chat-msg-user mt-3 flex min-w-0 max-w-[min(88%,520px)] flex-col items-end self-end first:mt-0"
+      data-testid="user-message"
+    >
+      <div className="flex min-w-0 max-w-[min(100%,412px)] flex-col items-end gap-1">
+        {attachments.length > 0 && (
+          <SentAttachments projectId={projectId} attachments={attachments} onOpenFile={onOpenFile ?? undefined} />
+        )}
+        {message.text ? (
+          <div className="chat-user-wrap flex max-w-full flex-col items-end">
+            <div className={`chat-user-bubble${expanded ? " is-expanded" : ""}${cut ? " is-cut" : ""}`}>
+              <span className="chat-user-clip">
+                <span className="chat-user-txt" ref={txtRef}>
+                  {message.text}
+                </span>
+                {cut && !expanded ? (
+                  <button
+                    type="button"
+                    className="chat-user-more"
+                    aria-label="展开全文"
+                    onClick={() => setExpanded(true)}
+                  >
+                    …
+                  </button>
+                ) : null}
+              </span>
+              {cut ? (
+                <div className="chat-user-more-row">
+                  <button type="button" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
+                    {expanded ? "收起" : "查看全部"}
+                    <Icon name="chevron-down" size={12} />
+                  </button>
+                </div>
+              ) : null}
+            </div>
+            {actions}
+          </div>
+        ) : message.sendFailed ? (
+          <div className="chat-user-wrap flex max-w-full flex-col items-end">{actions}</div>
+        ) : null}
       </div>
     </div>
   );
 }
 
-function Avatar({ role }: { role: ChatMessage["role"] }) {
-  if (role === "user") {
-    return (
-      <span aria-hidden="true" className={`${avatarBase} bg-fg text-white`}>
-        R
-      </span>
-    );
-  }
-  return (
-    <span aria-hidden="true" className={`${avatarBase} bg-accent text-white`}>
-      <Icon name="spark" size={13} />
-    </span>
-  );
+/**
+ * 「这段话真的被截断了吗」：只在真的截断时显示「…」与「查看全部」。
+ * 面板宽度 / 字号加载变化都要重量；展开后不再测量。
+ */
+function useIsTextClamped(
+  ref: RefObject<HTMLSpanElement | null>,
+  content: string,
+  expanded: boolean,
+): boolean {
+  const [cut, setCut] = useState(false);
+  useEffect(() => {
+    if (expanded) return;
+    const el = ref.current;
+    if (!el) return;
+    let alive = true;
+    const measure = () => {
+      const node = ref.current;
+      if (!alive || !node) return;
+      setCut(node.scrollHeight - node.clientHeight > 1);
+    };
+    measure();
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      observer.observe(el);
+    }
+    window.addEventListener("resize", measure);
+    const fonts = (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts;
+    fonts?.ready?.then(measure).catch(() => {});
+    return () => {
+      alive = false;
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [ref, content, expanded]);
+  return cut;
 }
 
-function Bubble({
+/**
+ * 助手结论正文：无气泡、无头像的全宽流排版；plan 结论带「原型规划」标记。
+ * `live` 为真时（本轮最后一段正在流式输出）新到的字逐字化开。
+ */
+function AssistantText({
   message,
+  live,
   nextUserContent,
   answerable,
   busy,
   onSubmitQuestionForm,
 }: {
   message: ChatMessage;
+  live: boolean;
   nextUserContent?: string;
   answerable: boolean;
   busy: boolean;
   onSubmitQuestionForm: (text: string) => Promise<boolean>;
 }) {
-  const isUser = message.role === "user";
-  const projectId = useContext(SentProjectContext);
-  const attachments = message.attachments ?? [];
-  // 表单答案已经以摘要形式挂在表单卡片上：不再重复显示带 `[form answers]` 头的用户气泡
-  if (isUser && isFormAnswersMessage(message.text)) return null;
-  if (!isUser) {
-    const stripped = stripTrailingOpenQuestionForm(message.text);
-    const segments = splitOnQuestionForms(stripped.text);
-    const submitted = nextUserContent ? { text: nextUserContent } : undefined;
-    return (
-      <div className="flex max-w-full items-start gap-2">
-        <Avatar role={message.role} />
-        <div className={`${bubbleBase} ${assistantTone}`}>
-          {message.plan && (
-            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted" data-testid="plan-label">
-              <Icon name="spark" size={12} />
-              原型规划
-            </div>
-          )}
-          {segments.map((segment, index) => {
-            if (segment.kind === "text") {
-              if (segment.text.trim().length === 0) return null;
-              return <Markdown key={`text-${index}`} source={segment.text} />;
-            }
-            const answers =
-              submitted && isFormAnswersMessage(submitted.text)
-                ? parseSubmittedAnswers(segment.form, submitted.text) ?? undefined
-                : undefined;
-            return (
-              <QuestionFormCard
-                key={`form-${index}-${segment.form.id}`}
-                form={segment.form}
-                interactive={answerable}
-                busy={busy}
-                submittedAnswers={answers}
-                onSubmit={onSubmitQuestionForm}
-              />
-            );
-          })}
-          {stripped.hadOpenForm &&
-            (busy ? (
-              <QuestionFormLoading />
-            ) : (
-              <div className="mt-2 text-sm text-muted">澄清问题表单未完整生成。</div>
-            ))}
-        </div>
-      </div>
-    );
-  }
+  const proseRef = useRef<HTMLDivElement>(null);
+  useCharReveal(proseRef, live);
+  const stripped = stripTrailingOpenQuestionForm(message.text);
+  const segments = splitOnQuestionForms(stripped.text);
+  const submitted = nextUserContent ? { text: nextUserContent } : undefined;
   return (
-    <div className="flex max-w-full flex-row-reverse items-start gap-2">
-      <Avatar role={message.role} />
-      {/* 84% 上限放在包裹层上：气泡按包裹层宽度收缩，短文本保持单行 */}
-      <div className="flex min-w-0 max-w-[84%] flex-col items-end">
-        {attachments.length > 0 && <SentAttachments projectId={projectId} attachments={attachments} />}
-        {message.text && <div className={`${bubbleBase.replace("max-w-[84%]", "max-w-full")} whitespace-pre-line bg-accent text-white`}>{message.text}</div>}
+    <div
+      ref={proseRef}
+      className="chat-prose min-w-0 max-w-[68ch] text-md leading-[1.7] text-fg"
+      data-testid="assistant-message"
+    >
+      {message.plan && (
+        <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted" data-testid="plan-label">
+          <Icon name="spark" size={12} />
+          原型规划
+        </div>
+      )}
+      {segments.map((segment, index) => {
+        if (segment.kind === "text") {
+          if (segment.text.trim().length === 0) return null;
+          return <Markdown key={`text-${index}`} source={segment.text} />;
+        }
+        const answers =
+          submitted && isFormAnswersMessage(submitted.text)
+            ? parseSubmittedAnswers(segment.form, submitted.text) ?? undefined
+            : undefined;
+        return (
+          <QuestionFormCard
+            key={`form-${index}-${segment.form.id}`}
+            form={segment.form}
+            interactive={answerable}
+            busy={busy}
+            submittedAnswers={answers}
+            onSubmit={onSubmitQuestionForm}
+          />
+        );
+      })}
+      {stripped.hadOpenForm &&
+        (busy ? (
+          <QuestionFormLoading />
+        ) : (
+          <div className="mt-2 text-sm text-muted">澄清问题表单未完整生成。</div>
+        ))}
+    </div>
+  );
+}
+
+/**
+ * 助手回复完成行（C-19）：赞 / 踩、复制与时间；最新一轮常驻，历史回复在消息悬停 / 聚焦时显示。
+ * 点击赞或踩立即保存并展开原因面板（可选原因 + 补充说明，提交或取消）；再次点击同一项取消反馈。
+ */
+function AssistantFooter({
+  text,
+  createdAt,
+  latest,
+  feedback,
+  onFeedback,
+}: {
+  text: string;
+  createdAt?: number;
+  latest: boolean;
+  feedback?: ChatMessageFeedback;
+  onFeedback?: (change: ChatMessageFeedbackChange | null) => void;
+}) {
+  const clock = formatClock(createdAt);
+  const selected = feedback?.rating;
+  const [reasonRating, setReasonRating] = useState<FeedbackRating | null>(null);
+  const [draftReasons, setDraftReasons] = useState<Set<FeedbackReasonCode>>(() => new Set());
+  const [customReason, setCustomReason] = useState("");
+  // 取消反馈后收起原因面板
+  useEffect(() => {
+    if (!selected) setReasonRating(null);
+  }, [selected]);
+  // 切换到另一条回复时清空本地草稿（同索引在不同项目/重试后复用组件）
+  useEffect(() => {
+    setReasonRating(null);
+    setDraftReasons(new Set());
+    setCustomReason("");
+  }, [text, createdAt]);
+  const toggleFeedback = (rating: FeedbackRating) => {
+    const nextRating = selected === rating ? null : rating;
+    setDraftReasons(new Set());
+    setCustomReason("");
+    setReasonRating(nextRating);
+    onFeedback?.(nextRating ? { rating: nextRating } : null);
+  };
+  const toggleReason = (code: FeedbackReasonCode) => {
+    setDraftReasons((prev) => {
+      const next = new Set(prev);
+      if (next.has(code)) next.delete(code);
+      else next.add(code);
+      return next;
+    });
+  };
+  const canSubmit = draftReasons.size > 0 || customReason.trim().length > 0;
+  const submitReasons = () => {
+    if (!reasonRating) return;
+    const custom = customReason.trim();
+    onFeedback?.({
+      rating: reasonRating,
+      ...(draftReasons.size > 0 ? { reasonCodes: [...draftReasons] } : {}),
+      ...(custom ? { customReason: custom } : {}),
+      reasonsSubmittedAt: Date.now(),
+    });
+    setReasonRating(null);
+  };
+  return (
+    <div className="assistant-feedback-wrap">
+      <div className="chat-footer" data-testid="assistant-footer" data-last={latest ? "true" : "false"}>
+        <span className="assistant-feedback" role="group" aria-label="反馈">
+          <button
+            type="button"
+            className="chat-footer-action assistant-feedback-button"
+            data-testid="assistant-feedback-positive"
+            data-selected={selected === "positive" ? "true" : "false"}
+            aria-pressed={selected === "positive"}
+            aria-label="有帮助"
+            title="有帮助"
+            onClick={() => toggleFeedback("positive")}
+          >
+            <Icon name="thumbs-up" size={13} />
+          </button>
+          <button
+            type="button"
+            className="chat-footer-action assistant-feedback-button"
+            data-testid="assistant-feedback-negative"
+            data-selected={selected === "negative" ? "true" : "false"}
+            aria-pressed={selected === "negative"}
+            aria-label="没帮助"
+            title="没帮助"
+            onClick={() => toggleFeedback("negative")}
+          >
+            <Icon name="thumbs-down" size={13} />
+          </button>
+        </span>
+        <CopyButton text={text} className="chat-footer-action" iconSize={13} label="复制回答" />
+        {clock && createdAt != null ? (
+          <>
+            <span className="chat-footer-gap" />
+            <time className="chat-footer-time" dateTime={new Date(createdAt).toISOString()}>
+              {clock}
+            </time>
+          </>
+        ) : null}
       </div>
+      {reasonRating ? (
+        <div className="assistant-feedback-reasons" data-testid="assistant-feedback-reasons">
+          <div className="assistant-feedback-reason-title">
+            {reasonRating === "negative" ? "哪里不对?" : "选择原因"}
+          </div>
+          <div className="assistant-feedback-reason-options">
+            {FEEDBACK_REASONS[reasonRating].map((option) => (
+              <button
+                key={option.code}
+                type="button"
+                className="assistant-feedback-reason-option"
+                aria-pressed={draftReasons.has(option.code)}
+                data-selected={draftReasons.has(option.code) ? "true" : "false"}
+                onClick={() => toggleReason(option.code)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <textarea
+            className="assistant-feedback-custom"
+            value={customReason}
+            placeholder="补充点什么(可选)"
+            rows={1}
+            onChange={(event) => setCustomReason(event.target.value)}
+          />
+          <div className="assistant-feedback-actions">
+            <button
+              type="button"
+              className="assistant-feedback-cancel"
+              onClick={() => setReasonRating(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="assistant-feedback-submit"
+              disabled={!canSubmit}
+              onClick={submitReasons}
+            >
+              提交
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** 事件驱动的"思考中…"：只表示模型正在思考，不展示思考内容 */
+function ReasoningHint() {
+  return (
+    <div className="flex items-center gap-2 text-sm text-muted">
+      <span className="whitespace-nowrap">思考中…</span>
+      <span aria-hidden="true" className="chat-dots">
+        <i />
+        <i />
+        <i />
+      </span>
     </div>
   );
 }
@@ -430,16 +941,23 @@ function ErrorCard({
 }) {
   const error = message.error;
   return (
-    <div className="ml-9 min-w-0 max-w-[84%] rounded-md border border-border-soft bg-white px-3.5 py-2.5 text-sm" role="alert">
-      <div className="font-medium text-danger">运行失败</div>
-      <div className="mt-1 whitespace-pre-wrap break-words text-muted">{error?.message}</div>
+    <div
+      className="w-[380px] max-w-full rounded-2xl border border-border-soft bg-white px-3 py-2.5 text-sm"
+      role="alert"
+      data-testid="run-error-card"
+    >
+      <div className="flex items-center gap-1.5 border-b border-border-soft pb-2 text-md font-semibold text-danger">
+        <Icon name="alert" size={16} />
+        <span>运行失败</span>
+      </div>
+      <div className="mt-2 whitespace-pre-wrap break-words text-xs leading-[1.55] text-muted">{error?.message}</div>
       {retryable && (
         <div className="mt-2.5 flex justify-end">
           <button
             type="button"
             disabled={busy}
             onClick={onRetry}
-            className="rounded-md border border-border-soft bg-white px-3 py-1 text-sm text-fg hover:bg-surface-warm disabled:cursor-default disabled:opacity-50"
+            className="rounded-full border border-border-soft bg-white px-3 py-1 text-xs font-semibold text-fg hover:bg-surface-warm disabled:cursor-default disabled:opacity-50"
           >
             重试
           </button>
@@ -570,7 +1088,7 @@ function ExecutionShell({ items, running, stopped = false, failed = false, start
   }
 
   return (
-    <div className="ml-9 min-w-0 max-w-[84%] text-md leading-[1.5]">
+    <div className="min-w-0 max-w-full text-md leading-[1.5]">
       <button
         type="button"
         aria-expanded={open}
@@ -620,7 +1138,13 @@ function ExecutionShell({ items, running, stopped = false, failed = false, start
                 />
               );
             }
-            return <NarrationRow key={`${entry.key}-${index}`} text={entry.text} />;
+            return (
+              <NarrationRow
+                key={`${entry.key}-${index}`}
+                text={entry.text}
+                live={running && index === entries.length - 1}
+              />
+            );
           })}
         </div>
       )}
@@ -628,10 +1152,12 @@ function ExecutionShell({ items, running, stopped = false, failed = false, start
   );
 }
 
-/** 执行壳里的过程叙述：工具之间模型说的话，弱化显示，不做成气泡 */
-function NarrationRow({ text }: { text: string }) {
+/** 执行壳里的过程叙述：工具之间模型说的话，弱化显示，不做成气泡；正在输出时逐字化开 */
+function NarrationRow({ text, live }: { text: string; live: boolean }) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useCharReveal(bodyRef, live);
   return (
-    <div className="min-w-0 break-words py-0.5 text-md leading-[1.62] text-fg2">
+    <div ref={bodyRef} className="min-w-0 break-words py-0.5 text-md leading-[1.62] text-fg2">
       <Markdown source={text} />
     </div>
   );
@@ -769,6 +1295,8 @@ function ThoughtsRow({
   // 还在写的时候贴底跟随；用户往上翻时不抢滚动条
   const bodyRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
+  // 思考内容同样逐字化开（只在 live 且展开时）
+  useCharReveal(bodyRef, live && open && hasTexts);
   useEffect(() => {
     const el = bodyRef.current;
     if (el && open && live && stickRef.current) el.scrollTop = el.scrollHeight;
@@ -1060,11 +1588,11 @@ function ToolRow({ tool, elapsed = null }: { tool: ToolCall; elapsed?: number | 
   );
 }
 
-function EmptyHint() {
+function EmptyHint({ agent }: { agent: AgentChannel }) {
   return (
-    <div className="flex max-w-full items-start gap-2">
-      <Avatar role="assistant" />
-      <div className={`${bubbleBase} ${assistantTone}`}>
+    <div className="chat-turn flex min-w-0 max-w-[min(100%,620px)] flex-col">
+      <RoleRow agent={agent} />
+      <div className="text-md leading-[1.7] text-fg">
         <span className="font-semibold">描述你想要的界面</span>
         <br />
         可以写类型、风格、配色或布局，比如「做一个蓝白配色的落地页」。
@@ -1077,18 +1605,13 @@ const THINKING_STEPS = ["正在理解需求", "生成界面草稿"];
 
 function ThinkingHint() {
   return (
-    <div className="flex max-w-full items-start gap-2">
-      <Avatar role="assistant" />
-      <div className={`${bubbleBase} ${assistantTone}`}>
-        <div className="flex flex-col gap-1.5 p-0.5">
-          {THINKING_STEPS.map((label) => (
-            <div key={label} className="flex items-center gap-2 text-sm text-muted">
-              <span className="whitespace-nowrap">{label}</span>
-              <span className="relative h-1.5 flex-auto overflow-hidden rounded-full bg-border-soft after:absolute after:inset-0 after:origin-left after:animate-grow after:bg-accent-soft after:content-['']" />
-            </div>
-          ))}
+    <div className="flex max-w-[min(100%,420px)] flex-col gap-1.5 py-1">
+      {THINKING_STEPS.map((label) => (
+        <div key={label} className="flex items-center gap-2 text-sm text-muted">
+          <span className="whitespace-nowrap">{label}</span>
+          <span className="relative h-1.5 flex-auto overflow-hidden rounded-full bg-border-soft after:absolute after:inset-0 after:origin-left after:animate-grow after:bg-accent-soft after:content-['']" />
         </div>
-      </div>
+      ))}
     </div>
   );
 }

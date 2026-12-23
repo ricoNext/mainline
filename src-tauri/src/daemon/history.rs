@@ -7,16 +7,36 @@
 //! - 只有本轮成功时才推进游标；失败时用户消息保留在库里，下一轮会补给这个 agent。
 
 use rusqlite::{Connection, Row, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::attachments::Attachment;
 use super::events::{self, StoredEvent};
 use super::sessions::{self, StoredSession};
 
+/// 助手回复完成行的反馈（C-19）：赞 / 踩与可选原因，随消息入库。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageFeedback {
+    /// positive（有帮助）/ negative（没帮助）
+    pub rating: String,
+    #[serde(default)]
+    pub reason_codes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasons_submitted_at: Option<i64>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
 /// 从数据库读出的一条消息（同时作为 `open_chat` 返回给前端的结构）
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryMessage {
+    /// 对话内的序号：前端据此保存助手反馈、重试发送失败的用户消息
+    pub seq: i64,
     pub role: String,
     pub agent: Option<String>,
     pub content: String,
@@ -26,6 +46,14 @@ pub struct HistoryMessage {
     pub created_at: i64,
     /// 用户消息随附的附件；没有附件时为空
     pub attachments: Vec<Attachment>,
+    /// 用户消息在启动回合前发送失败（C-45）：界面保留气泡并常驻「重试」
+    #[serde(default)]
+    pub send_failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_error: Option<String>,
+    /// 助手回复的赞 / 踩反馈（C-19）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<MessageFeedback>,
 }
 
 /// 写入一条消息，返回它在对话内分配到的序号。
@@ -87,6 +115,114 @@ fn insert_row(
     )
 }
 
+/// 记录一条在启动回合前发送失败的用户消息（C-45）：保留正文与附件，供重试复用。
+pub fn insert_failed_user_message(
+    conn: &Connection,
+    conversation_id: &str,
+    content: &str,
+    attachments: &[Attachment],
+    error: &str,
+    now: i64,
+) -> rusqlite::Result<i64> {
+    let attachments_json = if attachments.is_empty() {
+        None
+    } else {
+        serde_json::to_string(attachments).ok()
+    };
+    conn.query_row(
+        "INSERT INTO messages (id, conversation_id, seq, role, content, attachments_json, created_at, send_failed, send_error)
+         VALUES (?1, ?2,
+                 (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conversation_id = ?2),
+                 'user', ?3, ?4, ?5, 1, ?6)
+         RETURNING seq",
+        params![
+            uuid::Uuid::new_v4().to_string(),
+            conversation_id,
+            content,
+            attachments_json,
+            now,
+            error
+        ],
+        |row| row.get(0),
+    )
+}
+
+/// 重试发送失败的用户消息：清掉失败标记并返回是否找到对应记录（沿用原序号，不重复写入）。
+pub fn clear_failed_user_message(
+    conn: &Connection,
+    conversation_id: &str,
+    seq: i64,
+) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE messages SET send_failed = 0, send_error = NULL
+         WHERE conversation_id = ?1 AND seq = ?2 AND role = 'user' AND send_failed = 1",
+        params![conversation_id, seq],
+    )?;
+    Ok(changed > 0)
+}
+
+/// 重试再次失败时更新同一条失败消息的原因。
+pub fn update_failed_send_error(
+    conn: &Connection,
+    conversation_id: &str,
+    seq: i64,
+    error: &str,
+) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE messages SET send_error = ?1
+         WHERE conversation_id = ?2 AND seq = ?3 AND role = 'user' AND send_failed = 1",
+        params![error, conversation_id, seq],
+    )?;
+    Ok(changed > 0)
+}
+
+/// 保存或清除助手回复的反馈（C-19）。`seq` 不是助手消息时返回 `false`。
+pub fn set_feedback(
+    conn: &Connection,
+    conversation_id: &str,
+    seq: i64,
+    feedback: Option<&MessageFeedback>,
+) -> rusqlite::Result<bool> {
+    let json = match feedback {
+        Some(feedback) => Some(
+            serde_json::to_string(feedback)
+                .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?,
+        ),
+        None => None,
+    };
+    let changed = conn.execute(
+        "UPDATE messages SET feedback_json = ?1
+         WHERE conversation_id = ?2 AND seq = ?3 AND role = 'assistant'",
+        params![json, conversation_id, seq],
+    )?;
+    Ok(changed > 0)
+}
+
+/// 工作目录里的文件是否仍被已发送（或已记录为发送失败）的用户消息引用。
+/// 被引用的附件不能因为输入区移除而删掉，避免破坏历史消息与重试（C-46）。
+pub fn attachment_referenced(
+    conn: &Connection,
+    conversation_id: &str,
+    path: &str,
+) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(
+        "SELECT attachments_json FROM messages
+         WHERE conversation_id = ?1 AND role = 'user' AND attachments_json IS NOT NULL",
+    )?;
+    let rows = stmt.query_map(params![conversation_id], |row| row.get::<_, String>(0))?;
+    for row in rows {
+        let json = row?;
+        let list: Vec<Attachment> = match serde_json::from_str(&json) {
+            Ok(list) => list,
+            Err(_) => continue,
+        };
+        if list.iter().any(|item| item.path == path) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// 读取某条用户消息的附件（重试时沿用原消息的附件，不重复上传）。
 pub fn attachments_at(conn: &Connection, conversation_id: &str, seq: i64) -> rusqlite::Result<Vec<Attachment>> {
     let json: Option<String> = conn.query_row(
@@ -117,13 +253,25 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<HistoryMessage> {
             }
         })
         .unwrap_or_default();
+    let feedback_json: Option<String> = row.get(9)?;
+    let feedback = feedback_json.and_then(|json| match serde_json::from_str::<MessageFeedback>(&json) {
+        Ok(feedback) => Some(feedback),
+        Err(err) => {
+            eprintln!("[mainline-daemon] 无法解析消息反馈：{err}");
+            None
+        }
+    });
     Ok(HistoryMessage {
+        seq: row.get(6)?,
         role: row.get(0)?,
         agent: row.get(1)?,
         content: row.get(2)?,
         events,
         created_at: row.get(4)?,
         attachments,
+        send_failed: row.get::<_, i64>(7)? != 0,
+        send_error: row.get(8)?,
+        feedback,
     })
 }
 
@@ -135,7 +283,9 @@ pub fn load_between(
     before: i64,
 ) -> rusqlite::Result<Vec<HistoryMessage>> {
     let mut stmt = conn.prepare(
-        "SELECT role, agent, content, events_json, created_at, attachments_json FROM messages
+        "SELECT role, agent, content, events_json, created_at, attachments_json,
+                seq, send_failed, send_error, feedback_json
+         FROM messages
          WHERE conversation_id = ?1 AND seq > ?2 AND seq < ?3
          ORDER BY seq ASC",
     )?;
@@ -146,7 +296,9 @@ pub fn load_between(
 /// 读取对话内的全部消息，按序号升序（用于启动或切换项目时恢复界面）。
 pub fn load_all(conn: &Connection, conversation_id: &str) -> rusqlite::Result<Vec<HistoryMessage>> {
     let mut stmt = conn.prepare(
-        "SELECT role, agent, content, events_json, created_at, attachments_json FROM messages
+        "SELECT role, agent, content, events_json, created_at, attachments_json,
+                seq, send_failed, send_error, feedback_json
+         FROM messages
          WHERE conversation_id = ?1
          ORDER BY seq ASC",
     )?;
@@ -182,7 +334,8 @@ pub fn build_prompt(history: &[HistoryMessage], message: &str) -> String {
 }
 
 fn is_failure_row(item: &HistoryMessage) -> bool {
-    item.events.as_deref().is_some_and(events::is_failure)
+    // 失败记录与尚未成功发出的用户消息（C-45）都不进入补全提示词
+    item.send_failed || item.events.as_deref().is_some_and(events::is_failure)
 }
 
 /// 记录一次失败的回合：一条没有文字内容的助手消息，事件里保留过程与失败原因。
@@ -235,7 +388,7 @@ pub fn record_reply(
     events_json: Option<&str>,
     mut session: StoredSession,
     now: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<i64> {
     let tx = conn.transaction()?;
     session.last_seq = insert_row(
         &tx,
@@ -248,7 +401,8 @@ pub fn record_reply(
         now,
     )?;
     sessions::save_session(&tx, conversation_id, agent, &session, now)?;
-    tx.commit()
+    tx.commit()?;
+    Ok(session.last_seq)
 }
 
 #[cfg(test)]
@@ -311,14 +465,18 @@ mod tests {
         assert_eq!(
             all,
             vec![
-                HistoryMessage { role: "user".into(), agent: None, content: "u1".into(), events: None, created_at: 1, attachments: Vec::new() },
+                HistoryMessage { seq: 1, role: "user".into(), agent: None, content: "u1".into(), events: None, created_at: 1, attachments: Vec::new(), send_failed: false, send_error: None, feedback: None },
                 HistoryMessage {
+                    seq: 2,
                     role: "assistant".into(),
                     agent: Some("codebuddy".into()),
                     content: "a1".into(),
                     events: None,
                     created_at: 2,
                     attachments: Vec::new(),
+                    send_failed: false,
+                    send_error: None,
+                    feedback: None,
                 },
             ]
         );
@@ -333,14 +491,18 @@ mod tests {
     #[test]
     fn build_prompt_marks_history_roles_and_agents() {
         let history = vec![
-            HistoryMessage { role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1, attachments: Vec::new() },
+            HistoryMessage { seq: 1, role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1, attachments: Vec::new(), send_failed: false, send_error: None, feedback: None },
             HistoryMessage {
+                seq: 2,
                 role: "assistant".into(),
                 agent: Some("codebuddy".into()),
                 content: "第一答\n".into(),
                 events: None,
                 created_at: 2,
                 attachments: Vec::new(),
+                send_failed: false,
+                send_error: None,
+                feedback: None,
             },
         ];
         let prompt = build_prompt(&history, "第二问");
@@ -446,14 +608,18 @@ mod tests {
     #[test]
     fn failed_turns_are_not_replayed_to_the_agent() {
         let failed = HistoryMessage {
+            seq: 2,
             role: "assistant".into(),
             agent: Some("claude".into()),
             content: String::new(),
             events: Some(vec![StoredEvent::Error { message: "boom".into() }]),
             created_at: 2,
             attachments: Vec::new(),
+            send_failed: false,
+            send_error: None,
+            feedback: None,
         };
-        let question = HistoryMessage { role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1, attachments: Vec::new() };
+        let question = HistoryMessage { seq: 1, role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1, attachments: Vec::new(), send_failed: false, send_error: None, feedback: None };
 
         // 只有失败记录时，提示词就是当前消息本身
         assert_eq!(build_prompt(std::slice::from_ref(&failed), "第二问"), "第二问");
@@ -491,14 +657,97 @@ mod tests {
     #[test]
     fn replayed_history_mentions_the_attachments_of_earlier_turns() {
         let history = vec![HistoryMessage {
+            seq: 1,
             role: "user".into(),
             agent: None,
             content: "参考这个".into(),
             events: None,
             created_at: 1,
             attachments: vec![attachment("brief.md"), attachment("hero.png")],
+            send_failed: false,
+            send_error: None,
+            feedback: None,
         }];
         let prompt = build_prompt(&history, "继续");
         assert!(prompt.contains("## user\n参考这个\n（附件：`brief.md`、`hero.png`）\n\n"));
     }
+    #[test]
+    fn failed_user_message_round_trips_and_clears_on_retry() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        crate::projects::seed_conversation_for_test(&conn, "p1");
+        let seq = insert_failed_user_message(
+            &conn,
+            "p1",
+            "帮我看看",
+            &[attachment("brief.md")],
+            "请求 daemon 失败",
+            1,
+        )
+        .unwrap();
+
+        let all = load_all(&conn, "p1").unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].seq, 1);
+        assert!(all[0].send_failed);
+        assert_eq!(all[0].send_error.as_deref(), Some("请求 daemon 失败"));
+        assert_eq!(all[0].attachments, vec![attachment("brief.md")]);
+        assert!(attachment_referenced(&conn, "p1", "brief.md").unwrap());
+        assert!(!attachment_referenced(&conn, "p1", "other.md").unwrap());
+        // 尚未成功发出的用户消息不进入历史补全
+        assert_eq!(build_prompt(&all, "新消息"), "新消息");
+
+        // 重试再次失败：更新同一条记录的原因
+        assert!(update_failed_send_error(&conn, "p1", seq, "还是失败").unwrap());
+        let all = load_all(&conn, "p1").unwrap();
+        assert_eq!(all[0].send_error.as_deref(), Some("还是失败"));
+
+        // 重试发送时清掉失败标记（沿用同一条用户消息）
+        assert!(clear_failed_user_message(&conn, "p1", seq).unwrap());
+        let all = load_all(&conn, "p1").unwrap();
+        assert!(!all[0].send_failed);
+        assert!(all[0].send_error.is_none());
+        assert!(!clear_failed_user_message(&conn, "p1", seq).unwrap());
+        // 清掉失败标记后它是正常的历史用户消息
+        let all = load_all(&conn, "p1").unwrap();
+        assert!(build_prompt(&all, "新消息").contains("## user\n帮我看看"));
+        // 已发送（曾经记录过）的附件仍然算被引用
+        assert!(attachment_referenced(&conn, "p1", "brief.md").unwrap());
+    }
+
+    #[test]
+    fn feedback_round_trips_on_assistant_messages_only() {
+        let db = Database::open_in_memory();
+        let mut conn = db.connection();
+        crate::projects::seed_conversation_for_test(&conn, "p1");
+        let user_seq = insert_user_message(&conn, "p1", "你好", &[], 1).unwrap();
+        let reply_seq = record_reply(&mut conn, "p1", "claude", "回答", None, session("s1"), 2).unwrap();
+        assert_eq!(reply_seq, 2);
+
+        let feedback = MessageFeedback {
+            rating: "positive".into(),
+            reason_codes: vec!["matched_request".into(), "other".into()],
+            custom_reason: Some("很好".into()),
+            reasons_submitted_at: Some(30),
+            created_at: 20,
+            updated_at: 30,
+        };
+        // 只能挂在助手回复上
+        assert!(!set_feedback(&conn, "p1", user_seq, Some(&feedback)).unwrap());
+        assert!(set_feedback(&conn, "p1", reply_seq, Some(&feedback)).unwrap());
+
+        let all = load_all(&conn, "p1").unwrap();
+        assert_eq!(all[1].seq, 2);
+        assert_eq!(all[1].feedback.as_ref(), Some(&feedback));
+        let json = serde_json::to_value(&all[1]).unwrap();
+        assert_eq!(json["feedback"]["rating"], "positive");
+        assert_eq!(json["feedback"]["reasonCodes"][0], "matched_request");
+        assert_eq!(json["feedback"]["customReason"], "很好");
+
+        // 再次点击同一项取消反馈
+        assert!(set_feedback(&conn, "p1", reply_seq, None).unwrap());
+        let all = load_all(&conn, "p1").unwrap();
+        assert!(all[1].feedback.is_none());
+    }
+
 }

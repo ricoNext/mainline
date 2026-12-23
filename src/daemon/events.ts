@@ -20,5 +20,11 @@ export type DaemonEvent =
   | { event: "error"; data: { message: string } }
   | {
       event: "end";
-      data: { status: "succeeded" | "failed" | "cancelled"; code: number | null; artifactPaths: string[] };
+      data: {
+        status: "succeeded" | "failed" | "cancelled";
+        code: number | null;
+        artifactPaths: string[];
+        /** 本轮助手回复在对话里的序号（成功写入时给出，保存反馈用） */
+        replySeq?: number | null;
+      };
     };

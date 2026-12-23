@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { Icon } from "../../../icons";
 import {
   prototypeProject,
   prototypeSource,
@@ -147,9 +148,11 @@ interface PrototypeCodeProps {
 export function PrototypeCode({ projectId, file, revision, fileInfo }: PrototypeCodeProps) {
   const [state, setState] = useState<{ source: string | null; error: string | null } | null>(null);
   const isImage = fileInfo?.kind === "image";
+  // 字体等二进制文件无法当文本读取，直接显示文件信息占位
+  const isBinary = fileInfo?.kind === "font" || fileInfo?.kind === "binary";
 
   useEffect(() => {
-    if (isImage) {
+    if (isImage || isBinary) {
       setState({ source: null, error: null });
       return;
     }
@@ -165,7 +168,7 @@ export function PrototypeCode({ projectId, file, revision, fileInfo }: Prototype
     return () => {
       alive = false;
     };
-  }, [projectId, file, revision, isImage]);
+  }, [projectId, file, revision, isImage, isBinary]);
 
   if (isImage && fileInfo) {
     return (
@@ -178,6 +181,26 @@ export function PrototypeCode({ projectId, file, revision, fileInfo }: Prototype
         <p className="m-0 text-sm text-muted">
           {fileInfo.relativePath} · {fileInfo.mime} · {Math.max(1, Math.round(fileInfo.size / 1024))} KB
         </p>
+      </div>
+    );
+  }
+
+  if (isBinary && fileInfo) {
+    return (
+      <div
+        data-testid="file-binary-view"
+        className="flex max-w-md flex-col items-center gap-2 rounded-xl border border-border-soft bg-surface-warm px-6 py-8 text-center"
+      >
+        <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-white text-fg2 shadow-card">
+          <Icon name="file-text" size={20} />
+        </span>
+        <p className="m-0 max-w-full truncate text-sm font-semibold text-fg" title={fileInfo.relativePath}>
+          {fileInfo.name}
+        </p>
+        <p className="m-0 text-xs text-muted">
+          {fileInfo.relativePath} · {fileInfo.mime} · {Math.max(1, Math.round(fileInfo.size / 1024))} KB
+        </p>
+        <p className="m-0 text-xs text-muted">该文件为二进制格式，暂不支持直接预览；可在对话中引用它。</p>
       </div>
     );
   }

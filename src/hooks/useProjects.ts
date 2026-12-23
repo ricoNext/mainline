@@ -8,7 +8,14 @@ import {
   type ProjectPatch,
   type ProjectRecord,
 } from "../daemon/api";
-import type { ChatMode, Device, Project, ProjectKind, ProjectMetadata } from "../types";
+import type {
+  ChatMode,
+  Device,
+  LinkedDirContext,
+  Project,
+  ProjectKind,
+  ProjectMetadata,
+} from "../types";
 
 /** 当前激活项目的 ID 存在 localStorage 中，与偏好设置保持一致 */
 const ACTIVE_KEY = "mainline.activeProjectId";
@@ -46,6 +53,7 @@ function toProject(record: ProjectRecord): Project {
     mode: record.mode,
     updatedAt: record.updatedAt,
     linkedDirs: record.linkedDirs,
+    linkedDirContexts: record.linkedDirContexts ?? [],
     running: record.running ?? false,
     metadata: record.metadata ?? {},
   };
@@ -121,14 +129,23 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
   /** 「新建」：取消选中，进入欢迎区；不写库 */
   const startNew = useCallback(() => setActiveId(null), []);
 
-  /** 首次发送时才写库创建草稿项目；`mode` 是项目类型（普通对话或原型），`linkedDirs` 是欢迎区已选的工作目录。只返回记录，不改界面（由 `adopt` 决定何时切入） */
+  /** 首次发送时才写库创建草稿项目；`mode` 是项目类型（普通对话或原型），`linkedDirContexts` 是欢迎区已选的工作目录上下文。只返回记录，不改界面（由 `adopt` 决定何时切入） */
   const createDraft = useCallback(
     async (
       name: string,
       mode: ChatMode,
-      linkedDirs: string[] = [],
+      linkedDirContexts: LinkedDirContext[] = [],
       metadata: ProjectMetadata = {},
-    ): Promise<Project> => toProject(await createProject(name, mode, linkedDirs, metadata)),
+    ): Promise<Project> =>
+      toProject(
+        await createProject(
+          name,
+          mode,
+          linkedDirContexts.map((context) => context.dir),
+          metadata,
+          linkedDirContexts,
+        ),
+      ),
     [],
   );
 
@@ -240,7 +257,64 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
     async (id: string, dirs: string[]) => {
       const record = await updateProject(id, { linkedDirs: dirs });
       setProjects((prev) =>
-        prev.map((p) => (p.id === id ? { ...p, linkedDirs: record.linkedDirs, updatedAt: record.updatedAt } : p)),
+        prev.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                linkedDirs: record.linkedDirs,
+                linkedDirContexts: record.linkedDirContexts ?? [],
+                updatedAt: record.updatedAt,
+              }
+            : p,
+        ),
+      );
+    },
+    [],
+  );
+
+  /**
+   * 绑定或解绑设计系统：只写入项目 metadata.designSystemId，不自动继承给关联项目。
+   * 后端会校验设计系统存在。
+   */
+  const setDesignSystemId = useCallback(
+    async (id: string, designSystemId: string | null) => {
+      const target = projectsRef.current.find((p) => p.id === id);
+      if (!target) throw new Error("项目不存在");
+      const metadata: ProjectMetadata = { ...target.metadata };
+      const trimmed = designSystemId?.trim() ?? "";
+      if (trimmed) metadata.designSystemId = trimmed;
+      else delete metadata.designSystemId;
+      const record = await updateProject(id, { metadata });
+      commitProjects(
+        projectsRef.current.map((p) =>
+          p.id === id
+            ? { ...p, metadata: record.metadata ?? {}, updatedAt: record.updatedAt }
+            : p,
+        ),
+      );
+      return record;
+    },
+    [commitProjects],
+  );
+
+  /**
+   * 整组替换某个项目的工作目录来源上下文（引用项目 / 关联本地代码）。
+   * 后端校验失败时抛出错误；成功时以后端返回的 canonical 路径与上下文更新界面。
+   */
+  const setLinkedDirContexts = useCallback(
+    async (id: string, contexts: LinkedDirContext[]) => {
+      const record = await updateProject(id, { linkedDirContexts: contexts });
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                linkedDirs: record.linkedDirs,
+                linkedDirContexts: record.linkedDirContexts ?? [],
+                updatedAt: record.updatedAt,
+              }
+            : p,
+        ),
       );
     },
     [],
@@ -302,7 +376,9 @@ export function useProjects({ onError }: UseProjectsOptions = {}) {
     setDevice,
     finishGeneration,
     setLinkedDirs,
+    setLinkedDirContexts,
     setBaseDir,
+    setDesignSystemId,
     rename,
     duplicate,
     remove,

@@ -103,6 +103,9 @@ export function CanvasFrame({
         mobile={mobile}
       />
     );
+  } else if (selected && selected.kind === "html") {
+    // 任意项目里打开的 HTML 都直接预览（普通对话项目上传的页面没有 artifact）
+    body = <PrototypePreview path={selected.path} revision={artifactRevision} mobile={mobile} />;
   } else if (hasPrototype && selected) {
     body = <PrototypePreview path={selected.path} revision={artifactRevision} mobile={mobile} />;
   } else if (running) {

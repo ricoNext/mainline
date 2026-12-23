@@ -111,13 +111,18 @@ impl Run<'_> {
         }
     }
 
-    /// 结束一轮：在同一把锁里执行 `persist`（写入回复），再发出 `tail` 中的结束事件，最后移除登记。
-    pub fn finish(mut self, persist: impl FnOnce(), tail: Vec<DaemonEvent>) {
+    /// 结束一轮：在同一把锁里执行 `persist`（写入回复并返回回复序号），
+    /// 再用该序号构造并发出结束事件，最后移除登记。
+    pub fn finish(
+        mut self,
+        persist: impl FnOnce() -> Option<i64>,
+        tail: impl FnOnce(Option<i64>) -> Vec<DaemonEvent>,
+    ) {
         let mut runs = self.live.lock();
-        persist();
+        let reply_seq = persist();
         if let Some(run) = runs.get(&self.conversation_id) {
             if let Some(sink) = &run.sink {
-                for event in tail {
+                for event in tail(reply_seq) {
                     let _ = sink.send(event);
                 }
             }
@@ -175,7 +180,7 @@ mod tests {
         // 之后的事件只发给新的页面
         run.send(error("c"));
         assert_eq!(second_count.load(Ordering::SeqCst), 1);
-        run.finish(|| {}, vec![error("end")]);
+        run.finish(|| None, |_| vec![error("end")]);
         assert_eq!(second_count.load(Ordering::SeqCst), 2);
     }
 
@@ -196,7 +201,13 @@ mod tests {
         let (channel, _) = counting_channel();
         let (_, run) = live.start("c1", channel, || Ok(())).unwrap();
         let mut persisted = false;
-        run.finish(|| persisted = true, vec![error("end")]);
+        run.finish(
+            || {
+                persisted = true;
+                None
+            },
+            |_| vec![error("end")],
+        );
         assert!(persisted);
 
         let (other, _) = counting_channel();
@@ -254,7 +265,7 @@ mod tests {
         assert!(live.running_ids().contains("p1"));
         assert!(live.running_ids().contains("p2"));
 
-        run_a.finish(|| {}, vec![]);
+        run_a.finish(|| None, |_| vec![]);
         assert!(!live.is_running("p1"));
         assert!(!live.running_ids().contains("p1"));
         assert!(live.is_running("p2"));

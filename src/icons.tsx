@@ -7,10 +7,17 @@ const ICONS = {
   settings:
     '<path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z"/><path d="M19.4 13.7a1.5 1.5 0 0 0 .3 1.6l.1.1a1.8 1.8 0 1 1-2.6 2.6l-.1-.1a1.5 1.5 0 0 0-1.6-.3 1.5 1.5 0 0 0-.9 1.4V19a1.8 1.8 0 1 1-3.6 0v-.2a1.5 1.5 0 0 0-1-1.4 1.5 1.5 0 0 0-1.6.3l-.1.1a1.8 1.8 0 1 1-2.6-2.6l.1-.1a1.5 1.5 0 0 0 .3-1.6 1.5 1.5 0 0 0-1.4-.9H4a1.8 1.8 0 1 1 0-3.6h.2a1.5 1.5 0 0 0 1.4-1 1.5 1.5 0 0 0-.3-1.6l-.1-.1a1.8 1.8 0 1 1 2.6-2.6l.1.1a1.5 1.5 0 0 0 1.6.3h.1a1.5 1.5 0 0 0 .9-1.4V4a1.8 1.8 0 1 1 3.6 0v.2a1.5 1.5 0 0 0 .9 1.4 1.5 1.5 0 0 0 1.6-.3l.1-.1a1.8 1.8 0 1 1 2.6 2.6l-.1.1a1.5 1.5 0 0 0-.3 1.6v.1a1.5 1.5 0 0 0 1.4.9H20a1.8 1.8 0 1 1 0 3.6h-.2a1.5 1.5 0 0 0-1.4.9Z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  attach:
+    '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57a4 4 0 1 1 5.66 5.66l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   sliders:
     '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   layout:
     '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M9 9v11"/>',
+  // 侧栏折叠/展开图标：对齐 OpenDesign 的 layout-left / layout-right（实心外框 + 侧边条）
+  "layout-left":
+    '<path fill="currentColor" stroke="none" d="M21 3C21.5523 3 22 3.44772 22 4V20C22 20.5523 21.5523 21 21 21H3C2.44772 21 2 20.5523 2 20V4C2 3.44772 2.44772 3 3 3H21ZM20 5H4V19H20V5ZM8 7V17H6V7H8Z"/>',
+  "layout-right":
+    '<path fill="currentColor" stroke="none" d="M21 3C21.5523 3 22 3.44772 22 4V20C22 20.5523 21.5523 21 21 21H3C2.44772 21 2 20.5523 2 20V4C2 3.44772 2.44772 3 3 3H21ZM20 5H4V19H20V5ZM18 7V17H16V7H18Z"/>',
   phone:
     '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
   slide:
@@ -22,6 +29,7 @@ const ICONS = {
   tablet:
     '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 18h6"/>',
   download: '<path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/>',
+  upload: '<path d="M12 16V4m0 0 4 4m-4-4-4 4M5 20h14"/>',
   send: '<path d="M4 12 20 4l-7 16-2-6-7-2Z"/>',
   "arrow-up": '<path d="M12 19V5"/><path d="m5.5 11.5 6.5-6.5 6.5 6.5"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
@@ -42,6 +50,10 @@ const ICONS = {
   "chevron-down": '<path d="m6 9 6 6 6-6"/>',
   refresh:
     '<path d="M20 11a8 8 0 0 0-14.3-4.3L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.3L20 16"/><path d="M20 20v-4h-4"/>',
+  "thumbs-up":
+    '<path d="M7 10v10H4a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3Z"/><path d="M7 10l4.2-7.4A2 2 0 0 1 14.6 3c1 0 1.8.9 1.6 1.9L15.5 9H20a2 2 0 0 1 2 2.4l-1.4 7A2 2 0 0 1 18.6 20H7"/>',
+  "thumbs-down":
+    '<path d="M17 14V4h3a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-3Z"/><path d="M17 14l-4.2 7.4A2 2 0 0 1 9.4 21c-1 0-1.8-.9-1.6-1.9L8.5 15H4a2 2 0 0 1-2-2.4l1.4-7A2 2 0 0 1 5.4 4H17"/>',
   eye: '<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/>',
   code: '<path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/><path d="m13.5 4-3 16"/>',
   camera:
@@ -52,6 +64,7 @@ const ICONS = {
     '<path d="m14 4 6 6-8.5 8.5H6V13L14 4Z"/><path d="M9 9l6 6"/>',
   pen: '<path d="M3 21l1-4L17 4l3 3L7 20l-4 1Z"/><path d="M14 7l3 3"/><path d="M3 21h7"/>',
   chat: '<path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8.5 10.5h.01M12 10.5h.01M15.5 10.5h.01"/>',
+  bubble: '<path d="M20 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10Z"/>',
   folder:
     '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
@@ -74,6 +87,8 @@ const ICONS = {
     '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-9 9"/>',
   wrench:
     '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.2L4 16.8a2 2 0 1 0 2.8 2.8l5.3-5.3a4 4 0 0 0 5.2-5.4l-2.3 2.3-2.6-.6-.6-2.6 2.9-1.7Z"/>',
+  alert:
+    '<path fill="currentColor" stroke="none" d="M17.5 2.5 23 12l-5.5 9.5h-11L1 12l5.5-9.5h11ZM11 15v2h2v-2h-2Zm0-8v6h2V7h-2Z"/>',
 } as const;
 
 export type IconName = keyof typeof ICONS;

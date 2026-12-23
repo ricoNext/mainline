@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio_util::sync::CancellationToken;
 
+use super::claude::SharedStdin;
+
 /// 一条已保存的会话记录
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSession {
@@ -151,11 +153,17 @@ pub fn clear_session(conn: &Connection, conversation_id: &str, agent: &str) -> r
     Ok(())
 }
 
+/// 一次进行中的占用：取消令牌，以及正在运行的 CLI 的 stdin 槽位（C-13 引导用）。
+struct ActiveRun {
+    token: CancellationToken,
+    stdin: Option<SharedStdin>,
+}
+
 /// 同一 `(conversation, agent)` 的运行占用表（仅内存），每个占用都带一个取消令牌。
 /// 应用异常退出后内存状态自然清空，不会留下永久占用。
 #[derive(Default)]
 pub struct RunningSessions {
-    active: Mutex<HashMap<(String, String), CancellationToken>>,
+    active: Mutex<HashMap<(String, String), ActiveRun>>,
 }
 
 impl RunningSessions {
@@ -167,7 +175,10 @@ impl RunningSessions {
             return None;
         }
         let token = CancellationToken::new();
-        active.insert(key.clone(), token.clone());
+        active.insert(
+            key.clone(),
+            ActiveRun { token: token.clone(), stdin: None },
+        );
         Some(RunLease { owner: self, key, token })
     }
 
@@ -175,13 +186,21 @@ impl RunningSessions {
     pub fn cancel_conversation(&self, conversation_id: &str) -> usize {
         let active = self.active.lock().unwrap_or_else(|p| p.into_inner());
         let mut count = 0;
-        for ((conv, _), token) in active.iter() {
+        for ((conv, _), run) in active.iter() {
             if conv == conversation_id {
-                token.cancel();
+                run.token.cancel();
                 count += 1;
             }
         }
         count
+    }
+
+    /// 取某个对话正在运行的 CLI 的 stdin 槽位（用于运行中追加引导消息，C-13）。
+    pub fn stdin_for(&self, conversation_id: &str) -> Option<SharedStdin> {
+        let active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        active
+            .iter()
+            .find_map(|((conv, _), run)| (conv == conversation_id).then(|| run.stdin.clone()).flatten())
     }
 }
 
@@ -195,6 +214,14 @@ impl RunLease<'_> {
     /// 本次运行的取消令牌：被取消后，CLI 进程会被终止
     pub fn token(&self) -> CancellationToken {
         self.token.clone()
+    }
+
+    /// 登记本轮 CLI 的 stdin 槽位，供 `steer_chat` 写入引导消息（C-13）。
+    pub fn set_stdin(&self, stdin: SharedStdin) {
+        let mut active = self.owner.active.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(run) = active.get_mut(&self.key) {
+            run.stdin = Some(stdin);
+        }
     }
 }
 
@@ -327,5 +354,20 @@ mod tests {
         assert!(b.token().is_cancelled());
         assert!(!other.token().is_cancelled());
         assert_eq!(running.cancel_conversation("missing"), 0);
+    }
+
+    #[test]
+    fn stdin_slot_is_registered_per_lease_for_steering() {
+        let running = RunningSessions::default();
+        assert!(running.stdin_for("p1").is_none());
+        let lease = running.try_acquire("p1", "claude").unwrap();
+        assert!(running.stdin_for("p1").is_none());
+        let slot = crate::daemon::claude::shared_stdin();
+        lease.set_stdin(slot.clone());
+        let found = running.stdin_for("p1").expect("stdin slot");
+        assert!(std::sync::Arc::ptr_eq(&found, &slot));
+        assert!(running.stdin_for("p2").is_none());
+        drop(lease);
+        assert!(running.stdin_for("p1").is_none());
     }
 }

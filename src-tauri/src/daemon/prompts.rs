@@ -116,44 +116,42 @@ const TEMPLATES: &[Template] = &[
 pub fn system_prompt(mode: ChatMode) -> String {
     match mode {
         ChatMode::Chat => chat_protocol::SYSTEM_PROMPT.to_string(),
-        ChatMode::Prototype => {
-            let mut prompt = String::new();
-            prompt.push_str(chat_protocol::SYSTEM_PROMPT);
-            prompt.push_str("\n\n---\n\n");
-            prompt.push_str(PROTOTYPE_TURN_PROTOCOL);
-            prompt.push_str("\n\n---\n\n");
-            prompt.push_str(QUESTION_FORM_PROTOCOL);
-            prompt.push_str("\n\n---\n\n");
-            prompt.push_str(CORE_SYSTEM_PROMPT);
-            prompt.push_str("\n\n---\n\n");
-            prompt.push_str(GENERAL_ORCHESTRATION);
-            prompt.push_str("\n\n---\n\n");
-            prompt.push_str(PROTOTYPE_PROFILE);
-            prompt.push_str("\n\n---\n\n# Craft Rules\n\n");
-            for (name, body) in [
-                ("typography", CRAFT_TYPOGRAPHY),
-                ("color", CRAFT_COLOR),
-                ("anti-ai-slop", CRAFT_ANTI_AI_SLOP),
-                ("state-coverage", CRAFT_STATE_COVERAGE),
-                ("accessibility-baseline", CRAFT_ACCESSIBILITY),
-                ("animation-discipline", CRAFT_ANIMATION),
-            ] {
-                prompt.push_str(&format!("## Craft: {name}\n\n"));
-                prompt.push_str(body.trim());
-                prompt.push_str("\n\n");
-            }
-            prompt.trim_end().to_string()
-        }
+        ChatMode::Prototype => prototype_system_prompt(),
     }
 }
 
-/// 全局规则的最大字符数（与前端 `CUSTOM_INSTRUCTIONS_MAX` 一致）。
-pub const CUSTOM_INSTRUCTIONS_MAX_CHARS: usize = 5000;
+/// 原型模式基础提示词，带 6 个 Craft 规则。
+fn prototype_system_prompt() -> String {
+    let mut prompt = String::new();
+    prompt.push_str(chat_protocol::SYSTEM_PROMPT);
+    prompt.push_str("\n\n---\n\n");
+    prompt.push_str(PROTOTYPE_TURN_PROTOCOL);
+    prompt.push_str("\n\n---\n\n");
+    prompt.push_str(QUESTION_FORM_PROTOCOL);
+    prompt.push_str("\n\n---\n\n");
+    prompt.push_str(CORE_SYSTEM_PROMPT);
+    prompt.push_str("\n\n---\n\n");
+    prompt.push_str(GENERAL_ORCHESTRATION);
+    prompt.push_str("\n\n---\n\n");
+    prompt.push_str(PROTOTYPE_PROFILE);
+    prompt.push_str("\n\n---\n\n# Craft Rules\n\n");
+    for (name, body) in [
+        ("typography", CRAFT_TYPOGRAPHY),
+        ("color", CRAFT_COLOR),
+        ("anti-ai-slop", CRAFT_ANTI_AI_SLOP),
+        ("state-coverage", CRAFT_STATE_COVERAGE),
+        ("accessibility-baseline", CRAFT_ACCESSIBILITY),
+        ("animation-discipline", CRAFT_ANIMATION),
+    ] {
+        prompt.push_str(&format!("## Craft: {name}\n\n"));
+        prompt.push_str(body.trim());
+        prompt.push_str("\n\n");
+    }
+    prompt.trim_end().to_string()
+}
 
-/// 在按模式组装好的系统提示词后追加用户设置的全局规则。
-/// 规则为空或只有空白时不追加；超长内容按字符截断，避免异常输入撑大提示词。
-pub fn system_prompt_with_instructions(mode: ChatMode, instructions: Option<&str>) -> String {
-    let mut prompt = system_prompt(mode);
+/// 将自定义规则追加到已组装好的提示词（与 `system_prompt_with_instructions` 相同语义）。
+fn append_instructions(mut prompt: String, instructions: Option<&str>) -> String {
     let text: String = instructions
         .unwrap_or("")
         .trim()
@@ -169,6 +167,15 @@ pub fn system_prompt_with_instructions(mode: ChatMode, instructions: Option<&str
         prompt.push_str(&text);
     }
     prompt
+}
+
+/// 全局规则的最大字符数（与前端 `CUSTOM_INSTRUCTIONS_MAX` 一致）。
+pub const CUSTOM_INSTRUCTIONS_MAX_CHARS: usize = 5000;
+
+/// 在按模式组装好的系统提示词后追加用户设置的全局规则。
+/// 规则为空或只有空白时不追加；超长内容按字符截断，避免异常输入撑大提示词。
+pub fn system_prompt_with_instructions(mode: ChatMode, instructions: Option<&str>) -> String {
+    append_instructions(system_prompt(mode), instructions)
 }
 
 /// 原型项目元数据提示：把创建时选择的平台/交付参数放进系统提示词，
@@ -189,9 +196,6 @@ pub fn project_metadata_hint(metadata: &crate::projects::ProjectMetadata) -> Str
     }
     if let Some(entry) = metadata.entry_file.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         lines.push(format!("- entryFile: {entry} (preserve this entry unless the user asks to change it)"));
-    }
-    if let Some(intent) = metadata.intent.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        lines.push(format!("- intent: {intent}"));
     }
     if let Some(fidelity) = metadata.fidelity.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         lines.push(format!("- fidelity: {fidelity}"));
@@ -216,6 +220,80 @@ pub fn system_prompt_with_project(
         prompt.push_str(&project_metadata_hint(metadata));
     }
     prompt
+}
+
+fn design_system_import_mode_text(mode: &str) -> &'static str {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "hybrid" => "This package is hybrid. Build with OD-normalized tokens first, then inspect pull-layer source evidence or snippets only when original component behavior, density, or naming would materially improve fidelity.",
+        "verbatim" => "This package is verbatim-oriented. Preserve source semantics and source naming as much as possible. Before translating component behavior, inspect the relevant pull-layer source evidence or snippets when the runtime tool is available.",
+        _ => "This package is normalized. Treat tokens.css and DESIGN.md as the contract, and prefer OD token names over source-project names. Use pull-layer source evidence only as optional background.",
+    }
+}
+
+/// 激活设计系统的固定注入块（对齐 OpenDesign `system.ts` 的顺序）：
+/// USAGE.md → 完整 DESIGN.md → import mode 引导 → tokens.css 原文 → 组件清单/fixture → 富文件索引。
+fn active_design_system_block(active: &crate::design_systems::ActiveDesignSystem) -> String {
+    let title = active.name.trim();
+    let mut block = String::new();
+    let usage = active
+        .usage_md
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("Read DESIGN.md and colors_and_type.css before building. Reuse this design system's tokens, typography, components, and rules instead of inventing new styling.");
+    block.push_str(&format!("## How to use this design system — {title}\n\n"));
+    block.push_str(usage);
+    block.push_str(&format!("\n\n## Active design system — {title}\n\n"));
+    block.push_str(active.design_md.trim());
+    block.push_str(&format!(
+        "\n\n## Design system import mode — {title}\n\n{}\n",
+        design_system_import_mode_text(&active.import_mode)
+    ));
+    if let Some(tokens) = active.tokens_css.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+        block.push_str(&format!(
+            "\n## Active design system tokens — {title}\n\nPaste the unscoped `:root {{ ... }}` block verbatim from `colors_and_type.css` / `tokens.css` into the generated stylesheet. Do not invent new tokens. Do not redefine these values. Do not write raw hex outside this :root block.\n\n```css\n{tokens}\n```\n"
+        ));
+    }
+    if let Some(manifest) = active.components_manifest.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+        block.push_str(&format!("\n## Reference component manifest\n\n{manifest}\n"));
+    }
+    if let Some(fixture) = active.fixture_html.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+        block.push_str(&format!("\n## Reference fixture\n\n```html\n{fixture}\n```\n"));
+    }
+    if let Some(pull_index) = active.pull_index.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+        block.push_str(&format!(
+            "\n## Pull-layer files available on demand\n\nRead these files only when the task needs deeper source behavior; keep the token contract above authoritative:\n\n{pull_index}\n"
+        ));
+    }
+    block
+}
+
+/// 原型模式下把项目元数据与激活设计系统追加到系统提示词末尾；普通对话忽略。
+pub fn system_prompt_with_project_design_system(
+    mode: ChatMode,
+    instructions: Option<&str>,
+    metadata: &crate::projects::ProjectMetadata,
+    active_design_system: Option<&crate::design_systems::ActiveDesignSystem>,
+) -> String {
+    if mode != ChatMode::Prototype {
+        return system_prompt_with_project(mode, instructions, metadata);
+    }
+    let Some(active) = active_design_system else {
+        return system_prompt_with_project(mode, instructions, metadata);
+    };
+    let block = active_design_system_block(active);
+    let grounded = prototype_system_prompt();
+    let craft_marker = "\n\n---\n\n# Craft Rules\n\n";
+    let mut base = match grounded.find(craft_marker) {
+        Some(index) => {
+            let (before, after) = grounded.split_at(index);
+            format!("{before}\n\n---\n\n{block}{after}")
+        }
+        None => format!("{grounded}\n\n---\n\n{block}"),
+    };
+    base = append_instructions(base, instructions);
+    base.push_str(&project_metadata_hint(metadata));
+    base
 }
 
 /// 把两套模板包写到项目工作区的 `.mainline/templates/<id>/...`。
@@ -297,6 +375,71 @@ mod tests {
         assert!(!prompt.contains("OpenDesign"));
         assert!(!prompt.contains("DESIGN.md"));
         assert!(!prompt.contains("<artifact>"));
+    }
+
+    fn test_active_design_system() -> crate::design_systems::ActiveDesignSystem {
+        crate::design_systems::ActiveDesignSystem {
+            id: "ds-1".to_string(),
+            name: "Acme Design System".to_string(),
+            import_mode: "hybrid".to_string(),
+            usage_md: Some("USAGE-MARKER read DESIGN.md first".to_string()),
+            design_md: "DESIGN-MARKER canonical rules".to_string(),
+            tokens_css: Some(":root { --accent: oklch(62% 0.18 250); }".to_string()),
+            components_manifest: Some("- ui_kits/app/components/AppShell.jsx".to_string()),
+            fixture_html: Some("<div id=\"fixture-marker\"></div>".to_string()),
+            pull_index: Some("- preview/colors-primary.html".to_string()),
+        }
+    }
+
+    #[test]
+    fn active_design_system_is_injected_in_fixed_order_before_craft() {
+        let metadata = crate::projects::ProjectMetadata::default();
+        let active = test_active_design_system();
+        let prompt = system_prompt_with_project_design_system(
+            ChatMode::Prototype,
+            Some("全局规则"),
+            &metadata,
+            Some(&active),
+        );
+        let order = [
+            "## How to use this design system — Acme Design System",
+            "## Active design system — Acme Design System",
+            "## Design system import mode — Acme Design System",
+            "## Active design system tokens — Acme Design System",
+            "## Reference component manifest",
+            "## Reference fixture",
+            "## Pull-layer files available on demand",
+            "# Craft Rules",
+            "# User Instructions",
+        ];
+        let mut last = 0usize;
+        for marker in order {
+            let index = prompt.find(marker).unwrap_or_else(|| panic!("missing {marker}"));
+            assert!(index >= last, "{marker} is out of order");
+            last = index;
+        }
+        assert!(prompt.contains("USAGE-MARKER read DESIGN.md first"));
+        assert!(prompt.contains("DESIGN-MARKER canonical rules"));
+        assert!(prompt.contains("This package is hybrid."));
+        assert!(prompt.contains("Paste the unscoped `:root { ... }` block verbatim"));
+        assert!(prompt.contains("Do not write raw hex outside this :root block."));
+        assert!(prompt.contains(":root { --accent: oklch(62% 0.18 250); }"));
+        assert!(prompt.contains("ui_kits/app/components/AppShell.jsx"));
+        assert!(prompt.contains("fixture-marker"));
+        assert!(prompt.contains("preview/colors-primary.html"));
+        assert!(prompt.contains("全局规则"));
+    }
+
+    #[test]
+    fn chat_skips_the_active_design_system() {
+        let active = test_active_design_system();
+        let chat_prompt = system_prompt_with_project_design_system(
+            ChatMode::Chat,
+            None,
+            &crate::projects::ProjectMetadata::default(),
+            Some(&active),
+        );
+        assert_eq!(chat_prompt, chat_protocol::SYSTEM_PROMPT);
     }
 
     #[test]

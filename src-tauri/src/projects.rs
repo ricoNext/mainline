@@ -111,15 +111,17 @@ pub struct ProjectMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub intent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fidelity: Option<String>,
     /// 项目主目录（外部目录）；为空时使用应用托管的 workspaces/<projectId>
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_dir: Option<String>,
+    /// 绑定的设计系统包 ID（按固定顺序注入该系统的 DESIGN.md / tokens.css 等）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_system_id: Option<String>,
 }
 
-/// 校验并规范化项目主目录（对齐 OpenDesign metadata.baseDir）
+/// 校验并规范化项目主目录（对齐 OpenDesign metadata.baseDir），
+/// 并规范化 designSystemId 等元数据字段。
 fn validate_metadata(mut metadata: ProjectMetadata) -> Result<ProjectMetadata, String> {
     if let Some(raw) = metadata.base_dir.take() {
         let trimmed = raw.trim();
@@ -130,6 +132,22 @@ fn validate_metadata(mut metadata: ProjectMetadata) -> Result<ProjectMetadata, S
                 .map_err(|err| err.replace("工作目录", "项目目录"))?;
             metadata.base_dir = dirs.pop();
         }
+    }
+    if let Some(raw) = metadata.fidelity.take() {
+        let value = raw.trim().to_ascii_lowercase();
+        metadata.fidelity = match value.as_str() {
+            "" => None,
+            "wireframe" | "high-fidelity" => Some(value),
+            other => return Err(format!("不支持的项目 fidelity：{other}（可选：wireframe、high-fidelity）")),
+        };
+    }
+    if let Some(raw) = metadata.design_system_id.take() {
+        let trimmed = raw.trim();
+        metadata.design_system_id = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
     }
     Ok(metadata)
 }
@@ -152,6 +170,8 @@ pub struct ProjectRecord {
     pub mode: String,
     /// 本地工作目录（经过校验的真实路径），agent 经 `--add-dir` 读取
     pub linked_dirs: Vec<String>,
+    /// 与 `linked_dirs` 一一对应的来源上下文（project / local-code + label）
+    pub linked_dir_contexts: Vec<linked_dirs::LinkedDirContext>,
     /// 是否有进行中的回合（由 `list_projects` 按 `LiveRuns` 填充，侧栏据此显示「生成中」）
     pub running: bool,
     /// 原型项目元数据
@@ -170,14 +190,16 @@ pub struct ProjectPatch {
     pub device: Option<Device>,
     /// 整组替换工作目录；提供时在写入前校验
     pub linked_dirs: Option<Vec<String>>,
+    /// 整组替换关联目录上下文（含 project / local-code 与 label）；
+    /// 提供时以它为准并同步生成 `linked_dirs`
+    pub linked_dir_contexts: Option<Vec<linked_dirs::LinkedDirContext>>,
     /// 项目类型（普通对话 / 原型）。只在首轮发送时写入一次，之后不再修改
     pub mode: Option<Mode>,
     /// 原型项目元数据（整组替换）
     pub metadata: Option<ProjectMetadata>,
 }
 
-const COLUMNS: &str =
-    "id, name, kind, status, device, created_at, updated_at, linked_dirs_json, mode, metadata_json";
+const COLUMNS: &str = "id, name, kind, status, device, created_at, updated_at, linked_dirs_json, mode, metadata_json, linked_dir_contexts_json";
 
 /// 解析 `linked_dirs_json`：空值或损坏的 JSON 都视为没有工作目录
 fn parse_linked_dirs(raw: Option<String>) -> Vec<String> {
@@ -185,7 +207,34 @@ fn parse_linked_dirs(raw: Option<String>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// 解析 `linked_dir_contexts_json`；缺失时按旧数据的 `local-code` 兜底，
+/// 并确保上下文顺序与 `linked_dirs` 对齐（路径列表是权威集合）。
+fn parse_linked_contexts(raw: Option<String>, dirs: &[String]) -> Vec<linked_dirs::LinkedDirContext> {
+    if dirs.is_empty() {
+        return Vec::new();
+    }
+    let parsed = raw
+        .and_then(|json| serde_json::from_str::<Vec<linked_dirs::LinkedDirContext>>(&json).ok())
+        .unwrap_or_default();
+    dirs.iter()
+        .map(|dir| {
+            parsed
+                .iter()
+                .find(|ctx| &ctx.dir == dir)
+                .cloned()
+                .unwrap_or_else(|| linked_dirs::LinkedDirContext {
+                    dir: dir.clone(),
+                    kind: linked_dirs::KIND_LOCAL_CODE.to_string(),
+                    label: Some(linked_dirs::folder_name(dir)),
+                    source_project_id: None,
+                })
+        })
+        .collect()
+}
+
 fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<ProjectRecord> {
+    let linked_dirs = parse_linked_dirs(row.get(7)?);
+    let contexts_raw: Option<String> = row.get(10)?;
     Ok(ProjectRecord {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -194,7 +243,8 @@ fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<ProjectRecord> {
         device: row.get(4)?,
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
-        linked_dirs: parse_linked_dirs(row.get(7)?),
+        linked_dir_contexts: parse_linked_contexts(contexts_raw, &linked_dirs),
+        linked_dirs,
         mode: row.get(8)?,
         metadata: parse_metadata(row.get(9)?),
         running: false,
@@ -204,23 +254,55 @@ fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<ProjectRecord> {
 /// 读取项目的工作目录，并重新校验（目录可能已被删除或移动）。
 /// 与 OpenDesign 一致：任一目录无效时整组忽略，并记录日志；对话照常进行。
 pub fn load_linked_dirs(conn: &Connection, id: &str) -> Vec<String> {
+    load_linked_state(conn, id).0
+}
+
+/// 每轮运行时读取并校验工作目录与来源上下文；无效时整组忽略。
+/// 路径经 canonical 规范化后与上下文对齐，旧数据缺少上下文时按 local-code 兜底。
+pub fn load_linked_state(
+    conn: &Connection,
+    id: &str,
+) -> (Vec<String>, Vec<linked_dirs::LinkedDirContext>) {
     // 项目不存在或读取失败都视为没有工作目录
-    let raw: Option<String> = conn
+    let raw: Option<(Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT linked_dirs_json FROM projects WHERE id = ?1",
+            "SELECT linked_dirs_json, linked_dir_contexts_json FROM projects WHERE id = ?1",
             params![id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .unwrap_or(None);
-    let dirs = parse_linked_dirs(raw);
+        .ok();
+    let Some((raw_dirs, raw_contexts)) = raw else {
+        return (Vec::new(), Vec::new());
+    };
+    let dirs = parse_linked_dirs(raw_dirs);
     if dirs.is_empty() {
-        return dirs;
+        return (Vec::new(), Vec::new());
     }
     match linked_dirs::validate(&dirs) {
-        Ok(valid) => valid,
+        Ok(valid) => {
+            let contexts = parse_linked_contexts(raw_contexts, &valid);
+            // 上下文里的路径已随 canonical 路径对齐；正常保存的数据不会失效，
+            // 仍以校验后的 valid 列表为准，避免上下文与挂载目录不一致。
+            let aligned: Vec<linked_dirs::LinkedDirContext> = valid
+                .iter()
+                .map(|dir| {
+                    contexts
+                        .iter()
+                        .find(|ctx| &ctx.dir == dir)
+                        .cloned()
+                        .unwrap_or_else(|| linked_dirs::LinkedDirContext {
+                            dir: dir.clone(),
+                            kind: linked_dirs::KIND_LOCAL_CODE.to_string(),
+                            label: Some(linked_dirs::folder_name(dir)),
+                            source_project_id: None,
+                        })
+                })
+                .collect();
+            (valid, aligned)
+        }
         Err(err) => {
             eprintln!("[mainline-daemon] linked dirs ignored: {err}");
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     }
 }
@@ -288,6 +370,19 @@ fn create_with_options(
     metadata: &ProjectMetadata,
     now: i64,
 ) -> rusqlite::Result<ProjectRecord> {
+    let contexts = linked_dirs::contexts_from_dirs(linked_dirs);
+    create_with_contexts(conn, name, mode, linked_dirs, &contexts, metadata, now)
+}
+
+fn create_with_contexts(
+    conn: &Connection,
+    name: &str,
+    mode: Mode,
+    linked_dirs: &[String],
+    linked_dir_contexts: &[linked_dirs::LinkedDirContext],
+    metadata: &ProjectMetadata,
+    now: i64,
+) -> rusqlite::Result<ProjectRecord> {
     let record = ProjectRecord {
         id: uuid::Uuid::new_v4().to_string(),
         name: name.to_string(),
@@ -296,6 +391,7 @@ fn create_with_options(
         device: DEFAULT_DEVICE.as_str().to_string(),
         mode: mode.as_str().to_string(),
         linked_dirs: linked_dirs.to_vec(),
+        linked_dir_contexts: linked_dir_contexts.to_vec(),
         running: false,
         metadata: metadata.clone(),
         created_at: now,
@@ -303,9 +399,11 @@ fn create_with_options(
     };
     let linked_json = serde_json::to_string(&record.linked_dirs).unwrap_or_else(|_| "[]".to_string());
     let metadata_json = serde_json::to_string(&record.metadata).unwrap_or_else(|_| "{}".to_string());
+    let contexts_json =
+        serde_json::to_string(&record.linked_dir_contexts).unwrap_or_else(|_| "[]".to_string());
     conn.execute(
-        "INSERT INTO projects (id, name, kind, status, device, mode, linked_dirs_json, metadata_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+        "INSERT INTO projects (id, name, kind, status, device, mode, linked_dirs_json, metadata_json, linked_dir_contexts_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
         params![
             record.id,
             record.name,
@@ -315,6 +413,7 @@ fn create_with_options(
             record.mode,
             linked_json,
             metadata_json,
+            contexts_json,
             now
         ],
     )?;
@@ -326,22 +425,52 @@ fn create_with_options(
 }
 
 /// 更新项目；项目不存在时返回 `None`。`updated_at` 每次都会刷新。
-/// `patch.linked_dirs` 必须已经通过 `linked_dirs::validate`。
+/// `patch.linked_dirs` 必须已经通过 `linked_dirs::validate`；
+/// `patch.linked_dir_contexts` 必须已经通过 `linked_dirs::normalize_contexts`。
 fn update(
     conn: &Connection,
     id: &str,
     patch: &ProjectPatch,
     now: i64,
 ) -> rusqlite::Result<Option<ProjectRecord>> {
-    // 新增的目录才刷新“最近使用”，删除目录不改变最近使用的顺序
-    let previous = match patch.linked_dirs {
-        Some(_) => get(conn, id)?.map(|record| record.linked_dirs).unwrap_or_default(),
-        None => Vec::new(),
+    let previous = match patch.linked_dirs.is_some() || patch.linked_dir_contexts.is_some() {
+        true => get(conn, id)?,
+        false => None,
     };
-    let linked_json = patch
-        .linked_dirs
+    // 上下文优先：提供时目录列表由上下文派生；只给路径时保留仍存在的旧上下文
+    let (linked_dirs, contexts) = if let Some(contexts) = &patch.linked_dir_contexts {
+        let dirs = linked_dirs::dirs_from_contexts(contexts);
+        (Some(dirs), Some(contexts.clone()))
+    } else if let Some(dirs) = &patch.linked_dirs {
+        let previous_contexts = previous
+            .as_ref()
+            .map(|record| record.linked_dir_contexts.clone())
+            .unwrap_or_default();
+        let contexts: Vec<linked_dirs::LinkedDirContext> = dirs
+            .iter()
+            .map(|dir| {
+                previous_contexts
+                    .iter()
+                    .find(|ctx| &ctx.dir == dir)
+                    .cloned()
+                    .unwrap_or_else(|| linked_dirs::LinkedDirContext {
+                        dir: dir.clone(),
+                        kind: linked_dirs::KIND_LOCAL_CODE.to_string(),
+                        label: Some(linked_dirs::folder_name(dir)),
+                        source_project_id: None,
+                    })
+            })
+            .collect();
+        (Some(dirs.clone()), Some(contexts))
+    } else {
+        (None, None)
+    };
+    let linked_json = linked_dirs
         .as_ref()
         .map(|dirs| serde_json::to_string(dirs).unwrap_or_else(|_| "[]".to_string()));
+    let contexts_json = contexts
+        .as_ref()
+        .map(|contexts| serde_json::to_string(contexts).unwrap_or_else(|_| "[]".to_string()));
     let metadata_json = patch
         .metadata
         .as_ref()
@@ -355,7 +484,8 @@ fn update(
            linked_dirs_json = COALESCE(?6, linked_dirs_json),
            mode = COALESCE(?7, mode),
            metadata_json = COALESCE(?8, metadata_json),
-           updated_at = ?9
+           linked_dir_contexts_json = COALESCE(?9, linked_dir_contexts_json),
+           updated_at = ?10
          WHERE id = ?1",
         params![
             id,
@@ -366,14 +496,16 @@ fn update(
             linked_json.as_deref(),
             patch.mode.map(Mode::as_str),
             metadata_json.as_deref(),
+            contexts_json.as_deref(),
             now,
         ],
     )?;
     if changed == 0 {
         return Ok(None);
     }
-    if let Some(dirs) = &patch.linked_dirs {
-        for dir in dirs.iter().filter(|dir| !previous.contains(dir)) {
+    if let Some(dirs) = &linked_dirs {
+        let previous_dirs = previous.map(|record| record.linked_dirs).unwrap_or_default();
+        for dir in dirs.iter().filter(|dir| !previous_dirs.contains(dir)) {
             remember_recent(conn, dir, now)?;
         }
     }
@@ -437,21 +569,35 @@ pub fn create_project(
     name: String,
     mode: Option<Mode>,
     linked_dirs: Option<Vec<String>>,
+    linked_dir_contexts: Option<Vec<linked_dirs::LinkedDirContext>>,
     metadata: Option<ProjectMetadata>,
 ) -> Result<ProjectRecord, String> {
     let name = normalize_name(&name)?;
     let mode = mode.unwrap_or(DEFAULT_MODE);
-    // 新建项目时若已在欢迎区选好工作目录，和项目记录一起落库（先校验，失败则不创建）
-    let dirs = match linked_dirs {
-        Some(dirs) => linked_dirs::validate(&dirs)?,
-        None => Vec::new(),
+    // 新建项目时若已在欢迎区选好工作目录，和项目记录一起落库（先校验，失败则不创建）；
+    // 带来源上下文的请求以上下文为准并派生路径列表
+    let (dirs, contexts) = match linked_dir_contexts {
+        Some(contexts) => {
+            let contexts = linked_dirs::normalize_contexts(&contexts)?;
+            let dirs = linked_dirs::dirs_from_contexts(&contexts);
+            (dirs, contexts)
+        }
+        None => {
+            let dirs = match linked_dirs {
+                Some(dirs) => linked_dirs::validate(&dirs)?,
+                None => Vec::new(),
+            };
+            let contexts = linked_dirs::contexts_from_dirs(&dirs);
+            (dirs, contexts)
+        }
     };
     let metadata = validate_metadata(metadata.unwrap_or_default())?;
     if let Some(base_dir) = metadata.base_dir.as_deref() {
         allow_asset_scope(&app, Path::new(base_dir));
     }
     let conn = db.connection();
-    create_with_options(&conn, &name, mode, &dirs, &metadata, now_ms())
+    validate_design_system_binding(&conn, &metadata)?;
+    create_with_contexts(&conn, &name, mode, &dirs, &contexts, &metadata, now_ms())
         .map_err(|err| format!("创建项目失败：{err}"))
 }
 
@@ -475,6 +621,34 @@ pub fn validate_linked_dirs(dirs: Vec<String>) -> Result<Vec<String>, String> {
     linked_dirs::validate(&dirs)
 }
 
+/// 校验并规范化带来源的关联目录上下文（引用项目 / 关联本地代码）
+#[tauri::command]
+pub fn validate_linked_contexts(
+    contexts: Vec<linked_dirs::LinkedDirContext>,
+) -> Result<Vec<linked_dirs::LinkedDirContext>, String> {
+    linked_dirs::normalize_contexts(&contexts)
+}
+
+/// 项目绑定的设计系统必须存在；解除绑定（None）不校验
+fn validate_design_system_binding(conn: &Connection, metadata: &ProjectMetadata) -> Result<(), String> {
+    let Some(id) = metadata.design_system_id.as_deref() else {
+        return Ok(());
+    };
+    let exists: bool = conn
+        .query_row(
+            "SELECT 1 FROM design_systems WHERE id = ?1",
+            params![id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(|err| format!("读取设计系统失败：{err}"))?
+        .is_some();
+    if !exists {
+        return Err(format!("设计系统不存在：{id}"));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn update_project(
     app: tauri::AppHandle,
@@ -485,7 +659,11 @@ pub fn update_project(
     if let Some(name) = patch.name.take() {
         patch.name = Some(normalize_name(&name)?);
     }
-    if let Some(dirs) = patch.linked_dirs.take() {
+    if let Some(contexts) = patch.linked_dir_contexts.take() {
+        let contexts = linked_dirs::normalize_contexts(&contexts)?;
+        patch.linked_dirs = Some(linked_dirs::dirs_from_contexts(&contexts));
+        patch.linked_dir_contexts = Some(contexts);
+    } else if let Some(dirs) = patch.linked_dirs.take() {
         patch.linked_dirs = Some(linked_dirs::validate(&dirs)?);
     }
     if let Some(metadata) = patch.metadata.take() {
@@ -496,16 +674,96 @@ pub fn update_project(
         patch.metadata = Some(metadata);
     }
     let conn = db.connection();
+    if let Some(metadata) = patch.metadata.as_ref() {
+        validate_design_system_binding(&conn, metadata)?;
+    }
     update(&conn, &id, &patch, now_ms())
         .map_err(|err| format!("更新项目失败：{err}"))?
         .ok_or_else(|| format!("项目不存在：{id}"))
 }
 
-/// 最近使用过的工作目录（跨项目共享，最多 `RECENT_MAX` 条，最近的在前）
+/// 最近使用过的工作目录（跨项目共享，最多 `RECENT_MAX` 条，最近的在前）；
+/// 已被删除或失效的目录直接隐藏。
 #[tauri::command]
 pub fn list_recent_linked_dirs(db: State<'_, Database>) -> Result<Vec<String>, String> {
     let conn = db.connection();
-    list_recent(&conn).map_err(|err| format!("读取最近使用的目录失败：{err}"))
+    let dirs = list_recent(&conn).map_err(|err| format!("读取最近使用的目录失败：{err}"))?;
+    Ok(dirs
+        .into_iter()
+        .filter(|dir| Path::new(dir).is_dir())
+        .take(RECENT_MAX)
+        .collect())
+}
+
+/// 可被引用的其它项目及其真实工作目录。
+/// 托管项目在需要时物化目录；外部 baseDir 失效的项目隐藏；排除当前项目与同目录项。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceProject {
+    pub id: String,
+    pub name: String,
+    pub dir: String,
+    pub kind: String,
+    pub updated_at: i64,
+}
+
+#[tauri::command]
+pub fn list_reference_projects(
+    app: tauri::AppHandle,
+    db: State<'_, Database>,
+    current_project_id: Option<String>,
+) -> Result<Vec<ReferenceProject>, String> {
+    let conn = db.connection();
+    let records = list(&conn).map_err(|err| format!("读取项目失败：{err}"))?;
+    let current_id = current_project_id.unwrap_or_default();
+    let current_dir = records
+        .iter()
+        .find(|record| record.id == current_id)
+        .and_then(|record| resolve_reference_dir(&app, record).ok());
+    let mut out: Vec<ReferenceProject> = Vec::new();
+    let mut seen_dirs: Vec<String> = Vec::new();
+    for record in records {
+        if record.id == current_id {
+            continue;
+        }
+        let Ok(dir) = resolve_reference_dir(&app, &record) else {
+            continue;
+        };
+        if current_dir.as_deref() == Some(dir.as_str()) || seen_dirs.contains(&dir) {
+            continue;
+        }
+        seen_dirs.push(dir.clone());
+        out.push(ReferenceProject {
+            id: record.id,
+            name: record.name,
+            dir,
+            kind: record.kind,
+            updated_at: record.updated_at,
+        });
+    }
+    Ok(out)
+}
+
+/// 解析其它项目的真实工作目录：外部目录失效则失败；托管目录不存在时按需创建。
+fn resolve_reference_dir(app: &tauri::AppHandle, record: &ProjectRecord) -> Result<String, String> {
+    if let Some(base_dir) = record
+        .metadata
+        .base_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+    {
+        let real = std::fs::canonicalize(base_dir)
+            .map_err(|err| format!("项目目录不存在或无法访问（{base_dir}）：{err}"))?;
+        if !real.is_dir() {
+            return Err(format!("项目目录不是文件夹：{base_dir}"));
+        }
+        return Ok(real.to_string_lossy().to_string());
+    }
+    let dir = project_workspace_path(app, &record.id)?;
+    std::fs::create_dir_all(&dir).map_err(|err| format!("创建工作区失败：{err}"))?;
+    let real = std::fs::canonicalize(&dir).map_err(|err| format!("解析工作区失败：{err}"))?;
+    Ok(real.to_string_lossy().to_string())
 }
 
 /// 未指定名称时的复制名：「原名 Copy」，超长时截断
@@ -532,6 +790,7 @@ fn insert_copy(
         device: source.device.clone(),
         mode: source.mode.clone(),
         linked_dirs: source.linked_dirs.clone(),
+        linked_dir_contexts: source.linked_dir_contexts.clone(),
         running: false,
         metadata,
         created_at: now,
@@ -539,9 +798,11 @@ fn insert_copy(
     };
     let linked_json = serde_json::to_string(&record.linked_dirs).unwrap_or_else(|_| "[]".to_string());
     let metadata_json = serde_json::to_string(&record.metadata).unwrap_or_else(|_| "{}".to_string());
+    let contexts_json =
+        serde_json::to_string(&record.linked_dir_contexts).unwrap_or_else(|_| "[]".to_string());
     conn.execute(
-        "INSERT INTO projects (id, name, kind, status, device, mode, linked_dirs_json, metadata_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+        "INSERT INTO projects (id, name, kind, status, device, mode, linked_dirs_json, metadata_json, linked_dir_contexts_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
         params![
             record.id,
             record.name,
@@ -551,6 +812,7 @@ fn insert_copy(
             record.mode,
             linked_json,
             metadata_json,
+            contexts_json,
             now
         ],
     )?;
@@ -700,6 +962,7 @@ mod tests {
             device: Some(Device::Mobile),
             mode: Some(Mode::Prototype),
             linked_dirs: None,
+            linked_dir_contexts: None,
             metadata: None,
         };
         let updated = update(&conn, &created.id, &patch, 200).unwrap().unwrap();

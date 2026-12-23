@@ -162,6 +162,48 @@ pub fn stop_chat(running: tauri::State<'_, RunningSessions>, project_id: String)
     Ok(running.cancel_conversation(project_id) > 0)
 }
 
+/// 运行中追加指令（C-13）：把一条用户消息写进正在运行的 CLI 的 stdin，不中断当前回合。
+/// 成功返回 `true`（消息已送达 CLI 并记入对话历史）；没有可写入的运行中 stdin 时返回
+/// `false`，由前端回退到「停止当前回合后优先发送」。`attachments` 已保存在项目工作目录时
+/// 随引导消息附上路径说明并入库。
+#[tauri::command]
+pub async fn steer_chat(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, storage::Database>,
+    running: tauri::State<'_, RunningSessions>,
+    project_id: String,
+    message: String,
+    attachments: Option<Vec<attachments::Attachment>>,
+) -> Result<bool, String> {
+    let project_id = sessions::validate_id(project_id.trim())?.to_string();
+    let message = message.trim().to_string();
+    let requested = attachments.unwrap_or_default();
+    if message.is_empty() && requested.is_empty() {
+        return Err("message is required".to_string());
+    }
+    let Some(stdin_slot) = running.stdin_for(&project_id) else {
+        return Ok(false);
+    };
+    let workspace = {
+        let conn = db.connection();
+        workspace_dir_for(&app, &conn, &project_id)?
+    };
+    let attached = attachments::existing(&workspace, &requested);
+    if message.is_empty() && attached.is_empty() {
+        return Err("message is required".to_string());
+    }
+    let outbound = format!("{message}{}", attachments::prompt_hint(&attached));
+    if !claude::steer_stdin(&stdin_slot, &outbound).await {
+        return Ok(false);
+    }
+    // 送达后再入库（与 OpenDesign 的 /api/runs/:id/steer 一致）：记录失败不影响本轮继续运行
+    let now = sessions::now_ms();
+    if with_db(&db, |conn| history::insert_user_message(conn, &project_id, &message, &attached, now)).is_none() {
+        eprintln!("[mainline-daemon] 引导消息已送达但写入历史失败");
+    }
+    Ok(true)
+}
+
 /// 打开某个项目的对话：返回全部消息（按时间顺序），并接管正在进行的回合（C-09 断线重连）。
 ///
 /// `liveEvents` 是进行中回合已经发出的事件，前端先按顺序回放它们；之后的事件经由 `channel` 实时推送。
@@ -208,17 +250,20 @@ pub async fn chat(
     effort: Option<String>,
     channel: Channel<DaemonEvent>,
     retry: Option<bool>,
+    retry_failed_seq: Option<i64>,
     attachments: Option<Vec<attachments::Attachment>>,
     mode: Option<String>,
     instructions: Option<String>,
 ) -> Result<Value, String> {
     let message = message.trim();
     let retry = retry.unwrap_or(false);
+    // 重试发送失败的用户消息（C-45）：沿用库里已有的那一条，不清除不重复写入
+    let retry_failed_seq = retry_failed_seq.filter(|seq| *seq > 0);
     let requested = attachments.unwrap_or_default();
     // 发送模式：未知值在启动 CLI 前拒绝
     let mode = chat_mode::parse(mode.as_deref())?;
     // 允许只发附件不写文字；重试时消息内容沿用库里的记录
-    if message.is_empty() && requested.is_empty() && !retry {
+    if message.is_empty() && requested.is_empty() && !retry && retry_failed_seq.is_none() {
         return Err("message is required".to_string());
     }
     // 项目 ID 会参与工作目录路径拼接，先做校验
@@ -258,10 +303,13 @@ pub async fn chat(
         .ok_or_else(|| "该项目的 agent 正在运行，请稍后再试".to_string())?;
     // 用户点击停止时会取消这个令牌，CLI 进程随之终止
     let cancel = lease.token();
+    // 运行中引导（C-13）：把本轮 CLI 的 stdin 槽位登记到占用表，供 steer_chat 写入
+    let stdin_slot = claude::shared_stdin();
+    lease.set_stdin(stdin_slot.clone());
 
     // 读取会话记录。数据库失败不影响对话本身，降级为新会话并记录日志。
     let now = sessions::now_ms();
-    let (stored, linked) = {
+    let (stored, linked, linked_contexts) = {
         let conn = db.connection();
         if let Err(err) = sessions::ensure_conversation(&conn, conversation_id, &project_id, now) {
             eprintln!("[mainline-daemon] ensure_conversation failed: {err}");
@@ -273,15 +321,17 @@ pub async fn chat(
                 None
             }
         };
-        // 项目的本地工作目录：每轮重新校验，经 `--add-dir` 挂载，并把说明放进本轮指令
-        (stored, projects::load_linked_dirs(&conn, &project_id))
+        // 项目的本地工作目录：每轮重新校验，经 `--add-dir` 挂载，并把上下文放进本轮指令
+        let (dirs, contexts) = projects::load_linked_state(&conn, &project_id);
+        (stored, dirs, contexts)
     };
     // 挂载参数放在 CLI 固定参数之后、模型参数之后；续传与新会话都会带上
     extra_args.extend(linked_dirs::add_dir_args(&linked));
-    let linked_hint = linked_dirs::prompt_hint(&linked);
+    let linked_hint = linked_dirs::workspace_context_hint(&linked_contexts, &linked);
     // 附件：发送前重新校验（仍在工作目录内且文件存在）；重试时由下方从库里读取原消息的附件
-    let attached = if retry { Vec::new() } else { attachments::existing(&workspace, &requested) };
-    if !retry && message.is_empty() && attached.is_empty() {
+    let reuse_user_row = retry || retry_failed_seq.is_some();
+    let attached = if reuse_user_row { Vec::new() } else { attachments::existing(&workspace, &requested) };
+    if !reuse_user_row && message.is_empty() && attached.is_empty() {
         return Err("message is required".to_string());
     }
     let mut plan = sessions::plan_session(
@@ -304,7 +354,15 @@ pub async fn chat(
     // 重试：用户消息已经在库里（上一轮失败时写入），这里不再写一遍，只复用它的序号。
     // 写入用户消息与登记进行中的回合在同一把锁里完成：页面随时打开都能看到一致的状态。
     let (user_seq, run) = live.start(conversation_id, channel, || {
-        if retry {
+        if let Some(seq) = retry_failed_seq {
+            let cleared = with_db(&db, |conn| {
+                history::clear_failed_user_message(conn, conversation_id, seq)
+            });
+            if cleared != Some(true) {
+                return Err("没有可以重试的失败发送".to_string());
+            }
+            Ok(Some(seq))
+        } else if retry {
             let seq = with_db(&db, |conn| history::retry_target_seq(conn, conversation_id, message)).flatten();
             if seq.is_none() {
                 return Err("没有可以重试的失败回合".to_string());
@@ -317,7 +375,7 @@ pub async fn chat(
         }
     })?;
     // 本轮附件：新消息用刚校验过的列表；重试沿用库里该条用户消息的附件
-    let attached = match (retry, user_seq) {
+    let attached = match (reuse_user_row, user_seq) {
         (true, Some(seq)) => with_db(&db, |conn| history::attachments_at(conn, conversation_id, seq)).unwrap_or_default(),
         _ => attached,
     };
@@ -336,12 +394,22 @@ pub async fn chat(
     let recorded = Mutex::new(Vec::<StoredEvent>::new());
     // 稳定的系统提示词：普通对话只用 UI 协议；原型模式追加裁剪资产、模板指引与 Craft 规则；
     // 用户设置的全局规则（来自设置弹窗）追加在末尾
-    let metadata = {
+    let (metadata, active_design_system) = {
         let conn = db.connection();
-        projects::load_metadata(&conn, &project_id)
+        let metadata = projects::load_metadata(&conn, &project_id);
+        let active = if mode == ChatMode::Prototype {
+            crate::design_systems::load_active_design_system(&app, &conn, &metadata)
+        } else {
+            None
+        };
+        (metadata, active)
     };
-    let system_prompt =
-        prompts::system_prompt_with_project(mode, instructions.as_deref(), &metadata);
+    let system_prompt = prompts::system_prompt_with_project_design_system(
+        mode,
+        instructions.as_deref(),
+        &metadata,
+        active_design_system.as_ref(),
+    );
     // 本轮的完成标记 key：每轮不同，用来区分正文里真正的标记
     let turn_key = chat_protocol::new_turn_key();
     // 原型规划轮的生产就绪标记 key（普通对话不需要）
@@ -353,6 +421,7 @@ pub async fn chat(
         &plan,
         &extra_args,
         &system_prompt,
+        &stdin_slot,
         &run,
         &saw_text,
         &recorded,
@@ -384,6 +453,7 @@ pub async fn chat(
             &plan,
             &extra_args,
             &system_prompt,
+            &stdin_slot,
             &run,
             &saw_text,
             &recorded,
@@ -424,15 +494,16 @@ pub async fn chat(
                         &production_plan,
                         &extra_args,
                         &system_prompt,
+                        &stdin_slot,
                         &run,
                         &saw_text,
                         &recorded,
                         &cancel,
                         &production_turn_key,
                         None,
-                        "",
-                        "",
-                        "",
+                        &linked_hint,
+                        &attachment_hint,
+                        &lint_hint,
                     )
                     .await;
                     match second {
@@ -498,14 +569,19 @@ pub async fn chat(
                                 record,
                                 sessions::now_ms(),
                             )
-                        });
+                        })
+                    } else {
+                        None
                     }
                 },
-                vec![DaemonEvent::End {
-                    status: status.to_string(),
-                    code: out.code,
-                    artifact_paths: out.artifact_paths.clone(),
-                }],
+                |reply_seq| {
+                    vec![DaemonEvent::End {
+                        status: status.to_string(),
+                        code: out.code,
+                        artifact_paths: out.artifact_paths.clone(),
+                        reply_seq,
+                    }]
+                },
             );
             Ok(json!({
                 "content": out.content,
@@ -528,15 +604,19 @@ pub async fn chat(
                             history::record_failure(conn, conversation_id, agent_id, &json, sessions::now_ms())
                         });
                     }
+                    None
                 },
-                vec![
-                    DaemonEvent::Error { message },
-                    DaemonEvent::End {
-                        status: "failed".to_string(),
-                        code: None,
-                        artifact_paths: Vec::new(),
-                    },
-                ],
+                |_| {
+                    vec![
+                        DaemonEvent::Error { message },
+                        DaemonEvent::End {
+                            status: "failed".to_string(),
+                            code: None,
+                            artifact_paths: Vec::new(),
+                            reply_seq: None,
+                        },
+                    ]
+                },
             );
             Ok(json!({
                 "content": "",
@@ -546,6 +626,71 @@ pub async fn chat(
             }))
         }
     }
+}
+
+/// 记录一条在启动回合前发送失败的用户消息（C-45）。
+/// 返回消息在对话里的序号；重试发送失败时传入 `seq` 更新同一条记录的原因。
+#[tauri::command]
+pub fn record_failed_send(
+    db: tauri::State<'_, storage::Database>,
+    project_id: String,
+    message: String,
+    error: String,
+    attachments: Option<Vec<attachments::Attachment>>,
+    seq: Option<i64>,
+) -> Result<i64, String> {
+    let project_id = sessions::validate_id(project_id.trim())?.to_string();
+    let message = message.trim().to_string();
+    let error = error.trim().to_string();
+    let attached = attachments.unwrap_or_default();
+    if message.is_empty() && attached.is_empty() {
+        return Err("message is required".to_string());
+    }
+    let now = sessions::now_ms();
+    let conn = db.connection();
+    if let Some(seq) = seq.filter(|seq| *seq > 0) {
+        let updated = history::update_failed_send_error(&conn, &project_id, seq, &error)
+            .map_err(|err| format!("记录发送失败消息失败：{err}"))?;
+        if updated {
+            return Ok(seq);
+        }
+    }
+    sessions::ensure_conversation(&conn, &project_id, &project_id, now)
+        .map_err(|err| format!("记录发送失败消息失败：{err}"))?;
+    history::insert_failed_user_message(&conn, &project_id, &message, &attached, &error, now)
+        .map_err(|err| format!("记录发送失败消息失败：{err}"))
+}
+
+/// 保存或清除助手回复完成行的赞 / 踩反馈（C-19）。
+#[tauri::command]
+pub fn set_message_feedback(
+    db: tauri::State<'_, storage::Database>,
+    project_id: String,
+    seq: i64,
+    feedback: Option<history::MessageFeedback>,
+) -> Result<(), String> {
+    let project_id = sessions::validate_id(project_id.trim())?.to_string();
+    if seq <= 0 {
+        return Err("消息序号不合法".to_string());
+    }
+    if let Some(feedback) = &feedback {
+        if feedback.rating != "positive" && feedback.rating != "negative" {
+            return Err("反馈类型不合法".to_string());
+        }
+        if feedback.reason_codes.len() > 16 {
+            return Err("反馈原因过多".to_string());
+        }
+        if feedback.custom_reason.as_ref().is_some_and(|text| text.chars().count() > 2000) {
+            return Err("反馈补充说明过长".to_string());
+        }
+    }
+    let conn = db.connection();
+    let changed = history::set_feedback(&conn, &project_id, seq, feedback.as_ref())
+        .map_err(|err| format!("保存反馈失败：{err}"))?;
+    if !changed {
+        return Err("未找到对应的助手回复".to_string());
+    }
+    Ok(())
 }
 
 /// 生成下一轮的原型 lint 提醒：只有在工作区已有 HTML 且存在 P0 问题时
@@ -572,6 +717,7 @@ async fn run_agent(
     plan: &SessionPlan,
     extra_args: &[String],
     system_prompt: &str,
+    stdin_slot: &claude::SharedStdin,
     run: &Run<'_>,
     saw_text: &AtomicBool,
     recorded: &Mutex<Vec<StoredEvent>>,
@@ -614,8 +760,17 @@ async fn run_agent(
 
     let mut result = match agent_id {
         "codebuddy" => {
-            codebuddy::run_stream(&message, workspace, plan, extra_args, system_prompt, &emit, cancel)
-                .await
+            codebuddy::run_stream(
+                &message,
+                workspace,
+                plan,
+                extra_args,
+                system_prompt,
+                stdin_slot,
+                &emit,
+                cancel,
+            )
+            .await
         }
         _ => {
             claude::run_stream(
@@ -625,6 +780,7 @@ async fn run_agent(
                 plan,
                 extra_args,
                 system_prompt,
+                stdin_slot,
                 &emit,
                 cancel,
             )

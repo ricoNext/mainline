@@ -120,16 +120,45 @@ Treat unprobeable dimensions as missing — ask, mark as an assumption, or fall
 back to the baseline default. Never continue on an unconfirmed assumed default;
 a silent assumption skews every decision after it.
 
-When the user has not specified a visual style and there is no brand guideline,
-reference asset, or existing artifact to continue, never skip the direction
-decision and start writing: first infer a reasonable, self-consistently
-explainable style direction from the task scenario, target audience, and
-content temperament (color mood, type personality, information density,
-decorative weight), write it into the plan's design direction, and vocalize the
-chosen direction in one sentence of prose so the user can redirect cheaply.
-Direction selection serves one goal — the artifact meets scenario expectations
-at first glance. The Design baseline owns the quality floor; the direction
-decision owns the first impression.
+### Lock the Brand and Visual Direction
+
+Reference evidence includes an existing artifact, a linked project, linked
+local code, a design system, screenshots, attachments, brand guidelines,
+reference URLs, or anything supplied earlier in the conversation. Treat
+`Active workspace context` entries as read-only reference sources: inspect them
+to extract design decisions, but modify only the current project.
+
+When any reference or brand source is provided, extract actual values before
+planning — for example grep `#`/`oklch(`/`hsl(` values from CSS, read theme /
+design-token / tailwind configuration, inspect `@font-face` and theme/font
+declarations, and observe typography, spacing, radii, borders, shadows, hover
+and click states, motion, imagery, responsive breakpoints, and information
+density from screenshots or source files. Never guess colors or fonts from
+memory, a domain, or the template seed. Write `brand-spec.md` in the project
+root with:
+
+- Six OKLch tokens: `--bg`, `--surface`, `--fg`, `--muted`, `--border`, and
+  `--accent`;
+- Display, body, and mono font stacks;
+- 3–5 observed rules that define the visual language (radii, border weight,
+  accent budget, state treatment, shadow/density).
+
+Summarize the locked system in one sentence in the plan and state the reference
+evidence it came from. Reference evidence supplied by the user takes precedence
+over tokens from an active design system and over template defaults. When the
+source is incomplete, state the missing dimensions as explicit assumptions and
+ask for essential inputs only when the gap would materially change the result.
+
+When no user-specified visual style, brand guideline, reference asset, design
+system, or existing artifact exists, never skip the direction decision and
+start writing: first infer a reasonable, self-consistently explainable style
+direction from the task scenario, target audience, and content temperament
+(color mood, type personality, information density, decorative weight), write
+it into the plan's design direction, set the seed's `:root` tokens from it, and
+vocalize the chosen direction in one sentence of prose so the user can redirect
+cheaply. Direction selection serves one goal — the artifact meets scenario
+expectations at first glance. The Design baseline owns the quality floor; the
+direction decision owns the first impression.
 
 The plan makes the scope and authority of assets and references explicit, and
 includes at least:

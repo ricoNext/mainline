@@ -53,3 +53,75 @@
 - 2026-12-21：新增 `C-33` 至 `C-48`（附件后续），记录与 OpenDesign 未对齐的附件能力与缺陷，
   并标出其中的一项缺陷（拖入文件夹）。`C-10` 的拖放现状更新为“输入区内接收并高亮”，
   坐标换算按平台修正（待 `C-48` 在真实窗口中验证）。
+- 2026-12-22：`C-31` 逐字显现、`C-38` 发送时间标记为完成；消息区切换为 OpenDesign 无头像全宽流：
+  用户消息改为右对齐深色气泡（6 行折叠、查看全部/收起、悬停显示 `HH:mm` 与复制），
+  助手消息按回合分组显示供应商图标角色行，正文 68ch 无气泡，最新一轮展示完成行（复制 + 时间），
+  历史轮悬停显现；同时改版错误卡片。反馈、Fork、导出运行日志与复制整轮仍未实现，`C-19` 保持未完成。
+  验证：`tsc --noEmit`、`npm run build` 与 Vite SSR 冒烟（实时、失败、停止、规划四类回合）通过；
+  折叠测量、hover 与逐字动画尚未在真实窗口中点验
+
+- 2026-12-23：实现第 3 步输入区交互与附件体验，`C-11`、`C-12`、`C-33`、`C-34`、`C-35`、`C-36`、`C-39`、`C-41` 标记为完成：
+  - `C-11`：`@` 项目文件引用（项目文件列表过滤、键盘选择、选中后以已就绪附件加入托盘）；消息选区引用浮条
+    （选区至少 2 字符，动态定位上下翻转，点击加入引用芯片，支持悬停全文与清除），发送时按 `> 引文`
+    折进正文，未受理时恢复。新增 `src/quoteText.ts` 纯函数与 `QuoteSelectionBar`、`QuotedRefs`。
+  - `C-12`：按项目排队与自动派发（Workspace `queuedSends` + `QueuedSendStack`），支持引导对话
+    （停止当前回合后优先发送）、编辑恢复正文/附件、移除；输入区按有无草稿切换停止/入队发送。
+  - 附件后续：拖入文件夹整次拒绝并提示（Rust `attachment_path_directories`）、异步剪贴板读取截图、
+    图片预览弹窗、托盘/已发送行翻页箭头、基于 canvas 测宽的文件名中间省略、加号菜单（添加文件与
+    工作目录/最近使用）。
+  - 验证：`cargo test --lib` 129 项通过，`npx tsc --noEmit` 与 `npm run build` 通过，Vite SSR
+    冒烟覆盖附件托盘/已发送行、加号菜单、队列 4 条与空态、busy 停止按钮、引用芯片与折叠纯函数。
+  - 当时保持未完成：`C-13` 运行中 steer（随后同日补齐，见下）；`C-37` 文件卡打开（依赖 `C-40` 文件查看器）；
+    其余附件后续条目按需跟进。尚未在真实窗口中进行点验（选区定位、队列自动派发、拖入与弹层交互）。
+
+- 2026-12-23：`C-13` 运行中追加指令（steer）标记为完成：
+  - 后端：`claude::run_stream` 在 `stream-json` 输入模式下保持 CLI stdin 打开到本轮 `result`，用 `SharedStdin`
+    槽位登记到 `RunningSessions`（`RunLease::set_stdin` / `stdin_for`），`steer_stdin` 在本轮运行中写入追加的
+    `user` 帧，收到 `result`、读取失败或取消时关闭；新增 `steer_chat` 命令（校验项目、附件与槽位，送达后把
+    引导消息入库，无可用 stdin 或写入失败返回 `false`）。
+  - 前端：`useChat.steer` 乐观插入带 `steer` 标记的用户气泡，`isTurnAnchor` 排除 steer 以沿用原回合计时与过程
+    归属，未送达只回滚该条；`MessageList` 在 steer 气泡前后继续沿用原回合执行壳起点、最终回复与等待提示；
+    队列行「引导对话」优先走 steer，送达后移除队列项并提示“已引导当前回合”，否则回退停止当前回合后优先发送。
+  - 验证：`cargo test --lib` 132 项通过（新增编码、运行中写入 stdin、占用表登记三项测试），`npx tsc --noEmit`、
+    `npm run build`、Vite SSR 冒烟通过；本机 Claude Code 2.1.355 原始 stream-json 探针实测运行中追加成功。
+    尚未在真实窗口中通过 Mainline 全链路点验 steer，CodeBuddy 未实测。
+
+- 2026-12-23：实现文件查看器并打通 `C-37`、`C-40`、`C-43`（均标记为完成）：
+  - 文件工作区：`Workspace` 对所有已创建项目显示右侧 `CanvasPanel`；普通对话项目展示文件标签栏、
+    `DesignFiles`（空目录也提供上传入口）与查看器，原型项目保留构建预览/生成占位；任意 HTML 文件可
+    直接预览，字体/二进制文件显示信息占位。当前活动标签回传为 `ChatAttachment`（`onActiveFileChange`）。
+  - `C-37`：已发送文件卡点击（`attachment-open`）经 `MessageList` 上下文与 `Workspace.openFileRequest`
+    在文件工作区打开对应标签；图片仍走预览弹窗。
+  - `C-40`：`PromptComposer` 与 `WelcomeHome` 展示 `composer-active-file`「编辑中」芯片；发送时
+    `withActiveFileContext` 自动前置当前文件附件（同路径不重复，仅活动文件也可发送）；`DesignFiles`
+    文件卡/文件行增加「添加到对话上下文」，通过 `mainline:attach-context` 事件加入当前输入区托盘；
+    `@` 引用保持原逻辑。
+  - `C-43`：`DesignFiles` 上传按钮以当前面包屑目录为目标；Rust `attachments::import_paths_into`
+    校验并解析子目录、在目标目录内唯一命名，附件路径返回相对工作目录的 `dir/file`；
+    `import_attachment_paths` 增加可选 `dir`，`importAttachmentPaths` 透传。
+  - 验证：`cargo test --lib` 134 项通过（附件模块新增子目录导入与非法目录两项测试），
+    `npx tsc --noEmit`、`npm run build` 通过，新增 Vite SSR 冒烟 21 项与既有冒烟脚本通过；
+    真实窗口中的文件卡点击、文件树添加上下文、上传选择器与视觉布局尚未点验。
+
+- 2026-12-23：实现输入与反馈细节，`C-45`、`C-46` 标记为完成，`C-19` 完成反馈部分（保持未完成）：
+  - `C-45`：启动前发送失败改为用户气泡保留 + 红字原因 + 常驻「重试」（时间 → 复制 → 重试），
+    仅附件失败与表单答案失败同样保留；运行期错误仍使用 `C-08` 错误卡片。迁移 008 增加
+    `messages.send_failed/send_error/feedback_json`，新增 `record_failed_send` 与 `chat(retry_failed_seq)`
+    复用原用户消息行；`build_prompt` 排除未成功发出的失败用户消息。
+  - `C-46`：新增后端命令 `delete_attachment`，仅删除工作目录内的普通文件并先检查消息附件引用；
+    前端上传副本标记 `owned`，移除/上传中取消时清理磁盘文件，项目已有文件引用不删。
+  - `C-19` 反馈：完成行增加赞/踩按钮（`assistant-feedback-positive/negative`），点击即保存并展开原因
+    面板（原因胶囊 + 常驻补充框 + 取消/提交），再点同项取消；新增 `set_message_feedback` 写入
+    SQLite，前端乐观更新与失败回滚；`End` 事件增加 `replySeq` 以便实时回复绑定行号。
+    复制整轮与导出运行日志仍未实现。
+  - 验证：`cargo test --lib` 137 项通过，`npx tsc --noEmit`、`npm run build` 通过，既有 Vite SSR
+    冒烟全部通过并新增失败发送与完成行反馈冒烟；尚未在真实窗口点验重试、附件移除与反馈交互。
+- 2026-12-23：新增并完成 `C-49`、`C-50`（工作区）：
+  - `C-49`：`linkedDirContexts` 数据模型（迁移 009，`linkedDirs` 保留 `--add-dir` 路径）、
+    引用项目弹窗与本地代码选择/最近使用、工作目录控件逐项移除、每轮 `## Active workspace context`
+    注入（规划/生产轮均带，不进入稳定 system prompt）。
+  - `C-50`：`design_systems` 表（迁移 009/010）与 `design_systems.rs` 命令；本地代码证据采集
+    （64/120 文件、120KB/1.5MB 限制、快照与 `context/source-context.md`、资产/字体/组件示例
+    物化）、设计系统创建提示词、`audit_design_system` 包审计与自动修复轮、项目绑定弹窗与
+    固定顺序的设计系统提示词注入（web-clone 跳过）。验证：`cargo test --lib` 147 项通过、
+    `npx tsc --noEmit`、`npm run build`、SSR 冒烟通过。

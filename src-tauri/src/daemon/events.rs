@@ -124,7 +124,14 @@ pub enum DaemonEvent {
     Start { run_id: String, agent: String, cwd: String },
     Agent(AgentEvent),
     Error { message: String },
-    End { status: String, code: Option<i32>, artifact_paths: Vec<String> },
+    End {
+        status: String,
+        code: Option<i32>,
+        artifact_paths: Vec<String>,
+        /// 本轮助手回复在对话里的序号（成功写入时给出，供完成行保存反馈）
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reply_seq: Option<i64>,
+    },
 }
 
 /// 一轮 CLI 调用的结果（正常结束，或被用户停止时返回已生成的部分内容）
@@ -194,12 +201,13 @@ mod tests {
             serde_json::to_value(DaemonEvent::End {
                 status: "succeeded".into(),
                 code: Some(0),
-                artifact_paths: vec!["index.html".into()]
+                artifact_paths: vec!["index.html".into()],
+                reply_seq: Some(7),
             })
             .unwrap(),
             json!({
                 "event": "end",
-                "data": { "status": "succeeded", "code": 0, "artifactPaths": ["index.html"] }
+                "data": { "status": "succeeded", "code": 0, "artifactPaths": ["index.html"], "replySeq": 7 }
             })
         );
         assert_eq!(

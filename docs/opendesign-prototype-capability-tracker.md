@@ -86,7 +86,11 @@ Mainline 当前的实现状态，用于后续逐项补齐。每项能力有唯�
 - [ ] `PG-03` 保真度：线框（wireframe）与高保真，默认高保真；
   Live Artifact 强制高保真
 - [ ] `PG-04` 附加选项：落地页、OS 小组件
-- [ ] `PG-05` 设计系统选择（Live Artifact 不显示该选择）
+- [x] `PG-05` 设计系统选择（Live Artifact 不显示该选择）
+  - Mainline 现状（已完成）：设计系统记录与项目绑定 `metadata.designSystemId` 已打通；
+    文件面板项目菜单提供「绑定设计系统…」/「更换设计系统」入口与绑定弹窗（可运行包审计）。
+    绑定后在每轮原型生成时按固定顺序注入设计系统材料；`web-clone` 跳过设计系统与通用 Craft。
+    Mainline 没有 Live Artifact 模式。
 - [ ] `PG-06` "从模板开始"：选中的模板替换该入口的默认 skill
 - [ ] `PG-07` 视觉风格、信息密度、动效强度（提示词中有引用，但 New Project
   面板中未找到对应控件，来源待确认）

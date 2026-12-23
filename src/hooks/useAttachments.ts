@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { importAttachmentBytes, importAttachmentPaths } from "../daemon/api";
+import {
+  attachmentPathDirectories,
+  deleteAttachment,
+  importAttachmentBytes,
+  importAttachmentPaths,
+} from "../daemon/api";
 import type { ChatAttachment } from "../types";
 
 /** 同时上传的文件数（与 OpenDesign 的 `STAGED_UPLOAD_CONCURRENCY` 一致）。每个文件一个请求，失败只影响它自己。 */
@@ -29,8 +34,66 @@ export interface StagedAttachment {
 /** 上传来源：磁盘路径（选择器 / 拖拽），或粘贴进来的字节。失败时保留，便于单独重试。 */
 type Source = { kind: "path"; path: string } | { kind: "bytes"; name: string; file: File };
 
+/** 文件树 / 查看器把文件加入对话上下文的自定义事件（C-40）。 */
+export const ATTACH_CONTEXT_EVENT = "mainline:attach-context";
+
+/** 事件详情：附件形状 + 目标项目 ID（避免广播到其他项目的输入区）。 */
+export type ContextAttachmentDetail = ChatAttachment & { projectId?: string | null };
+
 function baseName(path: string): string {
   return path.split(/[/\\]/).filter(Boolean).pop() ?? path;
+}
+
+/** 由相对路径（可带文件信息）生成随消息发送的上下文附件。 */
+export function contextAttachmentFor(
+  path: string,
+  meta?: { name?: string | null; kind?: "image" | "file" | null; size?: number | null },
+): ChatAttachment {
+  const name = meta?.name?.trim() || baseName(path);
+  const kind = meta?.kind ?? (IMAGE_NAME.test(name) ? "image" : "file");
+  return { path, name, kind, size: meta?.size ?? null };
+}
+
+/**
+ * 当前打开的文件自动作为上下文（C-40）：已存在同样路径的附件时不重复追加，
+ * 否则放在最前面，与 OpenDesign 的 activeFileContext 一致。
+ */
+export function withActiveFileContext(
+  attachments: ChatAttachment[],
+  activeFile: ChatAttachment | null | undefined,
+): ChatAttachment[] {
+  if (!activeFile?.path) return attachments;
+  if (attachments.some((item) => item.path === activeFile.path)) return attachments;
+  return [activeFile, ...attachments];
+}
+
+/** 把文件加入当前对话输入区的待发送托盘（文件树「添加到对话上下文」入口）。 */
+export function stageContextAttachment(detail: ContextAttachmentDetail): void {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+  window.dispatchEvent(new CustomEvent<ContextAttachmentDetail>(ATTACH_CONTEXT_EVENT, { detail }));
+}
+
+/** 输入区监听上下文添加事件（文件树按钮等），把文件作为就绪附件放进托盘。 */
+export function useContextAttachmentEvents(
+  projectId: string | null,
+  restore: (attachments: ChatAttachment[]) => void,
+): void {
+  useEffect(() => {
+    const onAttach = (event: Event) => {
+      const detail = (event as CustomEvent<ContextAttachmentDetail | undefined>).detail;
+      if (!detail?.path) return;
+      if (detail.projectId && detail.projectId !== projectId) return;
+      restore([
+        contextAttachmentFor(detail.path, {
+          name: detail.name,
+          kind: detail.kind,
+          size: detail.size,
+        }),
+      ]);
+    };
+    window.addEventListener(ATTACH_CONTEXT_EVENT, onAttach);
+    return () => window.removeEventListener(ATTACH_CONTEXT_EVENT, onAttach);
+  }, [projectId, restore]);
 }
 
 function isAscii(text: string): boolean {
@@ -88,14 +151,21 @@ export function useAttachments(projectId: string | null) {
               ? (await importAttachmentPaths(pid, [source.path]))[0]
               : await importAttachmentBytes(pid, source.name, new Uint8Array(await source.file.arrayBuffer()));
           if (!result) throw new Error("附件保存失败");
-          // 上传期间被移除：文件已经落进工作目录，但不进入待发列表（与「传完再点 ×」一致）
-          if (!sources.current.has(id)) return;
+          // 选择器 / 拖拽 / 粘贴上传的都是工作目录里的新副本（C-46 移除时可清理）
+          const saved: ChatAttachment = { ...result, owned: true };
+          // 上传期间被移除：文件已经落进工作目录，清理掉这份不再使用的副本
+          if (!sources.current.has(id)) {
+            void deleteAttachment(pid, saved.path).catch((err) =>
+              console.warn("[attachments] 清理已取消上传的附件失败：", err),
+            );
+            return;
+          }
           sources.current.delete(id);
           revokePreview(id);
           setItems((prev) =>
             prev.map((item) =>
               item.id === id
-                ? { ...item, state: "ready", attachment: result, kind: result.kind, size: result.size ?? item.size, previewUrl: undefined }
+                ? { ...item, state: "ready", attachment: saved, kind: saved.kind, size: saved.size ?? item.size, previewUrl: undefined }
                 : item,
             ),
           );
@@ -135,6 +205,26 @@ export function useAttachments(projectId: string | null) {
       }
     },
     [addItem],
+  );
+
+  /**
+   * 拖入的路径：先向后端确认是否包含文件夹（C-33）。
+   * 只要含文件夹就整次拒绝并返回 `directories`，由输入区提示，不生成无法重试的失败卡。
+   */
+  const addDropPaths = useCallback(
+    async (paths: string[]): Promise<{ accepted: boolean; directories: number }> => {
+      if (paths.length === 0) return { accepted: false, directories: 0 };
+      let directories: string[] = [];
+      try {
+        directories = await attachmentPathDirectories(paths);
+      } catch {
+        // 检测不可用（例如浏览器预览）时按原路径尝试导入
+      }
+      if (directories.length > 0) return { accepted: false, directories: directories.length };
+      addPaths(paths);
+      return { accepted: true, directories: 0 };
+    },
+    [addPaths],
   );
 
   /** 粘贴：图片没有磁盘路径，直接发送字节 */
@@ -191,7 +281,7 @@ export function useAttachments(projectId: string | null) {
               ? (await importAttachmentPaths(pid, [source.path]))[0]
               : await importAttachmentBytes(pid, source.name, new Uint8Array(await source.file.arrayBuffer()));
           if (!value) throw new Error("附件保存失败");
-          return { ok: true, value };
+          return { ok: true, value: { ...value, owned: true } };
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : String(err) };
         }
@@ -230,15 +320,52 @@ export function useAttachments(projectId: string | null) {
     return saved;
   }, [revokePreview]);
 
-  /** 移除一张卡：未就绪的取消登记（已在上传中的会被丢弃结果），就绪的只从待发列表去掉 */
+  /**
+   * 移除一张卡（C-46）：未就绪的取消登记（已在上传中的会在结果到达时清理落盘文件）；
+   * 就绪的从待发列表去掉，若它是输入区上传产生的副本（`owned`），同时删除磁盘文件。
+   * 被已发送 / 待重试消息引用的附件由后端引用检查保留。
+   */
   const remove = useCallback(
     (id: string) => {
+      const item = itemsRef.current.find((candidate) => candidate.id === id);
+      const path = item?.attachment?.path;
+      if (projectId && path && item?.attachment?.owned) {
+        void deleteAttachment(projectId, path).catch((err) =>
+          console.warn("[attachments] 删除未发送附件失败：", err),
+        );
+      }
       sources.current.delete(id);
       revokePreview(id);
-      setItems((prev) => prev.filter((item) => item.id !== id));
+      setItems((prev) => prev.filter((candidate) => candidate.id !== id));
     },
-    [revokePreview],
+    [projectId, revokePreview],
   );
+
+  /**
+   * 把已保存的附件放回托盘（编辑排队消息时使用）：直接作为就绪项加入，
+   * 不重新上传，保留原有顺序并追加在现有待发项之后。
+   */
+  const restore = useCallback((attachments: ChatAttachment[]) => {
+    if (attachments.length === 0) return;
+    setItems((prev) => {
+      const existing = new Set(prev.map((item) => item.attachment?.path).filter(Boolean));
+      const added: StagedAttachment[] = [];
+      for (const attachment of attachments) {
+        if (existing.has(attachment.path)) continue;
+        seq.current += 1;
+        added.push({
+          id: `att-${seq.current}`,
+          name: attachment.name,
+          kind: attachment.kind,
+          size: attachment.size,
+          order: seq.current,
+          state: "ready",
+          attachment,
+        });
+      }
+      return added.length > 0 ? [...prev, ...added] : prev;
+    });
+  }, []);
 
   /** 发送时取走全部就绪的附件（按挑选顺序），并从托盘里移除它们 */
   const consume = useCallback((): ChatAttachment[] => {
@@ -255,7 +382,33 @@ export function useAttachments(projectId: string | null) {
   const readyCount = items.filter((item) => item.state === "ready").length;
   const pendingCount = items.filter((item) => item.state === "pending").length;
 
-  return { items, addPaths, addFiles, retry, remove, consume, uploading, readyCount, pendingCount, uploadPending };
+  return { items, addPaths, addDropPaths, addFiles, restore, retry, remove, consume, uploading, readyCount, pendingCount, uploadPending };
+}
+
+/**
+ * 异步剪贴板兜底（C-34）：部分 WebView 的 paste 事件拿不到 `clipboardData.files`，
+ * 此时用 `navigator.clipboard.read()` 读取图片项并包装成 File。
+ */
+export async function readClipboardImageFiles(): Promise<File[]> {
+  if (!navigator.clipboard?.read) return [];
+  try {
+    const items = await navigator.clipboard.read();
+    const files: File[] = [];
+    const stamp = Date.now();
+    for (const item of items) {
+      const imageType = item.types.find((type) => type.startsWith("image/"));
+      if (!imageType) continue;
+      const blob = await item.getType(imageType);
+      const extension = imageType.split("/")[1]?.replace("jpeg", "jpg") || "png";
+      files.push(
+        new File([blob], `clipboard-screenshot-${stamp}-${files.length}.${extension}`, { type: imageType }),
+      );
+    }
+    return files;
+  } catch (err) {
+    console.warn("[attachments] 读取异步剪贴板失败：", err);
+    return [];
+  }
 }
 
 /**

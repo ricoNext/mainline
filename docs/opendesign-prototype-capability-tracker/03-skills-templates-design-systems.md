@@ -90,6 +90,10 @@
 ## 设计系统（design-systems）
 
 - [ ] `PG-113` 设计系统包契约（细化 `PG-05`）
+  - Mainline 现状（部分实现）：`design_systems` 表（迁移 009/010）与 `design_systems.rs` 提供
+    设计系统项目记录、创建/更新/审计命令；生成的包要求 `DESIGN.md`、`README.md`、`SKILL.md`、
+    `colors_and_type.css`、`preview/*.html`、`ui_kits/app/`、`source_examples/`、`assets/`、`fonts/`、
+    `context/`；尚未实现 OpenDesign 的 `manifest.json` / `_schema` / 151 个内置包目录扫描。
   - OpenDesign：`design-systems/README.md`；`docs/design-systems.md`；
     `design-systems/_schema/`
   - 要点：内置目录共 151 个设计系统包；每个包的最小形态为
@@ -100,13 +104,23 @@
     仍兼容只有 `DESIGN.md` 的旧包；每次 `/api/design-systems` 请求重新扫描目录。
 
 - [ ] `PG-114` 设计系统富文件
+  - Mainline 现状（部分实现）：运行时读取 `USAGE.md`、完整 `DESIGN.md`、`tokens.css`（或
+    `colors_and_type.css`）、`ui_kits/app/components/` 组件清单、`components.html` 或
+    `ui_kits/app/index.html` fixture 与 `preview/`/`source_examples/`/`context/`/`assets/`/`fonts/`/`build/`
+    富文件索引；包审计覆盖 preview 清单、assets/fonts 保留与绑定、source_examples 等。
+    `design-tokens.json`、`tailwind-v4.css`、`source/` token 报告未实现。
   - OpenDesign：`design-systems/README.md`；`docs/design-systems.md`「Rich package files」
   - 要点：包可声明 `USAGE.md`（读取顺序与使用指南）、`components.html`
     （独立组件样例）、`components.manifest.json`（组件 / token 索引）、
     `design-tokens.json`、`tailwind-v4.css`、`assets/`、`fonts/`、`preview/`、
     `source/`（导入证据与 token 报告）；这些是运行时输入，不是占位结构。
 
-- [ ] `PG-115` 设计系统提示词注入顺序
+- [x] `PG-115` 设计系统提示词注入顺序
+  - Mainline 现状（已完成）：`daemon/prompts.rs` 在 Task Profile 之后、Craft 之前按
+    USAGE.md → 完整 DESIGN.md → import mode（normalized / hybrid / verbatim）→ tokens.css
+    原文（要求 `:root` 原样粘贴、不得自行发明 token、`:root` 外禁止 raw hex）→ 组件清单 →
+    fixture → 富文件按需索引 注入；当前模板/技能正文由工作区 `.mainline/templates` 读取。
+    `web-clone` 跳过整个设计系统块。
   - OpenDesign：`docs/skills-protocol.md`「5. The DESIGN.md as skill context」
   - 要点：启用设计系统的模板 / 技能按固定顺序把包材料组合进系统提示词：
     ① 包内 `USAGE.md`（或默认使用契约）→ ② 完整 `DESIGN.md` 正文 →
@@ -117,6 +131,9 @@
     也不通过 `{{ design_system }}` 变量替换；缺失富文件保持旧包兼容。
 
 - [ ] `PG-116` 设计系统选择与灵感多选
+  - Mainline 现状（部分实现）：项目可绑定单个 `designSystemId`（文件面板项目菜单 → 绑定弹窗），
+    绑定持久化在项目 metadata 并在后续轮次保持；尚未实现灵感设计系统多选、默认设计系统与
+    媒体入口强制清空。
   - OpenDesign：`NewProjectPanel.tsx`「DesignSystemPicker」；
     `buildDesignSystemCreateSelection`；`apps/web/src/components/DesignSystemPicker.tsx`
   - 要点：新建面板支持主设计系统 + 多个灵感设计系统
@@ -129,6 +146,10 @@
 ## Craft 通用工艺知识（craft）
 
 - [ ] `PG-117` Craft 知识库（第四个资源轴）
+  - Mainline 现状（部分实现）：已内置 6 条 Craft 规则（typography、color、anti-ai-slop、
+    state-coverage、accessibility-baseline、animation-discipline），位于 `daemon/prompts.rs`；
+    其余 OpenDesign craft 文件（typography-hierarchy、form-validation、laws-of-ux、rtl-and-bidi 等）
+    尚未移植。
   - OpenDesign：`craft/README.md`、`craft/`（11 个规则文件）
   - 要点：与品牌无关的通用工艺规则：`typography`、`typography-hierarchy`、
     `typography-hierarchy-editorial`、`color`、`animation-discipline`、
@@ -138,6 +159,9 @@
     `var(--accent)` 每屏最多两次、`#6366f1` 是 AI 默认味）。
 
 - [ ] `PG-118` Craft 引用与注入机制
+  - Mainline 现状（部分实现）：普通原型在系统提示词中注入 6 条 Craft 规则，`web-clone` 运行
+    跳过 Craft 并改用 `web-clone.md` 保真档案；尚未实现按 `od.craft.requires` 选择性注入或
+    设计系统增删引用。
   - OpenDesign：`apps/daemon/src/craft.ts`；`craft/README.md`；
     `docs/skills-protocol.md`「5.5 Craft references」
   - 要点：技能 / 模板 / 设计系统通过 `od.craft.requires` 显式列出所需章节，
@@ -162,6 +186,9 @@
 ## 品牌、参考与示例
 
 - [ ] `PG-120` 品牌与参考资产流程
+  - Mainline 现状（部分实现）：提示词已加入参考证据优先、从 theme/tokens/CSS/字体声明提取
+    真实值、`brand-spec.md` 工作流与本地代码/截图/附件参考规则；设计系统证据采集会保留
+    assets/fonts/build/source_examples；尚未实现 brand-extract 技能与 BrandPickerModal。
   - OpenDesign：`skills/brand-extract`、`skills/brand-guidelines`、
     `skills/reference-design-contract`、`skills/design-brief`、
     `skills/design-consultation`；`apps/daemon/src/brands/`；

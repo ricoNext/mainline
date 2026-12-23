@@ -33,3 +33,15 @@
 - 2026-12-21：总览更新：新增模块文件索引、更新 Mainline 现状对照
   （原型模式临时指令、首次发送才建项目、预览仍为 mock）、补充建议实现顺序
   与待确认事项。
+- 2026-12-23：对齐 OpenDesign 的关联项目/本地代码、网站复刻与设计系统证据链：
+  - 提示词：核心提示词新增参考资源探索与视觉对齐规则；`general-orchestration.md` 增加
+    Brand & Visual Direction 与 `brand-spec.md` 工作流；任务档案与两套模板 SKILL 改为有参考
+    证据先映射真实值、无证据再自选；新增 `prompts/prototype/web-clone.md` 保真复刻档案。
+  - 网站复刻：`metadata.intent = web-clone` 时跳过通用 Craft 与设计系统规则，改为注入
+    `web-clone` 任务档案；前端新增「网站复刻」胶囊与原型元数据切换，缺少来源时阻止发送。
+  - 设计系统：`design_systems.rs` 与迁移 009/010 实现本地代码证据采集（64/120 文件上限、
+    大小限制、快照、资产/字体/组件示例物化、`context/source-context.md`）、创建提示词、
+    包审计（必需文件/最小篇幅/preview 清单/ui_kits/证据/资产字体/规则同步）与项目绑定；
+    原型提示词按固定顺序注入设计系统，`web-clone` 跳过。
+  - 标记 `PG-05`、`PG-91`、`PG-115` 为完成；`PG-113`、`PG-114`、`PG-116`、`PG-117`、
+    `PG-118`、`PG-120` 记录 Mainline 现状与剩余差距。

@@ -4,10 +4,13 @@ import type {
   AgentChannel,
   ChatAttachment,
   ChatMessage,
+  ChatMessageFeedback,
   ChatMode,
   Device,
+  LinkedDirContext,
   ProjectKind,
   ProjectMetadata,
+  ReferenceProject,
 } from "../types";
 import { pinPlan, settleNarration } from "../narration";
 import { hasQuestionFormContent } from "../questionForm";
@@ -27,6 +30,8 @@ export interface ProjectRecord {
   mode: ChatMode;
   /** 本地工作目录（后端校验后的真实路径） */
   linkedDirs: string[];
+  /** 工作目录的来源上下文（project / local-code + label） */
+  linkedDirContexts: LinkedDirContext[];
   /** 是否有进行中的回合（后端按 LiveRuns 计算） */
   running: boolean;
   /** 原型项目元数据 */
@@ -43,6 +48,8 @@ export interface ProjectPatch {
   device?: Device;
   /** 整组替换工作目录；后端会校验，失败时返回错误信息 */
   linkedDirs?: string[];
+  /** 整组替换关联目录上下文（项目引用 / 本地代码）；后端会校验并同步 linkedDirs */
+  linkedDirContexts?: LinkedDirContext[];
   /** 整组替换原型项目元数据 */
   metadata?: ProjectMetadata;
 }
@@ -64,6 +71,8 @@ type StoredEvent =
 
 /** daemon `open_chat` 返回的单条消息（Rust `HistoryMessage` 的镜像） */
 interface StoredMessage {
+  /** 对话内序号：保存反馈 / 重试发送失败的用户消息时使用 */
+  seq: number;
   role: ChatMessage["role"];
   /** assistant 消息所属的 agent；user 消息为 null */
   agent: AgentChannel | null;
@@ -74,6 +83,11 @@ interface StoredMessage {
   createdAt: number;
   /** 用户消息随附的附件；助手消息与没有附件的消息为空数组 */
   attachments?: ChatAttachment[] | null;
+  /** 用户消息在启动回合前发送失败（C-45） */
+  sendFailed?: boolean;
+  sendError?: string | null;
+  /** 助手回复的赞 / 踩反馈（C-19） */
+  feedback?: ChatMessageFeedback | null;
 }
 
 export interface ChatResponse {
@@ -94,6 +108,8 @@ export interface ChatOptions {
   effort?: string;
   /** 重试上一轮失败的回合：沿用已记录的用户消息，不再重复写入 */
   retry?: boolean;
+  /** 重试发送失败的用户消息（C-45）：清掉失败标记并沿用该条用户消息的序号 */
+  retryFailedSeq?: number | null;
   /** 随消息发送的附件（已复制进工作目录，按用户选择的顺序排列） */
   attachments?: ChatAttachment[];
   /** 发送模式：不传或 `chat` 为普通对话，`prototype` 走原型生成 */
@@ -122,6 +138,7 @@ export async function chat(
     model: options.model,
     effort: options.effort,
     retry: options.retry,
+    retryFailedSeq: options.retryFailedSeq ?? null,
     attachments: options.attachments ?? [],
     mode: options.mode ?? "chat",
     instructions: options.instructions ?? "",
@@ -129,9 +146,21 @@ export async function chat(
   });
 }
 
-/** 把磁盘上的文件复制进项目工作目录，返回附件（选择器与拖拽） */
-export function importAttachmentPaths(projectId: string, paths: string[]): Promise<ChatAttachment[]> {
-  return invoke<ChatAttachment[]>("import_attachment_paths", { projectId, paths });
+/** 拖拽路径中属于文件夹的项：先询问后端，避免把文件夹当附件导入（C-33） */
+export function attachmentPathDirectories(paths: string[]): Promise<string[]> {
+  return invoke<string[]>("attachment_path_directories", { paths });
+}
+
+/**
+ * 把磁盘上的文件复制进项目工作目录，返回附件（选择器与拖拽）。
+ * `dir` 为相对工作目录的子目录（C-43，文件面板上传到当前文件夹）；缺省写入根目录。
+ */
+export function importAttachmentPaths(
+  projectId: string,
+  paths: string[],
+  dir?: string | null,
+): Promise<ChatAttachment[]> {
+  return invoke<ChatAttachment[]>("import_attachment_paths", { projectId, paths, dir: dir ?? null });
 }
 
 /**
@@ -158,9 +187,52 @@ export function attachmentWorkspaceDir(projectId: string): Promise<string> {
   return dir;
 }
 
+/** 记录一条在启动回合前发送失败的用户消息（C-45），返回消息序号；重试再次失败时传 `seq` 更新原因 */
+export function recordFailedSend(
+  projectId: string,
+  message: string,
+  error: string,
+  attachments: ChatAttachment[] = [],
+  seq?: number | null,
+): Promise<number> {
+  return invoke<number>("record_failed_send", {
+    projectId,
+    message,
+    error,
+    attachments,
+    seq: seq ?? null,
+  });
+}
+
+/** 保存或清除助手回复完成行的反馈（C-19） */
+export function setMessageFeedback(
+  projectId: string,
+  seq: number,
+  feedback: ChatMessageFeedback | null,
+): Promise<void> {
+  return invoke<void>("set_message_feedback", { projectId, seq, feedback });
+}
+
+/** 输入区移除未发送附件时清理磁盘文件（C-46）；已被消息引用的由后端保留并返回 false */
+export function deleteAttachment(projectId: string, path: string): Promise<boolean> {
+  return invoke<boolean>("delete_attachment", { projectId, path });
+}
+
 /** 停止某个项目正在运行的 agent；返回是否确实有正在运行的任务 */
 export function stopChat(projectId: string): Promise<boolean> {
   return invoke<boolean>("stop_chat", { projectId });
+}
+
+/**
+ * 运行中追加指令（C-13）：把一条用户消息写进正在运行的 CLI stdin，不中断当前回合。
+ * 返回是否已送达；`false` 表示当前没有可写入的运行中 stdin（由调用方回退到停止后重发）。
+ */
+export function steerChat(
+  projectId: string,
+  message: string,
+  attachments: ChatAttachment[] = [],
+): Promise<boolean> {
+  return invoke<boolean>("steer_chat", { projectId, message, attachments });
 }
 
 /** 读取全部项目（按创建时间倒序） */
@@ -174,13 +246,32 @@ export function createProject(
   mode: ChatMode = "chat",
   linkedDirs: string[] = [],
   metadata: ProjectMetadata = {},
+  linkedDirContexts: LinkedDirContext[] = [],
 ): Promise<ProjectRecord> {
-  return invoke<ProjectRecord>("create_project", { name, mode, linkedDirs, metadata });
+  return invoke<ProjectRecord>("create_project", {
+    name,
+    mode,
+    linkedDirs,
+    metadata,
+    linkedDirContexts,
+  });
 }
 
 /** 校验并规范化工作目录；新建项目前用于即时反馈非法目录 */
 export function validateLinkedDirs(dirs: string[]): Promise<string[]> {
   return invoke<string[]>("validate_linked_dirs", { dirs });
+}
+
+/** 校验并规范化带来源的关联目录上下文（引用项目 / 本地代码） */
+export function validateLinkedContexts(contexts: LinkedDirContext[]): Promise<LinkedDirContext[]> {
+  return invoke<LinkedDirContext[]>("validate_linked_contexts", { contexts });
+}
+
+/** 列出可引用的其它项目及其真实工作目录（物化托管目录、隐藏失效目录、排除当前项目） */
+export function listReferenceProjects(currentProjectId?: string | null): Promise<ReferenceProject[]> {
+  return invoke<ReferenceProject[]>("list_reference_projects", {
+    currentProjectId: currentProjectId ?? null,
+  });
 }
 
 /** 更新项目的部分字段，`updatedAt` 由后端刷新 */
@@ -203,9 +294,40 @@ export function listRecentLinkedDirs(): Promise<string[]> {
   return invoke<string[]>("list_recent_linked_dirs");
 }
 
-/** 用户消息的附件（没有附件时不带这个字段） */
-function attachmentsOf(row: StoredMessage): { attachments?: ChatAttachment[] } {
-  return row.attachments && row.attachments.length > 0 ? { attachments: row.attachments } : {};
+/** 用户消息的附加字段：附件、发送失败状态与序号（没有时不带） */
+function userFieldsOf(row: StoredMessage): {
+  attachments?: ChatAttachment[];
+  seq?: number;
+  localId?: string;
+  sendFailed?: boolean;
+  sendError?: string;
+} {
+  return {
+    ...(row.attachments && row.attachments.length > 0 ? { attachments: row.attachments } : {}),
+    ...(typeof row.seq === "number" ? { seq: row.seq, localId: `user-${row.seq}` } : {}),
+    ...(row.sendFailed ? { sendFailed: true, ...(row.sendError ? { sendError: row.sendError } : {}) } : {}),
+  };
+}
+
+/** 助手回复的附加字段：序号与反馈（反馈只挂在最终的回复气泡上，由调用方挑选） */
+function assistantMetaOf(row: StoredMessage): { seq?: number; feedback?: ChatMessageFeedback } {
+  return {
+    ...(typeof row.seq === "number" ? { seq: row.seq } : {}),
+    ...(row.feedback ? { feedback: row.feedback } : {}),
+  };
+}
+
+/** 是否是可展示完成行的最终助手回复（与 MessageList.isFinalReply 的口径一致） */
+function isFinalReplyMessage(message: ChatMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    !message.tool &&
+    message.thinking === undefined &&
+    !message.error &&
+    message.phase === undefined &&
+    !message.narration &&
+    message.text.trim().length > 0
+  );
 }
 
 /**
@@ -216,8 +338,12 @@ function attachmentsOf(row: StoredMessage): { attachments?: ChatAttachment[] } {
 function toChatMessages(row: StoredMessage): ChatMessage[] {
   const events = row.events;
   if (!events || row.role !== "assistant" || !events.some((event) => event.type !== "text")) {
-    return [{ role: row.role, text: row.content, ...attachmentsOf(row) }];
+    if (row.role === "user") {
+      return [{ role: "user", text: row.content, createdAt: row.createdAt, ...userFieldsOf(row) }];
+    }
+    return [{ role: "assistant", text: row.content, createdAt: row.createdAt, ...assistantMetaOf(row) }];
   }
+  const { seq, feedback } = assistantMetaOf(row);
   const messages: ChatMessage[] = [];
   // 完成标记之前的文字是过程叙述（收进执行壳），之后的是结论；与实时显示的规则一致
   let doneSeen = false;
@@ -229,6 +355,7 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
         messages.push({
           role: "assistant",
           text: event.text,
+          createdAt: row.createdAt,
           // 澄清问题表单是给用户填的可见内容，即使出现在完成标记之前也不收进执行壳
           narration: !doneSeen && !hasQuestionFormContent(event.text),
         });
@@ -238,7 +365,7 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
     } else if (event.type === "phase") {
       // 规划轮结束：把规划结论固定为 plan 气泡，插入生产轮分隔，并重置完成标记状态
       messages.splice(0, messages.length, ...pinPlan(messages));
-      messages.push({ role: "assistant", text: "", phase: event.phase });
+      messages.push({ role: "assistant", text: "", phase: event.phase, createdAt: row.createdAt });
       doneSeen = false;
     } else if (event.type === "error") {
       // 失败记录：错误卡片位于本轮过程之后，可以重试
@@ -251,6 +378,7 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
           role: "assistant",
           text: "",
           thinking: event.text,
+          createdAt: row.createdAt,
           startedAt: event.startedAt,
           updatedAt: event.updatedAt,
         });
@@ -260,6 +388,7 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
         role: "assistant",
         text: "",
         tool: createToolCall(event.id, event.name, event.input),
+        createdAt: row.createdAt,
         startedAt: event.startedAt,
       });
     } else {
@@ -283,11 +412,18 @@ function toChatMessages(row: StoredMessage): ChatMessage[] {
   }
   // 失败的回合不做结论提升：过程保持原样，错误卡片接在其后（与实时显示一致）
   if (failed !== null) {
-    messages.push({ role: "assistant", text: "", error: { message: failed, retryable: true } });
+    messages.push({ role: "assistant", text: "", createdAt: row.createdAt, error: { message: failed, retryable: true } });
     return messages;
   }
   // 没有完成标记：与实时一样，最后一个过程消息之后的文字是结论
-  return doneSeen ? messages : settleNarration(messages);
+  const settled = doneSeen ? messages : settleNarration(messages);
+  // 序号属于整条回复记录；反馈挂在最终的回复气泡上（完成行所在的那条）
+  for (const message of settled) {
+    if (seq !== undefined) message.seq = seq;
+  }
+  const final = [...settled].reverse().find(isFinalReplyMessage);
+  if (final && feedback) final.feedback = feedback;
+  return settled;
 }
 
 /** 读取某个项目对话的全部已保存消息（按时间顺序） */
@@ -320,7 +456,15 @@ function toChatMessageList(rows: StoredMessage[], live: boolean): ChatMessage[] 
     const reply = rows[index + 1];
     if (reply?.role !== "assistant") {
       return index === liveUser
-        ? [{ role: "user", text: row.content, startedAt: row.createdAt, ...attachmentsOf(row) }]
+        ? [
+            {
+              role: "user",
+              text: row.content,
+              createdAt: row.createdAt,
+              startedAt: row.createdAt,
+              ...userFieldsOf(row),
+            },
+          ]
         : toChatMessages(row);
     }
     // 回合被停止：壳头显示「已停止」，结束时刻即停止时刻（与实时一致）
@@ -329,7 +473,8 @@ function toChatMessageList(rows: StoredMessage[], live: boolean): ChatMessage[] 
       {
         role: "user",
         text: row.content,
-        ...attachmentsOf(row),
+        ...userFieldsOf(row),
+        createdAt: row.createdAt,
         startedAt: row.createdAt,
         updatedAt: reply.createdAt,
         ...(stopped ? { stopped: true } : {}),
@@ -573,4 +718,123 @@ export function prototypeLint(projectId: string): Promise<ArtifactLintReport | n
 /** 读取某个渠道可选的模型与推理强度（daemon 实时读取本机 CLI，失败时回退内置列表） */
 export function agentCatalog(agent: AgentChannel): Promise<AgentCatalog> {
   return invoke<AgentCatalog>("agent_catalog", { agent });
+}
+
+// ───────────────────────── 设计系统（Phase 4） ─────────────────────────
+
+export type DesignSystemStatus = "draft" | "published";
+export type DesignSystemImportMode = "normalized" | "hybrid" | "verbatim";
+
+/** 设计系统项目记录（Rust `DesignSystemRecord` 镜像） */
+export interface DesignSystemRecord {
+  id: string;
+  projectId: string;
+  name: string;
+  status: DesignSystemStatus;
+  importMode: DesignSystemImportMode;
+  company?: string | null;
+  notes?: string | null;
+  sourceUrls: string[];
+  githubUrls: string[];
+  figmaUrls: string[];
+  codeFolders: string[];
+  assetFiles: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 创建设计系统入参（对齐 OpenDesign 创建页字段） */
+export interface DesignSystemInput {
+  projectId: string;
+  name?: string | null;
+  company?: string | null;
+  notes?: string | null;
+  sourceUrls?: string[];
+  githubUrls?: string[];
+  figmaUrls?: string[];
+  codeFolders?: string[];
+  assetFiles?: string[];
+  importMode?: DesignSystemImportMode;
+}
+
+export interface DesignSystemPatch {
+  name?: string;
+  status?: DesignSystemStatus;
+  importMode?: DesignSystemImportMode;
+  company?: string;
+  notes?: string;
+  sourceUrls?: string[];
+  githubUrls?: string[];
+  figmaUrls?: string[];
+  codeFolders?: string[];
+  assetFiles?: string[];
+}
+
+export interface EvidenceCollectionReport {
+  sourcePath: string;
+  sourceName: string;
+  evidencePath: string;
+  snapshotCount: number;
+  materializedFiles: string[];
+  warnings: string[];
+}
+
+export interface DesignSystemCreationResult {
+  system: DesignSystemRecord;
+  creationPrompt: string;
+  evidence: EvidenceCollectionReport[];
+  manifestPath: string;
+}
+
+export interface DesignSystemAuditIssue {
+  severity: "error" | "warning";
+  code: string;
+  message: string;
+  path?: string | null;
+}
+
+export interface DesignSystemAudit {
+  ok: boolean;
+  projectPath: string;
+  filesInspected: number;
+  errors: DesignSystemAuditIssue[];
+  warnings: DesignSystemAuditIssue[];
+}
+
+export function listDesignSystems(): Promise<DesignSystemRecord[]> {
+  return invoke<DesignSystemRecord[]>("list_design_systems");
+}
+
+export function getDesignSystem(id: string): Promise<DesignSystemRecord | null> {
+  return invoke<DesignSystemRecord | null>("get_design_system", { id });
+}
+
+/** 只采集本地代码证据（写 context/local-code/ 与快照）；创建设计系统时也会自动执行 */
+export function collectLocalDesignEvidence(
+  projectId: string,
+  folders: string[],
+  maxFiles?: number,
+): Promise<EvidenceCollectionReport[]> {
+  return invoke<EvidenceCollectionReport[]>("collect_local_design_evidence", {
+    projectId,
+    folders,
+    maxFiles: maxFiles ?? null,
+  });
+}
+
+export function createDesignSystem(input: DesignSystemInput): Promise<DesignSystemCreationResult> {
+  return invoke<DesignSystemCreationResult>("create_design_system", { input });
+}
+
+export function updateDesignSystem(id: string, patch: DesignSystemPatch): Promise<DesignSystemRecord> {
+  return invoke<DesignSystemRecord>("update_design_system", { id, patch });
+}
+
+export function deleteDesignSystem(id: string): Promise<void> {
+  return invoke<void>("delete_design_system", { id });
+}
+
+/** 生成后包审计：必需文件、最小篇幅、preview 清单、ui_kits、证据/资产/字体、规则同步 */
+export function auditDesignSystem(id: string): Promise<DesignSystemAudit> {
+  return invoke<DesignSystemAudit>("audit_design_system", { id });
 }

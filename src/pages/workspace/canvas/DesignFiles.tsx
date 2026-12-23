@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PrototypeFile } from "../../../daemon/api";
-import { pickWorkingDirectory } from "../../../daemon/dialog";
+import { pickAttachmentPaths, pickWorkingDirectory } from "../../../daemon/dialog";
 import { Icon } from "../../../icons";
 import {
   CATEGORY_LABEL,
@@ -25,8 +25,18 @@ interface DesignFilesProps {
   onRename: (from: string, to: string) => Promise<void>;
   onDelete: (path: string) => Promise<void>;
   onCreateDesignSystem: () => Promise<void> | void;
+  /** 为当前项目绑定 / 解绑设计系统 */
+  onBindDesignSystem?: () => Promise<void> | void;
+  /** 当前项目绑定的设计系统名称（未绑定为 null） */
+  designSystemName?: string | null;
   onDuplicateProject: () => Promise<void> | void;
   onChangeBaseDir: (baseDir: string | null) => Promise<void> | void;
+  /** 上传文件到当前目录（C-43）：folder 是面包屑所在子目录，空串表示项目根目录 */
+  onUpload?: (folder: string, paths: string[]) => Promise<void>;
+  /** 把文件加入当前对话输入区的待发送上下文（C-40） */
+  onAddContext?: (file: PrototypeFile) => void;
+  /** 页面级提示（上传选择失败等） */
+  notify?: (message: string) => void;
 }
 
 interface EditingState {
@@ -100,10 +110,16 @@ export function DesignFiles({
   onRename,
   onDelete,
   onCreateDesignSystem,
+  onBindDesignSystem,
+  designSystemName,
   onDuplicateProject,
   onChangeBaseDir,
+  onUpload,
+  onAddContext,
+  notify,
 }: DesignFilesProps) {
   const [folder, setFolder] = useState("");
+  const [uploading, setUploading] = useState(false);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -235,6 +251,26 @@ export function DesignFiles({
     void run(() => onRename(editing.target, value));
   };
 
+  const uploadFiles = async () => {
+    if (!onUpload || uploading) return;
+    let paths: string[] = [];
+    try {
+      paths = await pickAttachmentPaths();
+    } catch (err) {
+      notify?.(`选择文件失败：${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    if (paths.length === 0) return;
+    setUploading(true);
+    try {
+      await onUpload(folder, paths);
+    } catch (err) {
+      notify?.(`上传文件失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const deleteFile = (file: PrototypeFile) => {
     if (file.relativePath === entryFile) return;
     if (confirmDelete !== file.relativePath) {
@@ -258,6 +294,20 @@ export function DesignFiles({
             : "opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100"
         }`}
       >
+        {onAddContext ? (
+          <button
+            type="button"
+            aria-label={`将 ${file.relativePath} 添加到对话上下文`}
+            title="添加到对话上下文"
+            onClick={(event) => {
+              event.stopPropagation();
+              onAddContext(file);
+            }}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border-0 bg-transparent text-fg2 hover:bg-surface-warm hover:text-fg"
+          >
+            <Icon name="chat" size={13} />
+          </button>
+        ) : null}
         <button
           type="button"
           aria-label={`重命名 ${file.relativePath}`}
@@ -420,6 +470,20 @@ export function DesignFiles({
           </div>
         </div>
         <div className="flex flex-none items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+          {onAddContext ? (
+            <button
+              type="button"
+              aria-label={`将 ${file.relativePath} 添加到对话上下文`}
+              title="添加到对话上下文"
+              onClick={(event) => {
+                event.stopPropagation();
+                onAddContext(file);
+              }}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border-0 bg-transparent text-fg2 hover:bg-white hover:text-fg"
+            >
+              <Icon name="chat" size={13} />
+            </button>
+          ) : null}
           <button
             type="button"
             aria-label={`打开 ${file.relativePath}`}
@@ -537,6 +601,20 @@ export function DesignFiles({
             </span>
           ))}
         </nav>
+        {onUpload ? (
+          <button
+            type="button"
+            data-testid="design-files-upload"
+            aria-label={folder ? `上传文件到 ${folder}` : "上传文件到项目根目录"}
+            title={folder ? `上传文件到 ${folder}` : "上传文件到项目根目录"}
+            disabled={uploading}
+            onClick={() => void uploadFiles()}
+            className="inline-flex h-8 flex-none items-center gap-1.5 rounded-lg border border-border-soft bg-white px-2.5 text-xs font-medium text-fg2 transition-colors hover:bg-surface-warm hover:text-fg disabled:opacity-50"
+          >
+            <Icon name={uploading ? "refresh" : "upload"} size={14} className={uploading ? "animate-spin" : ""} />
+            <span>{uploading ? "上传中…" : "上传"}</span>
+          </button>
+        ) : null}
         <div ref={projectMenuRef} className="relative flex-none">
           <button
             type="button"
@@ -555,6 +633,22 @@ export function DesignFiles({
               aria-label="项目更多操作"
               className="absolute right-0 top-[calc(100%+6px)] z-50 w-[240px] rounded-xl border border-border bg-white p-1.5 shadow-raised"
             >
+              <button
+                type="button"
+                role="menuitem"
+                disabled={projectActionBusy}
+                onClick={() => {
+                  setProjectMenuOpen(false);
+                  void onBindDesignSystem?.();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left text-[13px] text-fg hover:bg-surface-warm disabled:opacity-40"
+                data-testid="design-files-bind-design-system"
+              >
+                <Icon name="cube" size={15} />
+                <span className="min-w-0 truncate">
+                  {designSystemName ? `更换设计系统（${designSystemName}）` : "绑定设计系统…"}
+                </span>
+              </button>
               <button
                 type="button"
                 role="menuitem"
@@ -645,9 +739,20 @@ export function DesignFiles({
               <Icon name="folder" size={22} />
             </span>
             <div>
-              <p className="m-0 text-sm font-semibold text-fg">还没有原型文件</p>
-              <p className="m-0 mt-1 text-xs text-muted">原型生成后，文件会显示在这里。</p>
+              <p className="m-0 text-sm font-semibold text-fg">还没有文件</p>
+              <p className="m-0 mt-1 text-xs text-muted">上传文件到项目目录，或在对话中生成文件。</p>
             </div>
+            {onUpload ? (
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => void uploadFiles()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-soft bg-white px-3 text-xs font-medium text-fg transition-colors hover:bg-surface-warm disabled:opacity-50"
+              >
+                <Icon name={uploading ? "refresh" : "upload"} size={14} className={uploading ? "animate-spin" : ""} />
+                <span>{uploading ? "上传中…" : "上传文件"}</span>
+              </button>
+            ) : null}
           </div>
         ) : (
           <>

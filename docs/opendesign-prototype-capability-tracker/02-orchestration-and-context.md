@@ -61,12 +61,17 @@
     只对真正未解决的关键问题再问；未回答的问题排除自动续轮；
     不要求用户确认一个已可执行的计划。
 
-- [ ] `PG-91` 既有产物优先探测为基线
+- [x] `PG-91` 既有产物优先探测为基线
   - OpenDesign：`general-orchestration.md`「Drafting the Task Profile」
   - 要点：产物已存在时先探测其技术形态、生产路线与既有设计语言
     （色板、字体、间距、组件与图标风格）作为 Design Spec 基线；
     不可探测的维度视为缺失（询问、标为假设或回退基线默认），
     不在未确认的默认假设上继续。
+  - Mainline 现状（已完成，提示词层）：`core-system-prompt.md` 新增 `## Explore provided resources`，
+    要求先读取 active design system、`Active workspace context` 中的关联项目/本地代码、
+    附件/截图/参考 URL 与既有产物；`general-orchestration.md` 新增 `### Lock the Brand and Visual Direction`
+    与 `### Drafting the Design Spec` 衔接，明确从 CSS/theme/tokens/字体声明提取真实值、
+    写 `brand-spec.md`、证据不足时声明假设；`prototype/task-profile.md` 增加参考证据与视觉对齐规则。
 
 - [ ] `PG-92` 计划增量更新
   - OpenDesign：`general-orchestration.md`「Drafting the Task Profile」

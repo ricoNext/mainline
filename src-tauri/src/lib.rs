@@ -1,6 +1,7 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 mod app_icon;
 mod daemon;
+mod design_systems;
 mod linked_dirs;
 mod projects;
 mod storage;
@@ -28,12 +29,17 @@ pub fn run() {
             greet,
             daemon::health,
             daemon::chat,
+            daemon::steer_chat,
+            daemon::record_failed_send,
+            daemon::set_message_feedback,
             daemon::agent_catalog,
             daemon::open_chat,
             daemon::stop_chat,
             daemon::attachments::import_attachment_paths,
             daemon::attachments::import_attachment_bytes,
+            daemon::attachments::delete_attachment,
             daemon::attachments::attachment_workspace_dir,
+            daemon::attachments::attachment_path_directories,
             daemon::prototype::prototype_project,
             daemon::prototype::prototype_source,
             daemon::prototype::prototype_lint,
@@ -50,10 +56,19 @@ pub fn run() {
             projects::list_projects,
             projects::create_project,
             projects::validate_linked_dirs,
+            projects::validate_linked_contexts,
+            projects::list_reference_projects,
             projects::update_project,
             projects::duplicate_project,
             projects::delete_project,
             projects::list_recent_linked_dirs,
+            design_systems::list_design_systems,
+            design_systems::get_design_system,
+            design_systems::collect_local_design_evidence,
+            design_systems::create_design_system,
+            design_systems::update_design_system,
+            design_systems::delete_design_system,
+            design_systems::audit_design_system,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

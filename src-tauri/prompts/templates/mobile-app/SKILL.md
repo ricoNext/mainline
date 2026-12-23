@@ -38,7 +38,7 @@ mobile-app/
 
 1. **Read `assets/template.html`** end-to-end through the `<style>` block. The Dynamic Island, status bar SVG icons, home indicator, side rails, and tab bar are all already drawn in HTML/SVG — do not re-implement them inline on each screen.
 2. **Read `references/layouts.md`** so you know which 6 archetypes exist.
-3. **Decide the visual direction from the request and conversation.** No design-system file is provided: choose a palette and type personality that fit the app, and map them to the six `:root` variables in the seed.
+3. **Decide the visual direction from the request, conversation, and reference evidence.** If reference evidence exists — a linked project, linked local code, brand guidelines, screenshots, attachments, an existing artifact, or a design system — extract its real palette, font stacks, and layout posture first and map them into the six `:root` variables of the seed. Never guess colors or fonts, and let reference evidence outrank the seed defaults. Only when no reference evidence or design system is provided, choose a palette and type personality that fit the app, set them on the six `:root` variables, and state the choice in one sentence. Do not introduce new tokens.
 
 ### Step 1 — Copy the seed
 

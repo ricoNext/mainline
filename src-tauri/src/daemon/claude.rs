@@ -1,18 +1,77 @@
 //! Claude Code 兼容 CLI 的流式调用：
 //! 拉起本机 CLI（`claude` / `codebuddy` 等，stdio 走 Claude Code 的 stream-json 协议），
 //! 逐帧翻译成 `AgentEvent` 实时回调出去，结束后返回完整文本与产物路径。
+//! stdin 保持打开到本轮 `result` 帧，运行中追加的引导消息可直接写入同一个 CLI 进程（C-13）。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use tokio::process::{ChildStdin, Command};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
 use super::events::{AgentEvent, RunResult};
 use super::sessions::SessionPlan;
+
+/// 正在运行的 CLI 子进程的 stdin 槽位：运行期间由 `run_stream` 放入 stdin，
+/// 收到本轮 `result` 或取消时取出并关闭（C-13 运行中引导也通过它写入）。
+pub type SharedStdin = Arc<AsyncMutex<Option<ChildStdin>>>;
+
+pub fn shared_stdin() -> SharedStdin {
+    Arc::new(AsyncMutex::new(None))
+}
+
+/// 一条用户消息的 stream-json 输入帧（与初始消息及 OpenDesign 的
+/// `encodeStreamJsonUserMessage` 保持一致）。
+pub fn encode_user_message(message: &str) -> String {
+    let user_line = serde_json::json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": message }],
+        },
+    });
+    format!("{user_line}\n")
+}
+
+async fn write_stdin_text(stdin: &mut ChildStdin, text: &str) -> Result<(), String> {
+    stdin
+        .write_all(text.as_bytes())
+        .await
+        .map_err(|err| format!("写入 CLI stdin 失败：{err}"))?;
+    stdin
+        .flush()
+        .await
+        .map_err(|err| format!("刷新 CLI stdin 失败：{err}"))?;
+    Ok(())
+}
+
+/// 把一条引导消息写进正在运行的 CLI stdin（C-13）。
+/// 返回是否写入成功；stdin 已关闭或写入失败时返回 `false`，由调用方回退到排队发送。
+pub async fn steer_stdin(slot: &SharedStdin, message: &str) -> bool {
+    let mut guard = slot.lock().await;
+    let Some(stdin) = guard.as_mut() else {
+        return false;
+    };
+    match write_stdin_text(stdin, &encode_user_message(message)).await {
+        Ok(()) => true,
+        Err(err) => {
+            eprintln!("[mainline-daemon] 引导消息写入失败：{err}");
+            *guard = None;
+            false
+        }
+    }
+}
+
+/// 关闭当前轮的 stdin（收到 result 或取消时调用），让 CLI 在完成这一轮后退出。
+pub async fn close_stdin(slot: &SharedStdin) {
+    let mut guard = slot.lock().await;
+    let _ = guard.take();
+}
 
 pub fn claude_bin() -> String {
     std::env::var("CLAUDE_BIN")
@@ -59,6 +118,7 @@ pub fn build_args(session: &SessionPlan, extra_args: &[String], system_prompt: &
 /// - 每解析出一帧就通过 `emit` 回调（text_delta / thinking_delta / tool_use / tool_result / result）
 /// - 同时把 text_delta 累加成完整文本，连同本轮产物路径一起返回
 /// - `cancel` 被取消时立即杀掉 CLI 进程组，返回已生成的部分内容（`cancelled = true`）
+#[allow(clippy::too_many_arguments)]
 pub async fn run_stream<F>(
     bin: &str,
     message: &str,
@@ -66,6 +126,7 @@ pub async fn run_stream<F>(
     session: &SessionPlan,
     extra_args: &[String],
     system_prompt: &str,
+    stdin_slot: &SharedStdin,
     emit: &F,
     cancel: &CancellationToken,
 ) -> Result<RunResult, String>
@@ -95,7 +156,7 @@ where
         label: "running".to_string(),
     });
 
-    let mut stdin = child
+    let stdin = child
         .stdin
         .take()
         .ok_or_else(|| "无法获取 CLI 的 stdin".to_string())?;
@@ -108,20 +169,20 @@ where
         .take()
         .ok_or_else(|| "无法获取 CLI 的 stderr".to_string())?;
 
-    // 用户消息：一行 JSON 写进 stdin；单轮写完即关，CLI 跑完会自行退出
-    let user_line = serde_json::json!({
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": [{ "type": "text", "text": message }],
-        },
-    });
-    stdin
-        .write_all(format!("{user_line}\n").as_bytes())
-        .await
-        .map_err(|err| format!("写入 CLI stdin 失败：{err}"))?;
-    let _ = stdin.flush().await;
-    drop(stdin);
+    // 用户消息写入 stdin 后保持打开：本轮运行中还可以追加引导消息（C-13）；
+    // 收到 `result` 帧后调用 `close_stdin`，CLI 完成本轮后即可退出。
+    {
+        let mut guard = stdin_slot.lock().await;
+        *guard = Some(stdin);
+        let write = match guard.as_mut() {
+            Some(stdin) => write_stdin_text(stdin, &encode_user_message(message)).await,
+            None => Err("无法获取 CLI 的 stdin".to_string()),
+        };
+        if let Err(err) = write {
+            let _ = guard.take();
+            return Err(err);
+        }
+    }
 
     // stderr 后台读掉（既防止管道写满死锁，也留下最后几行用于报错）
     let stderr_task = tokio::spawn(async move {
@@ -154,7 +215,13 @@ where
                 cancelled = true;
                 break;
             }
-            line = lines.next_line() => line.map_err(|err| format!("读取 CLI 输出失败：{err}"))?,
+            line = lines.next_line() => match line {
+                Ok(line) => line,
+                Err(err) => {
+                    close_stdin(stdin_slot).await;
+                    return Err(format!("读取 CLI 输出失败：{err}"));
+                }
+            },
         };
         let Some(line) = next_line else { break };
         let line = line.trim();
@@ -271,6 +338,8 @@ where
                         .to_string();
                     result_error = Some(detail);
                 }
+                // 本轮结束：不再接受引导消息，关闭 stdin 让 CLI 退出
+                close_stdin(stdin_slot).await;
             }
             _ => {}
         }
@@ -278,10 +347,11 @@ where
 
     if cancelled {
         // 用户停止：终止整个进程组（含 CLI 启动的子进程），保留已生成的部分内容。
-        // stderr 任务不等待，避免被遗留的子进程占住管道导致卡住。
+        // 先杀掉进程再关 stdin，避免正好有人在写 stdin 时卡在锁上。
         kill_process_group(pid);
         let _ = child.start_kill();
         let _ = child.wait().await;
+        close_stdin(stdin_slot).await;
         drop(stderr_task);
         let after = snapshot(cwd);
         return Ok(RunResult {
@@ -293,6 +363,8 @@ where
         });
     }
 
+    // 没有收到 result（EOF）时也确保 stdin 关闭，避免子进程等待输入而卡住
+    close_stdin(stdin_slot).await;
     let status = child
         .wait()
         .await
@@ -461,7 +533,8 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_m
         let events: Mutex<Vec<AgentEvent>> = Mutex::new(Vec::new());
 
         let plan = SessionPlan::New("11111111-2222-3333-4444-555555555555".into());
-        let result = run_stream(script.to_str().unwrap(), "打个招呼", &dir, &plan, &[], "test-system-prompt", &|ev| {
+        let stdin_slot = shared_stdin();
+        let result = run_stream(script.to_str().unwrap(), "打个招呼", &dir, &plan, &[], "test-system-prompt", &stdin_slot, &|ev| {
             events.lock().unwrap().push(ev);
         }, &CancellationToken::new())
         .await
@@ -507,6 +580,7 @@ sleep 30
         let token = CancellationToken::new();
         let plan = SessionPlan::New("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into());
         let started = std::time::Instant::now();
+        let stdin_slot = shared_stdin();
         let result = run_stream(
             script.to_str().unwrap(),
             "hi",
@@ -514,6 +588,7 @@ sleep 30
             &plan,
             &[],
             crate::daemon::chat_protocol::SYSTEM_PROMPT,
+            &stdin_slot,
             &|ev| {
                 if matches!(ev, AgentEvent::TextDelta { .. }) {
                     token.cancel();
@@ -534,6 +609,88 @@ sleep 30
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn encodes_user_message_as_stream_json_line() {
+        let line = encode_user_message("改一下方向");
+        assert!(line.ends_with('\n'));
+        let frame: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(frame["type"], "user");
+        assert_eq!(frame["message"]["role"], "user");
+        assert_eq!(frame["message"]["content"][0]["type"], "text");
+        assert_eq!(frame["message"]["content"][0]["text"], "改一下方向");
+    }
+
+    #[tokio::test]
+    async fn steering_writes_to_same_cli_stdin_before_result() {
+        let dir = std::env::temp_dir().join(format!("mainline-claude-steer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 假 CLI：先输出「开始」，等待第二行 stdin（运行中引导），收到后输出「已引导」再结束本轮。
+        let script = dir.join("steer-claude.sh");
+        let body = r#"#!/usr/bin/env bash
+IFS= read -r _first || true
+printf '%s
+' '{"type":"system","subtype":"init","session_id":"s-steer"}'
+printf '%s
+' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"开始"}}}'
+IFS= read -r second || true
+if printf '%s' "$second" | grep -q "改用方案B"; then
+  printf '%s
+' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"已引导"}}}'
+fi
+printf '%s
+' '{"type":"result","subtype":"success","is_error":false,"duration_ms":5}'
+"#;
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let slot = shared_stdin();
+        let slot_in_task = slot.clone();
+        let events = std::sync::Arc::new(Mutex::new(Vec::<AgentEvent>::new()));
+        let events_in_task = events.clone();
+        let script_path = script.to_string_lossy().to_string();
+        let dir_in_task = dir.clone();
+        let handle = tokio::spawn(async move {
+            let plan = SessionPlan::New("bbbbbbbb-cccc-dddd-eeee-ffffffffffff".into());
+            run_stream(
+                &script_path,
+                "开始做",
+                &dir_in_task,
+                &plan,
+                &[],
+                crate::daemon::chat_protocol::SYSTEM_PROMPT,
+                &slot_in_task,
+                &|ev| events_in_task.lock().unwrap().push(ev),
+                &CancellationToken::new(),
+            )
+            .await
+        });
+
+        // 等假 CLI 输出第一段文字，确认进程已经启动并保持 stdin 打开
+        let mut ready = false;
+        for _ in 0..100 {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::TextDelta { delta } if delta == "开始"))
+            {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(ready, "假 CLI 没有输出第一段文字");
+        assert!(steer_stdin(&slot, "改用方案B").await);
+
+        let result = handle.await.unwrap().unwrap();
+        assert_eq!(result.content, "开始已引导");
+        assert_eq!(result.session_id.as_deref(), Some("s-steer"));
+        // 本轮 result 之后 stdin 已关闭，晚到的引导不应再写入
+        assert!(!steer_stdin(&slot, "晚了").await);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn reports_missing_binary() {
         let dir = std::env::temp_dir();
@@ -545,6 +702,7 @@ sleep 30
             &plan,
             &[],
             crate::daemon::chat_protocol::SYSTEM_PROMPT,
+            &shared_stdin(),
             &|_| {},
             &CancellationToken::new(),
         )

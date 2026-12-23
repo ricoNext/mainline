@@ -10,7 +10,8 @@ export function isProcessMessage(message: ChatMessage): boolean {
  * 执行壳的计时与结束时刻都从最近的起点算起。
  */
 export function isTurnAnchor(message: ChatMessage): boolean {
-  return message.role === "user" || message.error !== undefined;
+  // 运行中引导的用户消息（C-13）沿用原回合的计时与过程归属，不另起回合
+  return (message.role === "user" && !message.steer) || message.error !== undefined;
 }
 
 /**

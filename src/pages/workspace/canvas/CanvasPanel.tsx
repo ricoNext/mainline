@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { prototypeFileDelete, prototypeFileRename } from "../../../daemon/api";
-import type { CanvasMode, ChatMessage, Device, Prefs, Project } from "../../../types";
+import { importAttachmentPaths, prototypeFileDelete, prototypeFileRename } from "../../../daemon/api";
+import type { DesignSystemRecord, PrototypeFile } from "../../../daemon/api";
+import { contextAttachmentFor, stageContextAttachment } from "../../../hooks/useAttachments";
+import type { CanvasMode, ChatAttachment, ChatMessage, Device, Prefs, Project } from "../../../types";
 import { CanvasFrame } from "./CanvasFrame";
 import { CanvasFileActions, CanvasToolbar } from "./CanvasToolbar";
 import { DesignFiles } from "./DesignFiles";
@@ -10,6 +12,14 @@ import { usePrototypeProject, type PrototypeArtifactInfo } from "./PrototypeView
 import { VersionHistoryPanel } from "./VersionHistoryPanel";
 import { DESIGN_FILES_TAB, WorkspaceTabs } from "./WorkspaceTabs";
 import { runSteps, turnInProduction, turnStartedAt, writtenThisTurn } from "./prototypeRun";
+
+export interface OpenFileRequest {
+  projectId: string;
+  /** 要打开的文件相对路径（消息附件卡点击，C-37） */
+  path: string;
+  /** 每次请求递增，允许重复打开同一个已关闭的标签 */
+  nonce: number;
+}
 
 interface CanvasPanelProps {
   project: Project | null;
@@ -27,10 +37,18 @@ interface CanvasPanelProps {
   prototypeFlow: boolean;
   /** 基于当前项目创建设计系统 */
   onCreateDesignSystem?: (projectId: string) => Promise<void> | void;
+  /** 设计系统列表：项目菜单展示当前绑定名称与绑定弹窗 */
+  designSystems?: DesignSystemRecord[];
+  /** 为当前项目绑定 / 解绑设计系统 */
+  onBindDesignSystem?: (projectId: string) => Promise<void> | void;
   /** 复制当前项目 */
   onDuplicateProject?: (projectId: string) => Promise<void> | void;
   /** 切换项目主目录 baseDir */
   onChangeBaseDir?: (projectId: string, baseDir: string | null) => Promise<void> | void;
+  /** 当前标签对应的打开文件变化（C-40：作为下一条消息的自动上下文） */
+  onActiveFileChange?: (projectId: string, file: ChatAttachment | null) => void;
+  /** 来自消息附件卡的打开文件请求（C-37） */
+  openFileRequest?: OpenFileRequest | null;
 }
 
 const WORKSPACE_TABS_PREFIX = "mainline.workspaceTabs.";
@@ -69,9 +87,13 @@ export function CanvasPanel({
   running,
   messages,
   prototypeFlow,
+  designSystems,
   onCreateDesignSystem,
+  onBindDesignSystem,
   onDuplicateProject,
   onChangeBaseDir,
+  onActiveFileChange,
+  openFileRequest,
 }: CanvasPanelProps) {
   const [mode, setMode] = useState<CanvasMode>("preview");
   const [exportOpen, setExportOpen] = useState(false);
@@ -95,6 +117,8 @@ export function CanvasPanel({
   activeTabRef.current = activeTab;
 
   const projectId = current?.id ?? null;
+  const projectMode = current?.mode;
+  const isPrototype = current?.mode === "prototype";
   const baseDir = current?.metadata?.baseDir ?? null;
   const revision = artifactRevision + refreshCount;
   const info = usePrototypeProject(
@@ -165,12 +189,24 @@ export function CanvasPanel({
         if (active !== DESIGN_FILES_TAB && !open.includes(active)) open.unshift(active);
         setOpenFiles(open);
         setActiveTab(active);
-      } else if (entryPath) {
-        setOpenFiles([entryPath]);
-        setActiveTab(entryPath);
       } else {
-        setOpenFiles([]);
-        setActiveTab(DESIGN_FILES_TAB);
+        // 上传后打开的标签可能先于文件列表更新：保留其中仍存在的路径
+        const existingOpen = openFilesRef.current.filter(exists);
+        const activeCandidate = activeTabRef.current;
+        if (existingOpen.length > 0) {
+          setOpenFiles(existingOpen);
+          setActiveTab(
+            activeCandidate !== DESIGN_FILES_TAB && existingOpen.includes(activeCandidate)
+              ? activeCandidate
+              : existingOpen[existingOpen.length - 1],
+          );
+        } else if (projectMode === "prototype" && entryPath) {
+          setOpenFiles([entryPath]);
+          setActiveTab(entryPath);
+        } else {
+          setOpenFiles([]);
+          setActiveTab(DESIGN_FILES_TAB);
+        }
       }
       return;
     }
@@ -189,7 +225,7 @@ export function CanvasPanel({
     }
     // filesKey 只在文件路径集合变化时更新；files 通过当前闭包读取
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, info, filesKey, entry?.relativePath]);
+  }, [projectId, info, filesKey, entry?.relativePath, projectMode]);
 
   // 保存当前项目的标签状态
   useEffect(() => {
@@ -228,14 +264,52 @@ export function CanvasPanel({
   const steps = useMemo(() => runSteps(messages), [messages]);
   const startedAt = useMemo(() => turnStartedAt(messages), [messages]);
   const production = useMemo(() => turnInProduction(messages), [messages]);
-  const phase = prototypeFlow && !production ? "planning" : "production";
-  // 本轮写出的原型文件才进入构建预览；上一轮留下的旧页面不抢画布
+  const phase = isPrototype && prototypeFlow && !production ? "planning" : "production";
+  // 本轮写出的原型文件才进入构建预览；上一轮留下的旧页面不抢画布。
+  // 普通对话项目只把工作区当文件查看器，不进入原型构建预览。
   const written =
-    running && artifact != null && writtenThisTurn(artifact.mtimeMs, startedAt);
-  const buildingPreview = written && !buildingDismissed;
+    isPrototype && running && artifact != null && writtenThisTurn(artifact.mtimeMs, startedAt);
+  const buildingPreview = isPrototype && written && !buildingDismissed;
   const building = buildingPreview && mode === "preview";
 
-  const showCanvas = current !== null && current.mode === "prototype";
+  const showCanvas = current !== null;
+
+  // 当前打开的文件自动作为对话上下文（C-40）；只随当前项目活动标签变化
+  const activeContext = useMemo(() => {
+    if (!activeFile) return null;
+    const isImage = activeFile.kind === "image" || activeFile.mime.startsWith("image/");
+    return contextAttachmentFor(activeFile.relativePath, {
+      name: activeFile.name,
+      kind: isImage ? "image" : "file",
+      size: activeFile.size,
+    });
+  }, [activeFile?.relativePath, activeFile?.name, activeFile?.kind, activeFile?.mime, activeFile?.size]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    onActiveFileChange?.(projectId, activeContext);
+    return () => onActiveFileChange?.(projectId, null);
+  }, [projectId, activeContext, onActiveFileChange]);
+
+  // 附件卡点击打开文件（C-37）：等首次文件列表加载后定位，失败时提示
+  const handledOpenRef = useRef<{ projectId: string; nonce: number } | null>(null);
+  useEffect(() => {
+    const request = openFileRequest;
+    if (!request || !projectId || request.projectId !== projectId) return;
+    const handled = handledOpenRef.current;
+    if (handled && handled.projectId === request.projectId && handled.nonce === request.nonce) return;
+    if (info === undefined) return;
+    handledOpenRef.current = { projectId: request.projectId, nonce: request.nonce };
+    const target = files.find((file) => file.relativePath === request.path);
+    if (!target) {
+      notify(`未找到文件：${request.path}`);
+      return;
+    }
+    setOpenFiles((prev) => (prev.includes(request.path) ? prev : [...prev, request.path]));
+    setActiveTab(request.path);
+    // files 由 info 派生；filesKey 用来感知文件列表变化
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openFileRequest, projectId, info, filesKey, notify]);
 
   useEffect(() => {
     if (running) setBuildingDismissed(false);
@@ -359,6 +433,36 @@ export function CanvasPanel({
     }, "删除文件失败");
   };
 
+  // 文件面板上传到当前所在目录（C-43）：保存后刷新列表并打开最后上传的文件
+  const handleUploadFiles = async (folder: string, paths: string[]) => {
+    if (!current || paths.length === 0) return;
+    const uploadProjectId = current.id;
+    await withFilesError(async () => {
+      const uploaded = await importAttachmentPaths(uploadProjectId, paths, folder || undefined);
+      setRefreshCount((count) => count + 1);
+      const last = uploaded[uploaded.length - 1];
+      if (last) {
+        setOpenFiles((prev) => (prev.includes(last.path) ? prev : [...prev, last.path]));
+        setActiveTab(last.path);
+      }
+      if (uploaded.length > 0) {
+        notify(`已上传 ${uploaded.length} 个文件${folder ? ` 到 ${folder}` : ""}`);
+      }
+    }, "上传文件失败");
+  };
+
+  const handleAddContext = (file: PrototypeFile) => {
+    if (!current) return;
+    const isImage = file.kind === "image" || file.mime.startsWith("image/");
+    const attachment = contextAttachmentFor(file.relativePath, {
+      name: file.name,
+      kind: isImage ? "image" : "file",
+      size: file.size,
+    });
+    stageContextAttachment({ ...attachment, projectId: current.id });
+    notify(`已添加 ${file.name} 到对话上下文`);
+  };
+
   const showDesignFiles =
     files.length > 0 && (activeTab === DESIGN_FILES_TAB || activeFile === null);
   const activeIsHtml = activeFile?.kind === "html";
@@ -427,7 +531,12 @@ export function CanvasPanel({
                   onOpen={handleOpenFile}
                   onRename={handleRenameFile}
                   onDelete={handleDeleteFile}
+                  onUpload={handleUploadFiles}
+                  onAddContext={handleAddContext}
+                  notify={notify}
                   onCreateDesignSystem={() => onCreateDesignSystem?.(current.id)}
+                  onBindDesignSystem={() => onBindDesignSystem?.(current.id)}
+                  designSystemName={designSystems?.find((system) => system.id === current.metadata?.designSystemId)?.name ?? null}
                   onDuplicateProject={() => onDuplicateProject?.(current.id)}
                   onChangeBaseDir={(next) => onChangeBaseDir?.(current.id, next)}
                 />
@@ -448,6 +557,36 @@ export function CanvasPanel({
                   />
                 </>
               )}
+            </>
+          ) : !isPrototype ? (
+            <>
+              <WorkspaceTabs
+                files={[]}
+                openFiles={[]}
+                activeTab={DESIGN_FILES_TAB}
+                onSelectTab={() => undefined}
+                onCloseTab={() => undefined}
+                onOpenFile={() => undefined}
+                onReorderTabs={() => undefined}
+              />
+              <DesignFiles
+                projectId={current.id}
+                baseDir={baseDir}
+                files={[]}
+                openFiles={[]}
+                entryFile={null}
+                onOpen={() => undefined}
+                onRename={async () => undefined}
+                onDelete={async () => undefined}
+                onUpload={handleUploadFiles}
+                onAddContext={handleAddContext}
+                notify={notify}
+                onCreateDesignSystem={() => onCreateDesignSystem?.(current.id)}
+                onBindDesignSystem={() => onBindDesignSystem?.(current.id)}
+                designSystemName={designSystems?.find((system) => system.id === current.metadata?.designSystemId)?.name ?? null}
+                onDuplicateProject={() => onDuplicateProject?.(current.id)}
+                onChangeBaseDir={(next) => onChangeBaseDir?.(current.id, next)}
+              />
             </>
           ) : (
             <>

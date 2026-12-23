@@ -58,6 +58,7 @@ pub async fn run_stream<F>(
     session: &SessionPlan,
     extra_args: &[String],
     system_prompt: &str,
+    stdin_slot: &super::claude::SharedStdin,
     emit: &F,
     cancel: &CancellationToken,
 ) -> Result<RunResult, String>
@@ -65,5 +66,16 @@ where
     F: Fn(AgentEvent) + Send + Sync,
 {
     let bin = codebuddy_bin();
-    super::claude::run_stream(&bin, message, cwd, session, extra_args, system_prompt, emit, cancel).await
+    super::claude::run_stream(
+        &bin,
+        message,
+        cwd,
+        session,
+        extra_args,
+        system_prompt,
+        stdin_slot,
+        emit,
+        cancel,
+    )
+    .await
 }

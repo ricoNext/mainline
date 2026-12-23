@@ -8,8 +8,178 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 /// 最近使用的工作目录最多保留的条数（与 OpenDesign 的 `RECENT_LINKED_DIRS_MAX` 一致）
 pub const RECENT_MAX: usize = 5;
+
+/// 工作目录来源类型：引用其它项目，或关联本地代码目录
+pub const KIND_PROJECT: &str = "project";
+pub const KIND_LOCAL_CODE: &str = "local-code";
+
+/// 带来源语义的工作目录上下文（持久化在 `linked_dir_contexts_json`）。
+/// `linked_dirs` / `linked_dirs_json` 继续作为路径列表保留，`--add-dir` 仍按它挂载。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedDirContext {
+    /// canonical 后的绝对路径
+    pub dir: String,
+    /// `project`（引用其它项目）或 `local-code`（关联本地代码）
+    #[serde(default)]
+    pub kind: String,
+    /// 展示名称：项目名或文件夹名
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// kind 为 project 时的来源项目 ID
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_project_id: Option<String>,
+}
+
+/// 路径最后一段，作为默认 label
+pub fn folder_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| path.to_string())
+}
+
+/// 校验并规范化整组上下文：任一目录或 kind 无效即整组失败。
+/// 保持首次出现的顺序并按 canonical 路径去重；label 为空时回落到文件夹名。
+pub fn normalize_contexts(contexts: &[LinkedDirContext]) -> Result<Vec<LinkedDirContext>, String> {
+    if contexts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let raw_dirs: Vec<String> = contexts.iter().map(|ctx| ctx.dir.clone()).collect();
+    // 复用目录校验：必须绝对、存在、是目录、非系统目录，并返回 canonical 路径
+    validate(&raw_dirs)?;
+    let mut out: Vec<LinkedDirContext> = Vec::new();
+    for ctx in contexts {
+        let trimmed = ctx.dir.trim();
+        let real = std::fs::canonicalize(trimmed)
+            .map_err(|_| format!("目录不存在或无法访问：{trimmed}"))?;
+        let dir = real.to_string_lossy().to_string();
+        if out.iter().any(|item| item.dir == dir) {
+            continue;
+        }
+        let kind = match ctx.kind.trim().to_ascii_lowercase().as_str() {
+            "" | KIND_LOCAL_CODE => KIND_LOCAL_CODE.to_string(),
+            KIND_PROJECT => KIND_PROJECT.to_string(),
+            other => {
+                return Err(format!(
+                    "不支持的关联目录类型：{other}（可选：project、local-code）"
+                ));
+            }
+        };
+        let label = ctx
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| folder_name(&dir));
+        let source_project_id = ctx
+            .source_project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        out.push(LinkedDirContext {
+            dir,
+            kind,
+            label: Some(label),
+            source_project_id,
+        });
+    }
+    Ok(out)
+}
+
+/// 旧数据（只有 `linkedDirs` 路径列表）的兜底上下文：按 `local-code` 处理。
+pub fn contexts_from_dirs(dirs: &[String]) -> Vec<LinkedDirContext> {
+    dirs.iter()
+        .map(|dir| LinkedDirContext {
+            dir: dir.clone(),
+            kind: KIND_LOCAL_CODE.to_string(),
+            label: Some(folder_name(dir)),
+            source_project_id: None,
+        })
+        .collect()
+}
+
+/// 上下文对应的路径列表（保持顺序、去重）
+pub fn dirs_from_contexts(contexts: &[LinkedDirContext]) -> Vec<String> {
+    let mut dirs = Vec::with_capacity(contexts.len());
+    for ctx in contexts {
+        if !dirs.contains(&ctx.dir) {
+            dirs.push(ctx.dir.clone());
+        }
+    }
+    dirs
+}
+
+/// 每轮 `## Active workspace context` 块（对齐 OpenDesign 的 run context 语义）。
+/// 只放在用户消息前，不进入稳定 system prompt，避免破坏缓存。
+pub fn context_prompt_hint(contexts: &[LinkedDirContext]) -> String {
+    if contexts.is_empty() {
+        return String::new();
+    }
+    let mut lines = vec![
+        "## Active workspace context".to_string(),
+        String::new(),
+        "The user linked these workspace sources as context. Use them as the default target for \
+         phrases like \"the referenced code\", \"this project\", or \"that folder\" unless the user says otherwise. \
+         Use project-relative paths when reading or editing project files, and treat absolute local paths as \
+         reference context unless explicitly asked to edit them."
+            .to_string(),
+        String::new(),
+    ];
+    for (index, ctx) in contexts.iter().enumerate() {
+        let label = ctx
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| folder_name(&ctx.dir));
+        let kind = if ctx.kind == KIND_PROJECT { KIND_PROJECT } else { KIND_LOCAL_CODE };
+        lines.push(format!("{}. {kind}: {label} (`{}`)", index + 1, ctx.dir));
+    }
+    let has_project = contexts.iter().any(|ctx| ctx.kind == KIND_PROJECT);
+    let has_local = contexts.iter().any(|ctx| ctx.kind != KIND_PROJECT);
+    if has_project {
+        lines.push(
+            "- Referenced projects: use the absolute path as a read-only reference project when present. \
+             Search and read relevant files before applying ideas to the current project; do not edit the \
+             referenced project unless the user explicitly asks."
+                .to_string(),
+        );
+    }
+    if has_local {
+        lines.push(
+            "- Local code folders: use the absolute path as read-only implementation context. Inspect files \
+             under that folder when useful, align with its conventions, and make edits only in the active \
+             project unless the user explicitly asks otherwise."
+                .to_string(),
+        );
+    }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+/// 本轮实际附加到用户消息前的上下文块：先 `Active workspace context`，再保留
+/// `Linked code folders` 路径说明。两者都为空时返回空串。
+pub fn workspace_context_hint(contexts: &[LinkedDirContext], dirs: &[String]) -> String {
+    let context = context_prompt_hint(contexts);
+    let linked = prompt_hint(dirs);
+    if context.is_empty() {
+        linked
+    } else if linked.is_empty() {
+        format!("{context}\n")
+    } else {
+        format!("{context}{linked}")
+    }
+}
 
 #[cfg(windows)]
 const BLOCKED: &[&str] = &["C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)"];
@@ -156,5 +326,86 @@ mod tests {
             vec!["--add-dir", "/a", "--add-dir", "/b"]
         );
         assert!(add_dir_args(&[]).is_empty());
+    }
+
+    #[test]
+    fn normalize_contexts_keeps_kind_label_and_canonical_path() {
+        let dir = temp_dir("ctx");
+        let other = temp_dir("ctx2");
+        let input = vec![
+            LinkedDirContext {
+                dir: format!(" {} ", dir.display()),
+                kind: "project".to_string(),
+                label: Some("  参考项目  ".to_string()),
+                source_project_id: Some("p1".to_string()),
+            },
+            LinkedDirContext {
+                dir: format!(" {} ", dir.display()),
+                kind: "local-code".to_string(),
+                label: Some("重复".to_string()),
+                source_project_id: None,
+            },
+        ];
+        let contexts = normalize_contexts(&input).unwrap();
+        assert_eq!(contexts.len(), 1);
+        assert_eq!(contexts[0].kind, "project");
+        assert_eq!(contexts[0].label.as_deref(), Some("参考项目"));
+        assert_eq!(contexts[0].source_project_id.as_deref(), Some("p1"));
+
+        let fallback = normalize_contexts(&[LinkedDirContext {
+            dir: other.display().to_string(),
+            kind: "".to_string(),
+            label: None,
+            source_project_id: None,
+        }])
+        .unwrap();
+        assert_eq!(fallback[0].kind, "local-code");
+        assert_eq!(fallback[0].label.as_deref(), Some(super::folder_name(&fallback[0].dir).as_str()));
+
+        assert!(normalize_contexts(&[LinkedDirContext {
+            dir: dir.display().to_string(),
+            kind: "unknown".to_string(),
+            label: None,
+            source_project_id: None,
+        }])
+        .unwrap_err()
+        .contains("类型"));
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&other).ok();
+    }
+
+    #[test]
+    fn context_hint_lists_both_kinds_with_read_only_semantics() {
+        let contexts = vec![
+            LinkedDirContext {
+                dir: "/tmp/ref-project".to_string(),
+                kind: "project".to_string(),
+                label: Some("Shop".to_string()),
+                source_project_id: Some("p1".to_string()),
+            },
+            LinkedDirContext {
+                dir: "/tmp/local-code".to_string(),
+                kind: "local-code".to_string(),
+                label: Some("web".to_string()),
+                source_project_id: None,
+            },
+        ];
+        let hint = context_prompt_hint(&contexts);
+        assert!(hint.starts_with("## Active workspace context\n"));
+        assert!(hint.contains("1. project: Shop (`/tmp/ref-project`)"));
+        assert!(hint.contains("2. local-code: web (`/tmp/local-code`)"));
+        assert!(hint.contains("do not edit the referenced project"));
+        assert!(hint.contains("make edits only in the active project"));
+
+        let combined = workspace_context_hint(&contexts, &["/tmp/ref-project".to_string()]);
+        assert!(combined.contains("## Active workspace context"));
+        assert!(combined.contains("Linked code folders (read-only reference code the user wants you to see):"));
+        assert!(combined.contains("- `/tmp/ref-project`"));
+
+        // 旧数据只有路径时按 local-code 兜底
+        let legacy = contexts_from_dirs(&["/tmp/legacy".to_string()]);
+        assert_eq!(legacy[0].kind, "local-code");
+        assert_eq!(dirs_from_contexts(&legacy), vec!["/tmp/legacy"]);
     }
 }

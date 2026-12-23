@@ -16,10 +16,34 @@ export interface ProjectMetadata {
   includeLandingPage?: boolean;
   includeOsWidgets?: boolean;
   entryFile?: string;
-  intent?: string;
   fidelity?: string;
   /** 项目主目录（外部文件夹）；缺省时使用应用托管目录 */
   baseDir?: string;
+  /** 绑定的设计系统包 ID */
+  designSystemId?: string;
+}
+
+/** 关联目录来源：引用其它项目，或关联本地代码目录 */
+export type LinkedDirKind = "project" | "local-code";
+
+/** 带来源语义的关联目录上下文（对应 Rust `LinkedDirContext`） */
+export interface LinkedDirContext {
+  /** canonical 绝对路径 */
+  dir: string;
+  kind: LinkedDirKind;
+  /** 展示名称：项目名或文件夹名 */
+  label?: string;
+  /** kind 为 project 时的来源项目 ID */
+  sourceProjectId?: string;
+}
+
+/** 可被引用的其它项目及其真实工作目录 */
+export interface ReferenceProject {
+  id: string;
+  name: string;
+  dir: string;
+  kind: ProjectKind;
+  updatedAt: number;
 }
 
 export interface Project {
@@ -37,6 +61,8 @@ export interface Project {
   running?: boolean;
   /** 本地工作目录（绝对路径）：agent 经 `--add-dir` 读取，项目内所有对话共享 */
   linkedDirs: string[];
+  /** 与 linkedDirs 一一对应的来源上下文（project / local-code + label） */
+  linkedDirContexts: LinkedDirContext[];
   /** 原型项目元数据（平台目标、落地页、OS 小组件等） */
   metadata: ProjectMetadata;
 }
@@ -97,6 +123,60 @@ export interface ChatAttachment {
   size?: number | null;
   /** 用户挑选的顺序（从 0 开始） */
   order?: number | null;
+  /**
+   * 仅前端：输入区上传创建的副本（C-46）。未发送前从托盘移除时清理磁盘文件；
+   * 后端不持久化此字段，已发送/已入库的附件由后端引用检查保护。
+   */
+  owned?: boolean;
+}
+
+/** 从消息正文选中的引用（C-11）：发送时折成 Markdown 引用块放在消息正文前 */
+export interface ChatQuote {
+  id: string;
+  text: string;
+}
+
+/** 生成期间排队的下一条发送（C-12）：附件已保存在项目工作目录里 */
+export interface QueuedSend {
+  id: string;
+  text: string;
+  attachments: ChatAttachment[];
+  createdAt: number;
+}
+
+export type FeedbackRating = "positive" | "negative";
+
+export type FeedbackReasonCode =
+  | "matched_request"
+  | "strong_visual"
+  | "useful_structure"
+  | "easy_to_continue"
+  | "followed_design_system"
+  | "missed_request"
+  | "weak_visual"
+  | "could_not_run"
+  | "too_slow"
+  | "incomplete_output"
+  | "hard_to_use"
+  | "missed_design_system"
+  | "other";
+
+/** 助手回复完成行的反馈（C-19）：赞 / 踩与可选原因 */
+export interface ChatMessageFeedback {
+  rating: FeedbackRating;
+  reasonCodes?: FeedbackReasonCode[];
+  customReason?: string;
+  reasonsSubmittedAt?: number;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+/** 完成行上的一次反馈变更：`null` 表示取消赞 / 踩 */
+export interface ChatMessageFeedbackChange {
+  rating: FeedbackRating;
+  reasonCodes?: FeedbackReasonCode[];
+  customReason?: string;
+  reasonsSubmittedAt?: number;
 }
 
 export interface ChatMessage {
@@ -123,10 +203,26 @@ export interface ChatMessage {
    * 仅用于回合的起点（用户消息）：本轮被用户停止。执行壳头显示「已停止」，秒数定格在停止时刻。
    */
   stopped?: boolean;
+  /** 运行中追加的引导消息（C-13）：显示为用户气泡，但不作为新回合的计时起点 */
+  steer?: boolean;
+  /** 乐观插入的引导消息标识：delivered 失败时仅回滚这一条 */
+  steerId?: string;
+  /** 消息自身的创建/发送时刻：用户消息为发送时刻，助手消息为落库时刻（用于时间显示） */
+  createdAt?: number;
   /** 本消息开始出现的时刻（毫秒时间戳）；仅实时产生的消息有，历史消息没有 */
   startedAt?: number;
   /** 最近一次收到该消息相关事件的时刻（毫秒时间戳），用于计算执行过程的耗时 */
   updatedAt?: number;
+  /** 乐观插入消息的本地标识：用于回写发送失败状态与重试（C-45） */
+  localId?: string;
+  /** 启动回合前发送失败（C-45）：用户气泡保留、显示原因并常驻「重试」 */
+  sendFailed?: boolean;
+  /** 发送失败的原因（用户气泡下方红字） */
+  sendError?: string;
+  /** 数据库中的消息序号：历史还原与实时结束时用于保存反馈 / 重试失败发送 */
+  seq?: number;
+  /** 助手回复完成行的赞 / 踩反馈（C-19） */
+  feedback?: ChatMessageFeedback;
 }
 
 export interface HistoryItem {

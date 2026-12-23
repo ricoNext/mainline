@@ -1,10 +1,17 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { AgentPicker, type AgentControl } from "../../../components/AgentPicker";
 import { pickAttachmentPaths } from "../../../daemon/dialog";
-import { useAttachmentDrop, useAttachments } from "../../../hooks/useAttachments";
+import {
+  readClipboardImageFiles,
+  useContextAttachmentEvents,
+  useAttachmentDrop,
+  useAttachments,
+  withActiveFileContext,
+} from "../../../hooks/useAttachments";
 import { Icon } from "../../../icons";
-import type { ChatAttachment, ChatMode, ProjectMetadata } from "../../../types";
-import { AttachmentTray } from "./Attachments";
+import type { ChatAttachment, ChatMode } from "../../../types";
+import { ActiveFileChip, AttachmentTray } from "./Attachments";
+import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModeChip, ModePillRow } from "./ChatModeSwitch";
 import { WorkingDirPicker, type WorkingDirControl } from "./WorkingDirPicker";
 
@@ -60,9 +67,8 @@ interface WelcomeHomeProps {
   /** 发送模式（普通对话 / 原型），与项目对话输入区共用 */
   chatMode: ChatMode;
   onChatModeChange: (mode: ChatMode) => void;
-  /** 原型项目元数据（平台目标 / 落地页 / OS 小组件），新建原型时随首条消息保存 */
-  prototypeMetadata?: ProjectMetadata;
-  onPrototypeMetadataChange?: (metadata: ProjectMetadata) => void;
+  /** 文件查看器当前打开的文件（C-40）：自动作为下一条消息的上下文附件 */
+  activeFileContext?: ChatAttachment | null;
 }
 
 /**
@@ -79,17 +85,23 @@ export function WelcomeHome({
   notify,
   chatMode,
   onChatModeChange,
-  prototypeMetadata = {},
-  onPrototypeMetadataChange,
+  activeFileContext = null,
 }: WelcomeHomeProps) {
   const isNewProject = projectId === null;
   const [value, setValue] = useState(() => (isNewProject ? readDraft() : ""));
   const [sending, setSending] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const staging = useAttachments(projectId);
+  // 文件树「添加到对话上下文」按钮把文件放进当前输入区的托盘（C-40）
+  useContextAttachmentEvents(projectId, staging.restore);
   // 输入区本身是拖入的落点：只有落在它上面才接收，悬停时高亮
   const zoneRef = useRef<HTMLDivElement>(null);
-  const dragActive = useAttachmentDrop(zoneRef, staging.addPaths);
+  const dropPaths = (paths: string[]) => {
+    void staging.addDropPaths(paths).then((result) => {
+      if (result.directories > 0) notify("文件夹无法作为附件拖入，请改为选择其中的文件。");
+    });
+  };
+  const dragActive = useAttachmentDrop(zoneRef, dropPaths);
 
   // 尚无项目时持续保存文字草稿
   useEffect(() => {
@@ -105,19 +117,25 @@ export function WelcomeHome({
   }, [value]);
 
   // 附件还在上传时不能发送；发送中不允许重复提交
+  const hasActiveFile = !!activeFileContext?.path;
   const canSubmit =
     canSend &&
     !sending &&
     !staging.uploading &&
-    (value.trim().length > 0 || staging.readyCount > 0 || staging.pendingCount > 0);
+    (value.trim().length > 0 ||
+      staging.readyCount > 0 ||
+      staging.pendingCount > 0 ||
+      hasActiveFile);
 
   const submit = async () => {
     const text = value.trim();
     if (!canSubmit) return;
     setSending(true);
     try {
+      const consumed = staging.consume();
+      const sentAttachments = withActiveFileContext(consumed, activeFileContext);
       const accepted = projectId
-        ? await onSend(text, staging.consume())
+        ? await onSend(text, sentAttachments)
         : await onStartProject(
             text,
             staging.items.map((item) => item.name),
@@ -127,6 +145,8 @@ export function WelcomeHome({
       if (accepted) {
         setValue("");
         writeDraft("");
+      } else if (projectId && consumed.length > 0) {
+        staging.restore(consumed);
       }
     } finally {
       setSending(false);
@@ -141,12 +161,18 @@ export function WelcomeHome({
     }
   };
 
-  // 粘贴的图片没有磁盘路径：拦截后按字节保存为附件；纯文字照常粘贴
+  // 粘贴的图片没有磁盘路径：拦截后按字节保存为附件；纯文字照常粘贴。
+  // 同步 files 为空时退回异步剪贴板（C-34）。
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(e.clipboardData.files);
-    if (files.length === 0) return;
-    e.preventDefault();
-    staging.addFiles(files);
+    if (files.length > 0) {
+      e.preventDefault();
+      staging.addFiles(files);
+      return;
+    }
+    void readClipboardImageFiles().then((images) => {
+      if (images.length > 0) staging.addFiles(images);
+    });
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -156,22 +182,6 @@ export function WelcomeHome({
       e.preventDefault();
       void submit();
     }
-  };
-
-  const metadata = prototypeMetadata;
-  const targets = metadata.platformTargets ?? ["responsive"];
-  const selectedTargets = targets.filter((target) => target !== "responsive");
-  const updateMetadata = (patch: Partial<ProjectMetadata>) => {
-    onPrototypeMetadataChange?.({ ...metadata, ...patch });
-  };
-  const toggleTarget = (target: string) => {
-    const next = selectedTargets.includes(target)
-      ? selectedTargets.filter((item) => item !== target)
-      : [...selectedTargets, target];
-    updateMetadata({
-      platformTargets: next.length > 0 ? next : ["responsive"],
-      platform: next.length > 1 ? "multi-platform" : next.length === 1 ? next[0] : "responsive",
-    });
   };
 
   return (
@@ -190,9 +200,12 @@ export function WelcomeHome({
         data-drag-active={dragActive}
         className={`mt-8 w-[min(680px,100%)] rounded-2xl border border-border-soft bg-white shadow-[0_1px_2px_rgba(16,24,40,.04),0_2px_8px_rgba(16,24,40,.05)] transition-[border-color,box-shadow] duration-[180ms] ease-out focus-within:border-border focus-within:shadow-[0_2px_4px_rgba(16,24,40,.05),0_6px_18px_rgba(16,24,40,.08)] max-[760px]:mt-6 max-[560px]:rounded-[14px] ${dragActive ? "outline-2 outline-dashed outline-accent -outline-offset-4 bg-accent-soft" : ""}`}
       >
-        {staging.items.length > 0 && (
-          <div className="px-4 pt-4">
-            <AttachmentTray projectId={projectId} items={staging.items} onRemove={staging.remove} onRetry={staging.retry} />
+        {(staging.items.length > 0 || activeFileContext) && (
+          <div className="flex flex-col gap-2 px-4 pt-4">
+            {activeFileContext ? <ActiveFileChip path={activeFileContext.path} /> : null}
+            {staging.items.length > 0 && (
+              <AttachmentTray projectId={projectId} items={staging.items} onRemove={staging.remove} onRetry={staging.retry} />
+            )}
           </div>
         )}
         <label htmlFor="homeInput" className="absolute h-px w-px overflow-hidden [clip:rect(0_0_0_0)]">
@@ -214,15 +227,13 @@ export function WelcomeHome({
         />
 
         <div className="flex items-center gap-2 px-4 pb-3.5 pt-1.5">
-          <button
-            type="button"
-            className={homeIcoCls}
-            aria-label="添加附件"
-            title="添加附件"
-            onClick={attach}
-          >
-            <Icon name="plus" size={16} />
-          </button>
+          <ComposerPlusMenu
+            onAttachFiles={() => void attach()}
+            attachLoading={staging.uploading}
+            workingDir={workingDir}
+            notify={notify}
+            triggerClassName={homeIcoCls}
+          />
           <button
             type="button"
             className={homeIcoCls}
@@ -247,61 +258,6 @@ export function WelcomeHome({
             <Icon name="arrow-up" size={22} strokeWidth={2.4} />
           </button>
         </div>
-
-        {chatMode === "prototype" && onPrototypeMetadataChange ? (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-border-soft px-4 py-2.5 text-xs text-muted">
-            <span className="mr-0.5 font-semibold text-fg2">平台目标</span>
-            {[
-              { id: "desktop", label: "桌面端" },
-              { id: "mobile", label: "移动端" },
-              { id: "tablet", label: "平板" },
-            ].map((target) => {
-              const active = selectedTargets.includes(target.id);
-              return (
-                <button
-                  key={target.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => toggleTarget(target.id)}
-                  className={`rounded-full border px-2.5 py-1 font-medium transition-colors ${
-                    active
-                      ? "border-accent-border bg-accent-soft-2 text-fg"
-                      : "border-border-soft bg-surface-warm text-fg2 hover:border-border"
-                  }`}
-                >
-                  {target.label}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              aria-pressed={Boolean(metadata.includeLandingPage)}
-              onClick={() => updateMetadata({ includeLandingPage: !metadata.includeLandingPage })}
-              className={`rounded-full border px-2.5 py-1 font-medium transition-colors ${
-                metadata.includeLandingPage
-                  ? "border-accent-border bg-accent-soft-2 text-fg"
-                  : "border-border-soft bg-surface-warm text-fg2 hover:border-border"
-              }`}
-            >
-              落地页
-            </button>
-            <button
-              type="button"
-              aria-pressed={Boolean(metadata.includeOsWidgets)}
-              onClick={() => updateMetadata({ includeOsWidgets: !metadata.includeOsWidgets })}
-              className={`rounded-full border px-2.5 py-1 font-medium transition-colors ${
-                metadata.includeOsWidgets
-                  ? "border-accent-border bg-accent-soft-2 text-fg"
-                  : "border-border-soft bg-surface-warm text-fg2 hover:border-border"
-              }`}
-            >
-              OS 小组件
-            </button>
-            <span className="w-full text-[11px] text-meta">
-              不选平台时默认响应式单页；选择多个平台时提示词会按目标拆分 HTML 文件。
-            </span>
-          </div>
-        ) : null}
 
         <WorkingDirPicker control={workingDir} notify={notify} variant="strip" />
       </div>

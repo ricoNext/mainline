@@ -1,9 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Toast } from "../../components/Toast";
 import { UpdateDialog } from "../../components/UpdateDialog";
 import { GithubEntry } from "../../components/GithubEntry";
-import { validateLinkedDirs } from "../../daemon/api";
+import {
+  auditDesignSystem,
+  createDesignSystem,
+  listDesignSystems,
+  validateLinkedContexts,
+  type DesignSystemAudit,
+  type DesignSystemInput,
+  type DesignSystemRecord,
+} from "../../daemon/api";
 import { detectKind, makeProjectName } from "../../data";
 import { Icon } from "../../icons";
 import type { AgentControl } from "../../components/AgentPicker";
@@ -14,8 +22,17 @@ import { usePreferences } from "../../hooks/usePreferences";
 import { useUpdater } from "../../hooks/useUpdater";
 import { useProjects } from "../../hooks/useProjects";
 import { useToast } from "../../hooks/useToast";
-import type { ChatAttachment, ChatMode, ProjectKind, ProjectMetadata } from "../../types";
-import { CanvasPanel } from "./canvas/CanvasPanel";
+import type {
+  ChatAttachment,
+  ChatMessage,
+  ChatMode,
+  LinkedDirContext,
+  Project,
+  ProjectKind,
+  QueuedSend,
+} from "../../types";
+import { CanvasPanel, type OpenFileRequest } from "./canvas/CanvasPanel";
+import { DesignSystemBindDialog, DesignSystemCreateDialog } from "./DesignSystemDialogs";
 import { ColumnDivider } from "./ColumnDivider";
 import { ChatPane } from "./chat/ChatPane";
 import type { WorkingDirControl } from "./chat/WorkingDirPicker";
@@ -74,6 +91,25 @@ export function Workspace() {
   // 产物版本：每个项目在一轮结束且有文件新增或改动时递增，画布据此重新加载原型
   const [artifactRevisions, setArtifactRevisions] = useState<Record<string, number>>({});
 
+  // 文件查看器当前打开的文件（C-40）：作为该项目下一条消息的自动上下文
+  const [activeFileContexts, setActiveFileContexts] = useState<Record<string, ChatAttachment | null>>({});
+  const handleActiveFileChange = useCallback((projectId: string, file: ChatAttachment | null) => {
+    setActiveFileContexts((prev) => {
+      if ((prev[projectId] ?? null) === file) return prev;
+      if (file === null) {
+        if (!(projectId in prev)) return prev;
+        const next = { ...prev };
+        delete next[projectId];
+        return next;
+      }
+      return { ...prev, [projectId]: file };
+    });
+  }, []);
+
+  // 已发送附件卡点击打开项目文件（C-37）
+  const openFileNonceRef = useRef(0);
+  const [openFileRequest, setOpenFileRequest] = useState<OpenFileRequest | null>(null);
+
   const chat = useChat({
     activeProjectId: projects.current?.id ?? null,
     agent: prefs.agent,
@@ -93,22 +129,112 @@ export function Workspace() {
 
   const current = projects.current;
 
-  // 尚无项目时选好的工作目录与原型元数据先留在本地草稿，首次发送创建项目时一并写入
-  const [pendingLinkedDirs, setPendingLinkedDirs] = useState<string[]>([]);
-  const [pendingMetadata, setPendingMetadata] = useState<ProjectMetadata>({});
+  // 生成期间的排队发送（C-12）：按项目保存，当前项目一轮结束后自动按顺序发出。
+  const [queuedSends, setQueuedSends] = useState<Record<string, QueuedSend[]>>({});
+  const queuedSeqRef = useRef(0);
+  // 同一时间只派发一条：chat.send 启动需要经过状态更新，用同步 ref 挡住重入
+  const queuedDispatchingRef = useRef<string | null>(null);
+  const [queueTick, setQueueTick] = useState(0);
+
+  const removeQueuedSend = (projectId: string, id: string) => {
+    setQueuedSends((prev) => {
+      const list = prev[projectId];
+      if (!list) return prev;
+      const nextList = list.filter((item) => item.id !== id);
+      const next = { ...prev };
+      if (nextList.length > 0) next[projectId] = nextList;
+      else delete next[projectId];
+      return next;
+    });
+  };
+
+  const enqueueQueuedSend = (projectId: string, text: string, attachments: ChatAttachment[]) => {
+    queuedSeqRef.current += 1;
+    const item: QueuedSend = {
+      id: `queued-${Date.now()}-${queuedSeqRef.current}`,
+      text,
+      attachments,
+      createdAt: Date.now(),
+    };
+    setQueuedSends((prev) => ({ ...prev, [projectId]: [...(prev[projectId] ?? []), item] }));
+  };
+
+  /** 把队列里的一条消息真正发出；项目名与草稿状态与直接发送一致 */
+  const dispatchQueuedSend = async (project: (typeof projects.projects)[number], item: QueuedSend) => {
+    queuedDispatchingRef.current = item.id;
+    setQueuedSends((prev) => {
+      const list = prev[project.id];
+      if (!list) return prev;
+      const nextList = list.filter((queued) => queued.id !== item.id);
+      const next = { ...prev };
+      if (nextList.length > 0) next[project.id] = nextList;
+      else delete next[project.id];
+      return next;
+    });
+    try {
+      const wasDraft = !!project.draft;
+      const basis = item.text || item.attachments.map((attachment) => attachment.name).join(" ");
+      const kind: ProjectKind = project.mode === "prototype" ? detectKind(basis) : "landing";
+      const name = makeProjectName(basis, kind);
+      const ok = await chat.send(item.text, { attachments: item.attachments, projectId: project.id });
+      if (ok) {
+        projects.finishGeneration(project.id, { kind, name });
+        if (wasDraft) toast.show(`已生成：${name}`);
+      }
+    } catch (err) {
+      console.error("[queue] 发送排队消息失败：", err);
+      toast.show("发送排队消息失败");
+    } finally {
+      queuedDispatchingRef.current = null;
+      setQueueTick((tick) => tick + 1);
+    }
+  };
+
+  // 设计系统列表：供项目菜单绑定与创建弹窗刷新；不自动继承到关联项目
+  const [designSystems, setDesignSystems] = useState<DesignSystemRecord[]>([]);
+  const refreshDesignSystems = useCallback(async () => {
+    try {
+      setDesignSystems(await listDesignSystems());
+    } catch (err) {
+      console.error("[design-systems] 读取设计系统列表失败：", err);
+    }
+  }, []);
+  useEffect(() => {
+    void refreshDesignSystems();
+  }, [refreshDesignSystems]);
+  const [designSystemCreateProject, setDesignSystemCreateProject] = useState<Project | null>(null);
+  const [designSystemBindProject, setDesignSystemBindProject] = useState<Project | null>(null);
+
+  // 当前项目不忙且队列非空：发出队首（本轮自然完成后、停止后、切换项目回来都会走到这里）
+  useEffect(() => {
+    const pid = projects.activeId;
+    if (!pid || chat.busy || queuedDispatchingRef.current) return;
+    const head = (queuedSends[pid] ?? [])[0];
+    if (!head) return;
+    const project = projects.projects.find((item) => item.id === pid) ?? (current?.id === pid ? current : null);
+    if (!project) return;
+    void dispatchQueuedSend(project, head);
+    // dispatchQueuedSend 每次渲染都是新函数；真正触发重算的是这些状态
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projects.activeId, projects.projects, current, chat.busy, queuedSends, queueTick]);
+
+  // 尚无项目时选好的工作目录上下文先留在本地草稿，首次发送创建项目时一并写入
+  const [pendingLinkedContexts, setPendingLinkedContexts] = useState<LinkedDirContext[]>([]);
   const workingDir: WorkingDirControl = current
     ? {
-        dirs: current.linkedDirs,
+        contexts: current.linkedDirContexts ?? [],
+        currentProjectId: current.id,
         disabled: false,
-        onChange: async (dirs) => {
-          await projects.setLinkedDirs(current.id, dirs);
+        onChange: async (contexts) => {
+          await projects.setLinkedDirContexts(current.id, contexts);
         },
       }
     : {
-        dirs: pendingLinkedDirs,
+        contexts: pendingLinkedContexts,
+        currentProjectId: null,
         disabled: false,
-        onChange: async (dirs) => {
-          setPendingLinkedDirs(await validateLinkedDirs(dirs));
+        onChange: async (contexts) => {
+          setPendingLinkedContexts(await validateLinkedContexts(contexts));
         },
       };
 
@@ -156,8 +282,8 @@ export function Workspace() {
   const sidebarWidth = sidebarFixed
     ? (columns.widths.sidebar ?? COLUMN_LIMITS.sidebarMin)
     : defaultSidebarWidth(rowWidth);
-  // 普通对话项目没有原型画布：不渲染中间分隔线与画布栏，对话栏占满剩余宽度
-  const showCanvas = current !== null && current.mode === "prototype";
+  // 所有已创建项目都展示右侧文件工作区：原型项目是画布/预览，普通对话项目是文件查看器
+  const showCanvas = current !== null;
 
   // 窗口过窄或剩余空间不足时自动隐藏；拖窄到收起阈值或点顶部按钮时手动隐藏
   // 普通对话项目没有画布栏，不要求给画布留出最小宽度
@@ -195,15 +321,14 @@ export function Workspace() {
   // 生成期间允许切换项目：运行在后端按项目隔离，切走的项目会在后台继续输出（与 OpenDesign 一致）
   const handleSelect = (id: string) => {
     projects.select(id);
-    setPendingLinkedDirs([]);
+    setPendingLinkedContexts([]);
     if (sidebarOverlay) setSidebarForcedOpen(false);
   };
 
   // 新建：只进入欢迎区，不写库；项目在第一次发送时才创建（与 OpenDesign 一致）
   const handleCreate = () => {
     projects.startNew();
-    setPendingLinkedDirs([]);
-    setPendingMetadata({});
+    setPendingLinkedContexts([]);
   };
 
   // 项目更多操作：生成中不再禁用（删除正在生成的项目时后端会先取消其运行）
@@ -230,7 +355,7 @@ export function Workspace() {
   const handleDuplicateFromPanel = async (id: string) => {
     try {
       const copy = await projects.duplicate(id, { select: true });
-      setPendingLinkedDirs([]);
+      setPendingLinkedContexts([]);
       toast.show(`已复制为「${copy.name}」`);
     } catch (err) {
       console.error("[projects] 复制项目失败：", err);
@@ -250,42 +375,96 @@ export function Workspace() {
     }
   };
 
-  // 项目栏「基于此项目创建设计系统」：复制源项目文件，并在副本中自动发起设计系统生成
-  const handleCreateDesignSystem = async (id: string) => {
+  // 项目栏「基于此项目创建设计系统」：打开设计系统创建弹窗（收集字段后再复制项目并生成）
+  const handleCreateDesignSystem = (id: string) => {
     const source = projects.projects.find((p) => p.id === id);
     if (!source) return;
-    const name = /设计系统|design system/i.test(source.name)
+    setDesignSystemCreateProject(source);
+  };
+
+  // 创建设计系统：复制源项目 → 采集本地代码证据并生成提示词 → 发起原型生成 → 自动审计，未通过时追加修复轮
+  const handleSubmitDesignSystem = async (
+    input: Omit<DesignSystemInput, "projectId">,
+  ): Promise<DesignSystemAudit> => {
+    const source = designSystemCreateProject;
+    if (!source) throw new Error("缺少源项目");
+    const fallbackName = /设计系统|design system/i.test(source.name)
       ? source.name
       : `${source.name} 设计系统`;
     let copy;
     try {
-      copy = await projects.duplicate(id, { name, select: true });
+      copy = await projects.duplicate(source.id, {
+        name: input.name?.trim() || fallbackName,
+        select: true,
+      });
     } catch (err) {
-      console.error("[projects] 创建设计系统项目失败：", err);
-      toast.show("创建设计系统失败");
-      return;
+      console.error("[design-systems] 复制项目失败：", err);
+      throw new Error("复制项目失败，无法创建设计系统");
     }
-    setPendingLinkedDirs([]);
-    const prompt = [
-      `基于当前工作目录中已复制的「${source.name}」项目文件，创建一套完整的设计系统。`,
-      "请先阅读现有文件，提炼真实的视觉语言、颜色、字体、间距、组件、交互模式和文案语气。",
-      "直接开始生成，不要询问澄清问题。",
-      "输出包括：DESIGN.md（产品背景、视觉基础、颜色、字体、间距、布局、组件、动效、语气与反模式）、可复用的设计 tokens（CSS 变量）、组件规范和必要的预览文件。",
-      "尽量复用源项目中的真实素材与组件实现，不要把内容替换成占位文本。",
-    ].join("\n");
-    const ok = await chat.send(prompt, { attachments: [], projectId: copy.id });
-    if (ok) {
-      projects.finishGeneration(copy.id, { kind: source.kind, name: copy.name });
-      toast.show(`已创建「${copy.name}」`);
-    } else {
-      toast.show("设计系统生成失败");
+    setPendingLinkedContexts([]);
+    const created = await createDesignSystem({ ...input, projectId: copy.id });
+    await refreshDesignSystems();
+    const sent = await chat.send(created.creationPrompt, {
+      attachments: [],
+      projectId: copy.id,
+      mode: "prototype",
+    });
+    if (!sent) {
+      throw new Error("设计系统生成失败（本轮未完成）");
     }
+    projects.finishGeneration(copy.id, { kind: source.kind, name: copy.name });
+    let audit = await auditDesignSystem(created.system.id);
+    let fixRound = 0;
+    while (!audit.ok && audit.errors.length > 0 && fixRound < 2) {
+      fixRound += 1;
+      const issues = audit.errors
+        .map((issue) => `- [${issue.code}]${issue.path ? ` ${issue.path}:` : ""} ${issue.message}`)
+        .join("\n");
+      const fixPrompt = [
+        `设计系统包审计未通过（第 ${fixRound} 轮修复）。请基于当前项目已有的 context/ 证据与已生成文件，逐项修复以下问题，不要询问问题：`,
+        issues,
+        "",
+        "要求：保持与来源证据一致，不编造 tokens/资产/字体；补齐或同步所需文件、预览清单与文档；修复后用最终回复说明改动和仍需注意的限制。",
+      ].join("\n");
+      const fixed = await chat.send(fixPrompt, {
+        attachments: [],
+        projectId: copy.id,
+        mode: "prototype",
+      });
+      if (!fixed) break;
+      audit = await auditDesignSystem(created.system.id);
+    }
+    await refreshDesignSystems();
+    toast.show(
+      audit.ok
+        ? `设计系统已生成并通过包审计：${created.system.name}`
+        : `设计系统已生成，但包审计仍有 ${audit.errors.length} 个待修复项`,
+    );
+    return audit;
+  };
+
+  const handleBindDesignSystem = (id: string) => {
+    const target = projects.projects.find((p) => p.id === id);
+    if (target) setDesignSystemBindProject(target);
+  };
+
+  const handleSubmitBindDesignSystem = async (designSystemId: string | null) => {
+    const target = designSystemBindProject;
+    if (!target) return;
+    await projects.setDesignSystemId(target.id, designSystemId);
+    toast.show(designSystemId ? "已绑定设计系统" : "已解除设计系统绑定");
   };
 
   const handleDelete = async (id: string) => {
     const name = projects.projects.find((p) => p.id === id)?.name ?? "";
     try {
       await projects.remove(id);
+      setQueuedSends((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       toast.show(`已删除「${name}」`);
     } catch (err) {
       console.error("[projects] 删除项目失败：", err);
@@ -294,9 +473,22 @@ export function Workspace() {
   };
 
   // 已有项目的发送：首轮成功后，草稿项目按内容命名并转为已生成（与原型一致）
+  // 已发送消息上的文件卡：在当前项目的文件查看器中打开对应路径
+  const handleOpenFile = (path: string) => {
+    const pid = current?.id;
+    if (!pid || !path) return;
+    openFileNonceRef.current += 1;
+    setOpenFileRequest({ projectId: pid, path, nonce: openFileNonceRef.current });
+  };
+
   const handleSend = async (text: string, attachments: ChatAttachment[]): Promise<boolean> => {
     const id = current?.id;
     if (!id) return false;
+    // 生成中：输入区仍可发送，进入该项目自己的队列（C-12），等本轮结束后按顺序发出
+    if (chat.busy) {
+      enqueueQueuedSend(id, text, attachments);
+      return true;
+    }
     const wasDraft = !!current?.draft;
     // 只发附件时，项目名以附件名为依据
     const basis = text || attachments.map((item) => item.name).join(" ");
@@ -310,6 +502,30 @@ export function Workspace() {
     return true;
   };
 
+  // 队列行「引导对话」：优先把这条作为运行中引导追加到当前 CLI 进程（C-13，不中断当前回合）；
+  // 无法引导（没有可写的运行中 stdin）时回退到把这条提到最前并停止当前回合后重发
+  const handleSendQueuedNow = async (id: string) => {
+    const pid = current?.id;
+    if (!pid) return;
+    const item = (queuedSends[pid] ?? []).find((candidate) => candidate.id === id);
+    if (!item) return;
+    if (chat.busy) {
+      const steered = await chat.steer(item.text, item.attachments);
+      if (steered) {
+        removeQueuedSend(pid, id);
+        toast.show("已引导当前回合");
+        return;
+      }
+    }
+    setQueuedSends((prev) => {
+      const list = prev[pid] ?? [];
+      const queued = list.find((candidate) => candidate.id === id);
+      if (!queued) return prev;
+      return { ...prev, [pid]: [queued, ...list.filter((candidate) => candidate.id !== id)] };
+    });
+    if (chat.busy) chat.stop();
+  };
+
   // 尚无项目时的首次发送：按文字（没有文字则按附件名）命名并创建草稿项目，保存附件后再发出第一条消息
   const handleStartProject = async (
     text: string,
@@ -321,11 +537,10 @@ export function Workspace() {
     // 项目类型由首次发送时的发送模式决定：普通对话项目不做原型类型识别
     const kind: ProjectKind = chatMode === "prototype" ? detectKind(basis) : "landing";
     const name = makeProjectName(basis, kind);
-    const metadata = chatMode === "prototype" ? pendingMetadata : {};
 
     let project;
     try {
-      project = await projects.createDraft(name, chatMode, pendingLinkedDirs, metadata);
+      project = await projects.createDraft(name, chatMode, pendingLinkedContexts, {});
     } catch (err) {
       console.error("[projects] 新建项目失败：", err);
       toast.show("新建项目失败");
@@ -345,8 +560,7 @@ export function Workspace() {
 
     // 项目与附件都就绪：切入新项目，并在同一批更新中发出第一条消息
     projects.adopt(project);
-    setPendingLinkedDirs([]);
-    setPendingMetadata({});
+    setPendingLinkedContexts([]);
     const ok = await chat.send(text, { attachments, projectId: project.id });
     // 发送失败时项目保留在列表中，对话里有可重试的错误卡片
     if (ok) {
@@ -359,6 +573,20 @@ export function Workspace() {
   // 澄清问题表单提交：答案作为下一条用户消息走现有发送链路，不改项目名称与状态
   const handleFormSubmit = async (text: string): Promise<boolean> => {
     return await chat.send(text, { attachments: [] });
+  };
+
+  // 发送失败的用户消息重试（C-45）：沿用同一条用户消息；成功后与首轮一样命名草稿项目
+  const handleResendFailed = async (message: ChatMessage) => {
+    const id = current?.id;
+    if (!id) return;
+    const wasDraft = !!current?.draft;
+    const basis = message.text || (message.attachments ?? []).map((item) => item.name).join(" ");
+    const kind: ProjectKind = current?.mode === "prototype" ? detectKind(basis) : "landing";
+    const name = makeProjectName(basis, kind);
+    const ok = await chat.resendFailed(message);
+    if (!ok) return;
+    projects.finishGeneration(id, { kind, name });
+    if (wasDraft) toast.show(`已生成：${name}`);
   };
 
   // 重试：沿用上一条用户消息；成功后与首轮一样，草稿项目按这条内容命名并转为已生成
@@ -396,9 +624,25 @@ export function Workspace() {
           aria-label={hideSidebar ? "展开项目列表" : "收起项目列表"}
           aria-expanded={!hideSidebar}
           title={hideSidebar ? "展开项目列表" : "收起项目列表"}
-          className="inline-flex h-7 w-7 flex-none items-center justify-center rounded-md border-0 bg-transparent p-0 text-fg2 transition-[background-color,color] duration-[180ms] ease-out hover:bg-surface-warm hover:text-fg focus-visible:bg-surface-warm focus-visible:outline-none"
+          className="relative inline-flex h-7 w-7 flex-none items-center justify-center rounded-md border-0 bg-transparent p-0 text-fg2 transition-[background-color,color] duration-[180ms] ease-out hover:bg-surface-warm hover:text-fg focus-visible:bg-surface-warm focus-visible:outline-none"
         >
-          <Icon name="layout" size={16} />
+          {/* 对齐 OpenDesign：侧栏展开显示左条图标，收起显示右条图标，双图标叠加淡入淡出切换 */}
+          <span
+            aria-hidden
+            className={`pointer-events-none absolute inset-0 flex items-center justify-center transition-[opacity,transform] ease-[cubic-bezier(.23,1,.32,1)] motion-reduce:transition-none ${
+              hideSidebar ? "scale-90 opacity-0 duration-150" : "opacity-100 duration-200"
+            }`}
+          >
+            <Icon name="layout-left" size={16} />
+          </span>
+          <span
+            aria-hidden
+            className={`pointer-events-none absolute inset-0 flex items-center justify-center transition-[opacity,transform] ease-[cubic-bezier(.23,1,.32,1)] motion-reduce:transition-none ${
+              hideSidebar ? "opacity-100 duration-200" : "scale-90 opacity-0 duration-150"
+            }`}
+          >
+            <Icon name="layout-right" size={16} />
+          </span>
         </button>
         <div className="ml-auto flex flex-none items-center">
           <GithubEntry />
@@ -465,14 +709,21 @@ export function Workspace() {
             onStartProject={handleStartProject}
             onStop={chat.stop}
             onRetry={handleRetry}
+            queued={current ? (queuedSends[current.id] ?? []) : []}
+            onRemoveQueued={(id) => {
+              if (current) removeQueuedSend(current.id, id);
+            }}
+            onSendQueuedNow={(id) => void handleSendQueuedNow(id)}
             onSubmitQuestionForm={handleFormSubmit}
             notify={toast.show}
             agentControl={agentControl}
             workingDir={workingDir}
             chatMode={chatMode}
             onChatModeChange={setChatMode}
-            prototypeMetadata={pendingMetadata}
-            onPrototypeMetadataChange={setPendingMetadata}
+            activeFileContext={current ? (activeFileContexts[current.id] ?? null) : null}
+            onOpenFile={handleOpenFile}
+            onResendFailed={handleResendFailed}
+            onFeedback={chat.setFeedback}
             />
           </div>
         {showCanvas && (
@@ -492,13 +743,31 @@ export function Workspace() {
               running={!!projects.current && chat.runningIds.has(projects.current.id)}
               messages={chat.messages}
               prototypeFlow={chatMode === "prototype"}
+              designSystems={designSystems}
               onCreateDesignSystem={handleCreateDesignSystem}
+              onBindDesignSystem={handleBindDesignSystem}
               onDuplicateProject={handleDuplicateFromPanel}
               onChangeBaseDir={handleChangeBaseDir}
+              onActiveFileChange={handleActiveFileChange}
+              openFileRequest={openFileRequest}
             />
           </>
         )}
       </div>
+      <DesignSystemCreateDialog
+        open={designSystemCreateProject !== null}
+        sourceProjectName={designSystemCreateProject?.name ?? ""}
+        onClose={() => setDesignSystemCreateProject(null)}
+        onSubmit={handleSubmitDesignSystem}
+      />
+      <DesignSystemBindDialog
+        open={designSystemBindProject !== null}
+        projectName={designSystemBindProject?.name ?? ""}
+        currentId={designSystemBindProject?.metadata.designSystemId ?? null}
+        systems={designSystems}
+        onClose={() => setDesignSystemBindProject(null)}
+        onBind={handleSubmitBindDesignSystem}
+      />
       <Toast message={toast.message} visible={toast.visible} />
       <UpdateDialog
         open={updater.dialogOpen}

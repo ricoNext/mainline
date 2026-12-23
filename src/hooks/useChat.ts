@@ -1,10 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { chat as requestChat, openChat, stopChat } from "../daemon/api";
+import {
+  chat as requestChat,
+  openChat,
+  recordFailedSend,
+  setMessageFeedback,
+  steerChat,
+  stopChat,
+} from "../daemon/api";
 import type { DaemonEvent } from "../daemon/events";
 import { isTurnAnchor, pinPlan, settleNarration } from "../narration";
 import { hasQuestionFormContent } from "../questionForm";
 import { createToolCall } from "../toolDisplay";
-import type { AgentChannel, ChatAttachment, ChatMessage, ChatMode, Chats, ToolCall } from "../types";
+import type {
+  AgentChannel,
+  ChatAttachment,
+  ChatMessage,
+  ChatMessageFeedback,
+  ChatMessageFeedbackChange,
+  ChatMode,
+  Chats,
+  ToolCall,
+} from "../types";
 
 interface UseChatOptions {
   /** 当前激活的项目 id，没有则为 null */
@@ -49,6 +65,8 @@ interface TurnState {
   cancelled: boolean;
   /** 完成标记是否已出现：之前的文字是过程叙述，之后的是结论 */
   doneSeen: boolean;
+  /** 本轮助手回复入库后的序号（成功结束时用于完成行反馈，C-19） */
+  replySeq?: number;
 }
 
 /** 对话状态：按项目维度保存消息与运行状态，并负责发送与流式接收（输入框内容由组件自己管理） */
@@ -68,6 +86,10 @@ export function useChat({
   const [runs, setRuns] = useState<Record<string, RunState>>({});
   // 已从数据库读取过历史的项目：同一次应用运行中只读一次，之后以内存状态为准
   const loadedRef = useRef<Set<string>>(new Set());
+  /** 乐观用户消息的本地标识序号（C-45） */
+  const localSeqRef = useRef(0);
+  /** 正在发起请求的项目：同步挡住重复点击（状态更新前的空窗） */
+  const dispatchingRef = useRef<Set<string>>(new Set());
   const onRunChangeRef = useRef(onRunChange);
   onRunChangeRef.current = onRunChange;
   const onArtifactsRef = useRef(onArtifacts);
@@ -194,7 +216,7 @@ export function useChat({
    * 本轮结束：没有完成标记时，把最后一个过程消息之后的文字提升为结论；
    * 并把结束时刻记在用户消息上，供没有过程消息的回复显示「用时」。
    */
-  const finishTurn = useCallback((projectId: string, doneSeen: boolean) => {
+  const finishTurn = useCallback((projectId: string, doneSeen: boolean, replySeq?: number) => {
     setChats((prev) => {
       const list = prev[projectId] ?? [];
       let start = list.length - 1;
@@ -205,6 +227,24 @@ export function useChat({
       // 已停止的回合：结束时刻已在停止时定格，不再覆盖
       const endedAt = list[start].stopped ? list[start].updatedAt : Date.now();
       const next = [...list.slice(0, start), { ...list[start], updatedAt: endedAt }, ...settled];
+      if (replySeq !== undefined) {
+        // 序号挂在本轮最终的助手回复气泡上：完成行的反馈据此入库（C-19）
+        for (let i = next.length - 1; i > start; i -= 1) {
+          const message = next[i];
+          if (
+            message.role === "assistant" &&
+            !message.tool &&
+            message.thinking === undefined &&
+            !message.error &&
+            message.phase === undefined &&
+            !message.narration &&
+            message.text.trim()
+          ) {
+            next[i] = { ...message, seq: replySeq };
+            break;
+          }
+        }
+      }
       return { ...prev, [projectId]: next };
     });
   }, []);
@@ -212,7 +252,7 @@ export function useChat({
   /** 出现一张错误卡片。可重试时，卡片上的「重试」会沿用本轮的用户消息 */
   const appendError = useCallback(
     (projectId: string, message: string, retryable: boolean) => {
-      append(projectId, { role: "assistant", text: "", error: { message, retryable } });
+      append(projectId, { role: "assistant", text: "", createdAt: Date.now(), error: { message, retryable } });
     },
     [append],
   );
@@ -268,7 +308,7 @@ export function useChat({
           thinkingStarted = true;
           processSeen = true;
           narrateTurn(projectId);
-          append(projectId, { role: "assistant", text: "", thinking: delta, startedAt: now, updatedAt: now });
+          append(projectId, { role: "assistant", text: "", thinking: delta, createdAt: now, startedAt: now, updatedAt: now });
           return;
         }
         setChats((prev) => {
@@ -319,7 +359,7 @@ export function useChat({
           const narration = baseNarration && !hasQuestionFormContent(delta);
           return {
             ...prev,
-            [projectId]: [...list, { role: "assistant", text: delta, narration, startedAt: now, updatedAt: now }],
+            [projectId]: [...list, { role: "assistant", text: delta, narration, createdAt: now, startedAt: now, updatedAt: now }],
           };
         });
       };
@@ -354,6 +394,7 @@ export function useChat({
                   role: "assistant",
                   text: "",
                   tool: createToolCall(ev.id, ev.name, ev.input),
+                  createdAt: now,
                   startedAt: now,
                   updatedAt: now,
                 });
@@ -395,6 +436,7 @@ export function useChat({
             break;
           case "end":
             patchRun(projectId, { thinking: false });
+            state.replySeq = event.data.replySeq ?? undefined;
             console.log("[chat] end · artifactPaths:", event.data.artifactPaths, event.data);
             if (event.data.status === "cancelled") {
               state.cancelled = true;
@@ -436,7 +478,7 @@ export function useChat({
         const handler = createTurnHandler(pid, () => {
           clearRun(pid);
           notifyRun(pid, false);
-          finishTurn(pid, handler.state.doneSeen);
+          finishTurn(pid, handler.state.doneSeen, handler.state.replySeq);
         });
         turn = handler;
         for (const event of [...liveEvents, ...queued.splice(0)]) handler.handle(event);
@@ -454,26 +496,54 @@ export function useChat({
   const send = useCallback(
     async (
       text: string,
-      options?: { retry?: boolean; attachments?: ChatAttachment[]; projectId?: string },
+      options?: {
+        retry?: boolean;
+        attachments?: ChatAttachment[];
+        projectId?: string;
+        /** 重试发送失败的用户消息（C-45）：复用已有用户气泡，不追加新消息 */
+        reuseUserMessage?: boolean;
+        /** 复用的失败发送在库里的序号；后端清除失败标记并沿用该条记录 */
+        retryFailedSeq?: number | null;
+        /** 用户消息的本地标识（复用或标记失败时定位） */
+        localId?: string;
+        /** 覆盖本次发送模式（例如设计系统生成强制走原型提示词） */
+        mode?: ChatMode;
+      },
     ): Promise<boolean> => {
       const retry = options?.retry === true;
+      const sendMode = options?.mode ?? mode;
+      const reuse = options?.reuseUserMessage === true;
+      const retryFailedSeq = options?.retryFailedSeq ?? null;
       const attachments = options?.attachments ?? [];
       // 首条消息发生在项目刚创建之后：可以显式指定项目，不依赖闭包里尚未更新的 activeProjectId
       const pid = options?.projectId ?? activeProjectId;
       // 文字与附件至少有一样；只禁止同一个项目重复发送，其他项目仍可并行运行
-      if ((!text && attachments.length === 0 && !retry) || !pid || runs[pid]) return false;
+      if (
+        (!text && attachments.length === 0 && !retry && !reuse) ||
+        !pid ||
+        runs[pid] ||
+        dispatchingRef.current.has(pid)
+      ) {
+        return false;
+      }
 
+      const localSeq = ++localSeqRef.current;
+      const localId = options?.localId ?? `local-${Date.now()}-${localSeq}`;
+      dispatchingRef.current.add(pid);
       startRun(pid);
       notifyRun(pid, true);
       if (retry) {
         // 重试沿用已有的用户消息（库里已经有一条），错误卡片成为本轮的起点
         markRetryStart(pid);
-      } else {
+      } else if (!reuse) {
         // 用户消息的发送时刻是本轮执行壳计时的起点（与 CLI 首个事件到达时刻无关）
+        const sentAt = Date.now();
         append(pid, {
           role: "user",
           text,
-          startedAt: Date.now(),
+          createdAt: sentAt,
+          startedAt: sentAt,
+          localId,
           ...(attachments.length > 0 ? { attachments } : {}),
         });
       }
@@ -483,13 +553,13 @@ export function useChat({
       try {
         const res = await requestChat(
           text,
-          { projectId: pid, agent, model, effort, retry, attachments, mode, instructions },
+          { projectId: pid, agent, model, effort, retry, retryFailedSeq, attachments, mode: sendMode, instructions },
           turn.handle,
         );
         console.log("[chat] agent 返回：", res);
         // 兜底：完全没有收到任何事件时，用 invoke 的最终返回值补一条回复
         if (!turn.state.sawAnyEvent && res.content) {
-          append(pid, { role: "assistant", text: res.content });
+          append(pid, { role: "assistant", text: res.content, createdAt: Date.now() });
         }
         // 被停止的一轮不算成功，草稿项目不会因此转为已生成
         succeeded = !turn.state.sawError && !turn.state.cancelled && res.status !== "cancelled";
@@ -498,15 +568,48 @@ export function useChat({
         if (!turn.state.sawError) {
           const message = err instanceof Error ? err.message : String(err);
           console.error("[chat] 请求 daemon 失败：", err);
-          // 命令在运行前就被拒绝（例如参数或重试条件不满足），没有记录可以重试
-          appendError(pid, message, false);
-          onError?.(err);
+          if (retry) {
+            // 错误卡片的重试在运行前被拒绝：保留原有卡片并允许再次查看
+            appendError(pid, message, false);
+            onError?.(err);
+          } else {
+            // 发送失败（C-45）：不伪造助手回合，把失败原因盖在用户消息上并常驻「重试」
+            const seq = await recordFailedSend(pid, text, message, attachments, retryFailedSeq).catch(
+              (recordErr) => {
+                console.error("[chat] 记录发送失败消息失败：", recordErr);
+                return null;
+              },
+            );
+            setChats((prev) => {
+              const list = prev[pid];
+              if (!list) return prev;
+              let index = list.findIndex(
+                (candidate) => candidate.role === "user" && candidate.localId === localId,
+              );
+              if (index < 0 && retryFailedSeq != null) {
+                index = list.findIndex(
+                  (candidate) => candidate.role === "user" && candidate.seq === retryFailedSeq,
+                );
+              }
+              if (index < 0) return prev;
+              const next = [...list];
+              next[index] = {
+                ...next[index],
+                sendFailed: true,
+                sendError: message,
+                ...(seq != null ? { seq } : {}),
+                localId,
+              };
+              return { ...prev, [pid]: next };
+            });
+          }
         }
       } finally {
+        dispatchingRef.current.delete(pid);
         // 只清当前项目的运行状态：用户可能在生成期间已切到别的项目
         clearRun(pid);
         notifyRun(pid, false);
-        finishTurn(pid, turn.state.doneSeen);
+        finishTurn(pid, turn.state.doneSeen, turn.state.replySeq);
       }
       return succeeded;
     },
@@ -531,6 +634,45 @@ export function useChat({
   );
 
   /**
+   * 运行中追加指令（C-13）：把队列里的一条消息写进正在运行的 CLI stdin，不中断当前回合。
+   * 先乐观插入用户气泡（带 steer 标记，不另起回合），后端未送达时再回滚，由调用方回退到
+   * 停止当前回合后重发。返回是否已送达。
+   */
+  const steer = useCallback(
+    async (text: string, attachments: ChatAttachment[] = []): Promise<boolean> => {
+      const pid = activeProjectId;
+      if (!pid || !runs[pid]) return false;
+      const now = Date.now();
+      const steerId = `steer-${now}-${Math.random().toString(36).slice(2)}`;
+      append(pid, {
+        role: "user",
+        text,
+        createdAt: now,
+        steer: true,
+        steerId,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      });
+      let delivered = false;
+      try {
+        delivered = await steerChat(pid, text, attachments);
+      } catch (err) {
+        console.error("[chat] 引导对话失败：", err);
+      }
+      if (!delivered) {
+        setChats((prev) => {
+          const list = prev[pid];
+          if (!list) return prev;
+          const next = list.filter((message) => message.steerId !== steerId);
+          if (next.length === list.length) return prev;
+          return { ...prev, [pid]: next };
+        });
+      }
+      return delivered;
+    },
+    [activeProjectId, runs, append],
+  );
+
+  /**
    * 重试上一轮失败的回合：只有最后一条是可重试的错误卡片时才生效。
    * 用户消息沿用库里已有的那一条，不会重复出现。
    */
@@ -542,6 +684,121 @@ export function useChat({
     if (!last?.error?.retryable || !user) return false;
     return await send(user.text, { retry: true });
   }, [activeProjectId, runs, chats, send]);
+
+  /**
+   * 重试发送失败的用户消息（C-45）：先清掉失败状态（保留同一条气泡与序号），
+   * 再走同一发送链路；若再次在启动前失败，`send` 会把失败状态写回这条消息。
+   */
+  const resendFailed = useCallback(
+    async (message: ChatMessage): Promise<boolean> => {
+      const pid = activeProjectId;
+      if (
+        !pid ||
+        message.role !== "user" ||
+        !message.sendFailed ||
+        runs[pid] ||
+        dispatchingRef.current.has(pid)
+      ) {
+        return false;
+      }
+      const localId = message.localId;
+      const seq = message.seq ?? null;
+      setChats((prev) => {
+        const list = prev[pid];
+        if (!list) return prev;
+        const index = list.findIndex((candidate) =>
+          candidate === message ||
+          (localId !== undefined && candidate.role === "user" && candidate.localId === localId) ||
+          (seq !== null && candidate.role === "user" && candidate.seq === seq),
+        );
+        if (index < 0) return prev;
+        const next = [...list];
+        const cleared = { ...next[index], sendFailed: undefined, sendError: undefined };
+        next[index] = cleared;
+        return { ...prev, [pid]: next };
+      });
+      return await send(message.text, {
+        attachments: message.attachments ?? [],
+        reuseUserMessage: true,
+        retryFailedSeq: seq,
+        localId,
+      });
+    },
+    [activeProjectId, runs, send],
+  );
+
+  /**
+   * 保存助手回复完成行的反馈（C-19）：赞 / 踩与原因先乐观更新，再写入本地库；
+   * 写入失败时回滚界面上的反馈。
+   */
+  const setFeedback = useCallback(
+    async (message: ChatMessage, change: ChatMessageFeedbackChange | null): Promise<void> => {
+      const pid = activeProjectId;
+      if (!pid || message.role !== "assistant") return;
+      const seq = message.seq;
+      const previous = message.feedback;
+      const now = Date.now();
+      const nextFeedback: ChatMessageFeedback | undefined = change
+        ? {
+            rating: change.rating,
+            ...(change.reasonCodes && change.reasonCodes.length > 0
+              ? { reasonCodes: change.reasonCodes }
+              : {}),
+            ...(change.customReason ? { customReason: change.customReason } : {}),
+            ...(change.reasonsSubmittedAt !== undefined
+              ? { reasonsSubmittedAt: change.reasonsSubmittedAt }
+              : {}),
+            createdAt: previous?.rating === change.rating ? (previous.createdAt ?? now) : now,
+            updatedAt: now,
+          }
+        : undefined;
+      const locate = (list: ChatMessage[]): number => {
+        const direct = list.indexOf(message);
+        if (direct >= 0) return direct;
+        if (seq !== undefined) {
+          for (let i = list.length - 1; i >= 0; i -= 1) {
+            const candidate = list[i];
+            if (
+              candidate.role === "assistant" &&
+              candidate.seq === seq &&
+              !candidate.tool &&
+              candidate.thinking === undefined &&
+              !candidate.error &&
+              candidate.phase === undefined &&
+              !candidate.narration &&
+              candidate.text.trim()
+            ) {
+              return i;
+            }
+          }
+        }
+        return -1;
+      };
+      const apply = (feedback: ChatMessageFeedback | undefined) => {
+        setChats((prev) => {
+          const list = prev[pid];
+          if (!list) return prev;
+          const index = locate(list);
+          if (index < 0) return prev;
+          const next = [...list];
+          const copy = { ...next[index] };
+          if (feedback) copy.feedback = feedback;
+          else delete copy.feedback;
+          next[index] = copy;
+          return { ...prev, [pid]: next };
+        });
+      };
+      apply(nextFeedback);
+      if (seq === undefined) return;
+      try {
+        await setMessageFeedback(pid, seq, nextFeedback ?? null);
+      } catch (err) {
+        console.error("[chat] 保存反馈失败：", err);
+        apply(previous);
+      }
+    },
+    [activeProjectId],
+  );
 
   /** 停止当前项目正在运行的 agent；已生成的部分内容会保留并标注为已停止 */
   const stop = useCallback(() => {
@@ -561,5 +818,17 @@ export function useChat({
   /** 正在运行的项目 id（侧栏据此显示「生成中」） */
   const runningIds = useMemo(() => new Set(Object.keys(runs)), [runs]);
 
-  return { messages, thinking, reasoning, busy, runningIds, send, stop, retry };
+  return {
+    messages,
+    thinking,
+    reasoning,
+    busy,
+    runningIds,
+    send,
+    steer,
+    stop,
+    retry,
+    resendFailed,
+    setFeedback,
+  };
 }
