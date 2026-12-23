@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import type { UpdateInfo, UpdatePhase } from "../hooks/useUpdater";
 import { Icon } from "../icons";
 import { DialogShell, btnCls, btnPrimary, dlgClose } from "./DialogShell";
@@ -125,6 +125,56 @@ function DownloadProgress({ received, total }: { received: number; total: number
   );
 }
 
+/** 行内图片：Markdown 语法 ![alt](https://...) 或 HTML <img src="https://...">，仅接受 http/https */
+const IMAGE_TOKEN_RE =
+  /!\[([^\]]*)\]\((https?:\/\/[^\s)]+)(?:\s+"[^"]*")?\)|<img\b[^>]*?\bsrc=["'](https?:\/\/[^"']+)["'][^>]*>/gi;
+
+type InlineToken =
+  | { kind: "text"; value: string }
+  | { kind: "image"; url: string; alt: string };
+
+function tokenizeInline(line: string): InlineToken[] {
+  const tokens: InlineToken[] = [];
+  let last = 0;
+  const re = new RegExp(IMAGE_TOKEN_RE.source, IMAGE_TOKEN_RE.flags);
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(line)) !== null) {
+    if (match.index > last) {
+      tokens.push({ kind: "text", value: line.slice(last, match.index) });
+    }
+    const url = match[2] ?? match[3];
+    if (url) {
+      const alt = match[1] ?? /\balt=["']([^"']*)["']/i.exec(match[0])?.[1] ?? "";
+      tokens.push({ kind: "image", url, alt });
+    }
+    last = re.lastIndex;
+  }
+  if (last < line.length) {
+    tokens.push({ kind: "text", value: line.slice(last) });
+  }
+  return tokens;
+}
+
+function renderInline(text: string, keyPrefix: string): ReactNode {
+  const tokens = tokenizeInline(text);
+  if (!tokens.some((token) => token.kind === "image")) {
+    return text;
+  }
+  return tokens.map((token, index) =>
+    token.kind === "image" ? (
+      <img
+        key={`${keyPrefix}-img-${index}`}
+        src={token.url}
+        alt={token.alt}
+        loading="lazy"
+        className="my-1 block max-h-72 max-w-full rounded-lg border border-border object-contain"
+      />
+    ) : (
+      <Fragment key={`${keyPrefix}-text-${index}`}>{token.value}</Fragment>
+    ),
+  );
+}
+
 /** 更新说明来自 GitHub Release 的 changelog 段落，这里按行做轻量渲染。 */
 function renderNotes(body: string) {
   const lines = body.split("\n").filter((line) => line.trim().length > 0);
@@ -133,10 +183,11 @@ function renderNotes(body: string) {
 
   const flushBullets = () => {
     if (bullets.length === 0) return;
+    const blockKey = `ul-${blocks.length}`;
     blocks.push(
-      <ul key={`ul-${blocks.length}`} className="m-0 list-disc space-y-1 pl-5">
+      <ul key={blockKey} className="m-0 list-disc space-y-1 pl-5">
         {bullets.splice(0).map((item, index) => (
-          <li key={index}>{item}</li>
+          <li key={index}>{renderInline(item, `${blockKey}-li-${index}`)}</li>
         ))}
       </ul>,
     );
@@ -149,14 +200,19 @@ function renderNotes(body: string) {
       flushBullets();
       blocks.push(
         <p key={`h-${blocks.length}`} className="m-0 font-semibold text-fg">
-          {heading[2]}
+          {renderInline(heading[2], `h-${blocks.length}`)}
         </p>,
       );
     } else if (bullet) {
       bullets.push(bullet[1]);
     } else {
       flushBullets();
-      blocks.push(<p key={`p-${blocks.length}`} className="m-0">{line.trim()}</p>);
+      const blockKey = `p-${blocks.length}`;
+      blocks.push(
+        <p key={blockKey} className="m-0">
+          {renderInline(line.trim(), blockKey)}
+        </p>,
+      );
     }
   }
   flushBullets();
