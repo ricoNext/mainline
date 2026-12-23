@@ -24,8 +24,11 @@ export type ManualCheckStatus =
   | { kind: "uptodate" }
   | { kind: "error"; message: string };
 
+/** 静默检查的最小间隔：窗口聚焦等触发会反复调用静默检查，避免频繁请求 */
+const SILENT_CHECK_MIN_INTERVAL_MS = 10 * 60 * 1000;
+
 /**
- * 应用内更新：启动后静默检查 + 设置页手动检查。
+ * 应用内更新：启动后及运行期间静默检查 + 设置页手动检查。
  * 发现新版本时弹窗展示更新说明，用户确认后才下载安装，安装完成后重启。
  * 更新源与签名公钥配置在 src-tauri/tauri.conf.json 的 plugins.updater。
  */
@@ -37,6 +40,9 @@ export function useUpdater() {
   const [manualStatus, setManualStatus] = useState<ManualCheckStatus>({ kind: "idle" });
   const [currentVersion, setCurrentVersion] = useState("");
   const updateRef = useRef<Update | null>(null);
+  const lastSilentCheckRef = useRef(0);
+  /** 已经弹窗提示过的版本号：同一版本用户关闭后不再重复打扰 */
+  const promptedVersionRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isTauri()) {
@@ -55,12 +61,21 @@ export function useUpdater() {
       }
       return;
     }
+    if (mode === "silent") {
+      const now = Date.now();
+      if (now - lastSilentCheckRef.current < SILENT_CHECK_MIN_INTERVAL_MS) return;
+      lastSilentCheckRef.current = now;
+    }
     if (mode === "manual") {
       setManualStatus({ kind: "checking" });
     }
     try {
       const update = await checkForUpdate();
       if (update?.available) {
+        const alreadyPrompted = promptedVersionRef.current === update.version;
+        promptedVersionRef.current = update.version;
+        // 静默检查对同一版本只弹一次；手动检查始终打开弹窗
+        if (mode === "silent" && alreadyPrompted) return;
         updateRef.current = update;
         setUpdateInfo({
           version: update.version,
@@ -78,8 +93,8 @@ export function useUpdater() {
       if (mode === "manual") {
         setManualStatus({ kind: "error", message: describeError(error) });
       } else {
-        // 启动时的静默检查失败不打扰用户，保留下次手动检查的机会。
-        console.warn("启动检查更新失败", error);
+        // 静默检查失败不打扰用户，保留下次手动检查的机会。
+        console.warn("检查更新失败", error);
       }
     }
   }, []);

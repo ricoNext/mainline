@@ -68,11 +68,18 @@ export function Workspace() {
   const { prefs, savePrefs } = usePreferences();
   const updater = useUpdater();
 
-  // 启动 4 秒后静默检查一次更新；失败不打扰用户，设置页可随时手动检查
+  // 启动 4 秒后静默检查一次更新；之后每 30 分钟及窗口重新聚焦时再检查（带节流）
   const checkUpdate = updater.check;
   useEffect(() => {
     const timer = window.setTimeout(() => void checkUpdate("silent"), 4000);
-    return () => window.clearTimeout(timer);
+    const interval = window.setInterval(() => void checkUpdate("silent"), 30 * 60 * 1000);
+    const onFocus = () => void checkUpdate("silent");
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
   }, [checkUpdate]);
 
   // 供应商控件：当前渠道的目录与选择（选择先对齐到目录，失效值回退为「默认」）
