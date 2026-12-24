@@ -244,7 +244,15 @@ export function PrototypeBuildingView({
 
   // 源码读不出来时退回普通预览（asset 地址直接加载，不经桥）
   if (failed) {
-    return <PrototypePreview path={target.path} revision={reloadKey} mobile={mobile} />;
+    return (
+      <PrototypePreview
+        path={target.path}
+        revision={reloadKey}
+        mobile={mobile}
+        projectId={projectId}
+        relativePath={target.relativePath}
+      />
+    );
   }
 
   const stop = walk ? walk.sections[walk.index] ?? null : null;

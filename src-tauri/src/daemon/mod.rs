@@ -11,6 +11,7 @@
 //!   `agent`：`claude`（默认，Claude Code）| `codebuddy`（CodeBuddy Code）
 
 pub(crate) mod attachments;
+pub(crate) mod comments;
 mod catalog;
 pub(crate) mod file_versions;
 mod chat_mode;
@@ -166,11 +167,13 @@ pub async fn steer_chat(
     project_id: String,
     message: String,
     attachments: Option<Vec<attachments::Attachment>>,
+    comment_attachments: Option<Vec<comments::CommentAttachment>>,
 ) -> Result<bool, String> {
     let project_id = sessions::validate_id(project_id.trim())?.to_string();
     let message = message.trim().to_string();
     let requested = attachments.unwrap_or_default();
-    if message.is_empty() && requested.is_empty() {
+    let requested_comments = comments::normalize_comment_attachments(&comment_attachments.unwrap_or_default());
+    if message.is_empty() && requested.is_empty() && requested_comments.is_empty() {
         return Err("message is required".to_string());
     }
     let Some(stdin_slot) = running.stdin_for(&project_id) else {
@@ -181,16 +184,31 @@ pub async fn steer_chat(
         workspace_dir_for(&app, &conn, &project_id)?
     };
     let attached = attachments::existing(&workspace, &requested);
-    if message.is_empty() && attached.is_empty() {
+    if message.is_empty() && attached.is_empty() && requested_comments.is_empty() {
         return Err("message is required".to_string());
     }
-    let outbound = format!("{message}{}", attachments::prompt_hint(&attached));
+    let outbound = format!(
+        "{message}{}{}",
+        attachments::prompt_hint(&attached),
+        comments::prompt_hint(&requested_comments)
+    );
     if !claude::steer_stdin(&stdin_slot, &outbound).await {
         return Ok(false);
     }
     // 送达后再入库（与 OpenDesign 的 /api/runs/:id/steer 一致）：记录失败不影响本轮继续运行
     let now = sessions::now_ms();
-    if with_db(&db, |conn| history::insert_user_message(conn, &project_id, &message, &attached, now)).is_none() {
+    if with_db(&db, |conn| {
+        history::insert_user_message_with_comments(
+            conn,
+            &project_id,
+            &message,
+            &attached,
+            &requested_comments,
+            now,
+        )
+    })
+    .is_none()
+    {
         eprintln!("[mainline-daemon] 引导消息已送达但写入历史失败");
     }
     Ok(true)
@@ -244,6 +262,7 @@ pub async fn chat(
     retry: Option<bool>,
     retry_failed_seq: Option<i64>,
     attachments: Option<Vec<attachments::Attachment>>,
+    comment_attachments: Option<Vec<comments::CommentAttachment>>,
     mode: Option<String>,
     instructions: Option<String>,
 ) -> Result<Value, String> {
@@ -252,10 +271,11 @@ pub async fn chat(
     // 重试发送失败的用户消息（C-45）：沿用库里已有的那一条，不清除不重复写入
     let retry_failed_seq = retry_failed_seq.filter(|seq| *seq > 0);
     let requested = attachments.unwrap_or_default();
+    let requested_comments = comments::normalize_comment_attachments(&comment_attachments.unwrap_or_default());
     // 发送模式：未知值在启动 CLI 前拒绝
     let mode = chat_mode::parse(mode.as_deref())?;
-    // 允许只发附件不写文字；重试时消息内容沿用库里的记录
-    if message.is_empty() && requested.is_empty() && !retry && retry_failed_seq.is_none() {
+    // 允许只发附件 / 评论不写文字；重试时消息内容沿用库里的记录
+    if message.is_empty() && requested.is_empty() && requested_comments.is_empty() && !retry && retry_failed_seq.is_none() {
         return Err("message is required".to_string());
     }
     // 项目 ID 会参与工作目录路径拼接，先做校验
@@ -323,7 +343,7 @@ pub async fn chat(
     // 附件：发送前重新校验（仍在工作目录内且文件存在）；重试时由下方从库里读取原消息的附件
     let reuse_user_row = retry || retry_failed_seq.is_some();
     let attached = if reuse_user_row { Vec::new() } else { attachments::existing(&workspace, &requested) };
-    if !reuse_user_row && message.is_empty() && attached.is_empty() {
+    if !reuse_user_row && message.is_empty() && attached.is_empty() && requested_comments.is_empty() {
         return Err("message is required".to_string());
     }
     let mut plan = sessions::plan_session(
@@ -362,16 +382,33 @@ pub async fn chat(
             Ok(seq)
         } else {
             Ok(with_db(&db, |conn| {
-                history::insert_user_message(conn, conversation_id, message, &attached, sessions::now_ms())
+                history::insert_user_message_with_comments(
+                    conn,
+                    conversation_id,
+                    message,
+                    &attached,
+                    &requested_comments,
+                    sessions::now_ms(),
+                )
             }))
         }
     })?;
-    // 本轮附件：新消息用刚校验过的列表；重试沿用库里该条用户消息的附件
+    // 本轮附件与评论：新消息用刚校验过的列表；重试沿用库里该条用户消息的附件与评论
     let attached = match (reuse_user_row, user_seq) {
         (true, Some(seq)) => with_db(&db, |conn| history::attachments_at(conn, conversation_id, seq)).unwrap_or_default(),
         _ => attached,
     };
-    let attachment_hint = attachments::prompt_hint(&attached);
+    let comment_attachments = match (reuse_user_row, user_seq) {
+        (true, Some(seq)) => with_db(&db, |conn| history::comment_attachments_at(conn, conversation_id, seq))
+            .map(|items| comments::normalize_comment_attachments(&items))
+            .unwrap_or_default(),
+        _ => requested_comments,
+    };
+    let attachment_hint = format!(
+        "{}{}",
+        attachments::prompt_hint(&attached),
+        comments::prompt_hint(&comment_attachments)
+    );
     let mut base = history_base(&plan, stored.as_ref());
     let mut prompt = build_prompt_for(&db, conversation_id, base, user_seq, message);
 
@@ -629,13 +666,15 @@ pub fn record_failed_send(
     message: String,
     error: String,
     attachments: Option<Vec<attachments::Attachment>>,
+    comment_attachments: Option<Vec<comments::CommentAttachment>>,
     seq: Option<i64>,
 ) -> Result<i64, String> {
     let project_id = sessions::validate_id(project_id.trim())?.to_string();
     let message = message.trim().to_string();
     let error = error.trim().to_string();
     let attached = attachments.unwrap_or_default();
-    if message.is_empty() && attached.is_empty() {
+    let comment_attachments = comments::normalize_comment_attachments(&comment_attachments.unwrap_or_default());
+    if message.is_empty() && attached.is_empty() && comment_attachments.is_empty() {
         return Err("message is required".to_string());
     }
     let now = sessions::now_ms();
@@ -649,8 +688,16 @@ pub fn record_failed_send(
     }
     sessions::ensure_conversation(&conn, &project_id, &project_id, now)
         .map_err(|err| format!("记录发送失败消息失败：{err}"))?;
-    history::insert_failed_user_message(&conn, &project_id, &message, &attached, &error, now)
-        .map_err(|err| format!("记录发送失败消息失败：{err}"))
+    history::insert_failed_user_message_with_comments(
+        &conn,
+        &project_id,
+        &message,
+        &attached,
+        &comment_attachments,
+        &error,
+        now,
+    )
+    .map_err(|err| format!("记录发送失败消息失败：{err}"))
 }
 
 /// 保存或清除助手回复完成行的赞 / 踩反馈（C-19）。

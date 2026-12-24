@@ -14,6 +14,7 @@ import { createToolCall } from "../toolDisplay";
 import type {
   AgentChannel,
   ChatAttachment,
+  ChatCommentAttachment,
   ChatMessage,
   ChatMessageFeedback,
   ChatMessageFeedbackChange,
@@ -499,6 +500,8 @@ export function useChat({
       options?: {
         retry?: boolean;
         attachments?: ChatAttachment[];
+        /** 随消息发送的原型评论上下文 */
+        commentAttachments?: ChatCommentAttachment[];
         projectId?: string;
         /** 重试发送失败的用户消息（C-45）：复用已有用户气泡，不追加新消息 */
         reuseUserMessage?: boolean;
@@ -515,11 +518,12 @@ export function useChat({
       const reuse = options?.reuseUserMessage === true;
       const retryFailedSeq = options?.retryFailedSeq ?? null;
       const attachments = options?.attachments ?? [];
+      const commentAttachments = options?.commentAttachments ?? [];
       // 首条消息发生在项目刚创建之后：可以显式指定项目，不依赖闭包里尚未更新的 activeProjectId
       const pid = options?.projectId ?? activeProjectId;
-      // 文字与附件至少有一样；只禁止同一个项目重复发送，其他项目仍可并行运行
+      // 文字、附件与评论上下文至少有一样；只禁止同一个项目重复发送，其他项目仍可并行运行
       if (
-        (!text && attachments.length === 0 && !retry && !reuse) ||
+        (!text && attachments.length === 0 && commentAttachments.length === 0 && !retry && !reuse) ||
         !pid ||
         runs[pid] ||
         dispatchingRef.current.has(pid)
@@ -545,6 +549,7 @@ export function useChat({
           startedAt: sentAt,
           localId,
           ...(attachments.length > 0 ? { attachments } : {}),
+          ...(commentAttachments.length > 0 ? { commentAttachments } : {}),
         });
       }
 
@@ -553,7 +558,18 @@ export function useChat({
       try {
         const res = await requestChat(
           text,
-          { projectId: pid, agent, model, effort, retry, retryFailedSeq, attachments, mode: sendMode, instructions },
+          {
+            projectId: pid,
+            agent,
+            model,
+            effort,
+            retry,
+            retryFailedSeq,
+            attachments,
+            commentAttachments,
+            mode: sendMode,
+            instructions,
+          },
           turn.handle,
         );
         console.log("[chat] agent 返回：", res);
@@ -574,7 +590,7 @@ export function useChat({
             onError?.(err);
           } else {
             // 发送失败（C-45）：不伪造助手回合，把失败原因盖在用户消息上并常驻「重试」
-            const seq = await recordFailedSend(pid, text, message, attachments, retryFailedSeq).catch(
+            const seq = await recordFailedSend(pid, text, message, attachments, retryFailedSeq, commentAttachments).catch(
               (recordErr) => {
                 console.error("[chat] 记录发送失败消息失败：", recordErr);
                 return null;
@@ -639,7 +655,11 @@ export function useChat({
    * 停止当前回合后重发。返回是否已送达。
    */
   const steer = useCallback(
-    async (text: string, attachments: ChatAttachment[] = []): Promise<boolean> => {
+    async (
+      text: string,
+      attachments: ChatAttachment[] = [],
+      commentAttachments: ChatCommentAttachment[] = [],
+    ): Promise<boolean> => {
       const pid = activeProjectId;
       if (!pid || !runs[pid]) return false;
       const now = Date.now();
@@ -651,10 +671,11 @@ export function useChat({
         steer: true,
         steerId,
         ...(attachments.length > 0 ? { attachments } : {}),
+        ...(commentAttachments.length > 0 ? { commentAttachments } : {}),
       });
       let delivered = false;
       try {
-        delivered = await steerChat(pid, text, attachments);
+        delivered = await steerChat(pid, text, attachments, commentAttachments);
       } catch (err) {
         console.error("[chat] 引导对话失败：", err);
       }
@@ -719,6 +740,7 @@ export function useChat({
       });
       return await send(message.text, {
         attachments: message.attachments ?? [],
+        commentAttachments: message.commentAttachments ?? [],
         reuseUserMessage: true,
         retryFailedSeq: seq,
         localId,

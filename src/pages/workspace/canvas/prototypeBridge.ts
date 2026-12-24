@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { COMMENT_BRIDGE } from "./commentBridge";
 
 /**
  * 生成中构建预览的文档组装与宿主 ↔ iframe 桥协议。
@@ -201,6 +202,23 @@ export function buildPreviewDocument(
     `<base href="${escapeAttr(options.baseHref)}" data-mainline-preview-base>${SANDBOX_SHIM}${BUILD_FOCUS_BRIDGE}`,
   );
   doc = injectBeforeBodyClose(doc, `<!-- mainline-preview:${options.version.replace(/--/g, "")} -->`);
+  return doc;
+}
+
+/**
+ * 组装普通 HTML 预览文档：与构建预览同样带 `<base>` 与存储垫片，
+ * 并注入注释桥（元素拾取 / 悬停 / 已保存评论位置跟踪）；不注入构建焦点桥。
+ */
+export function buildCommentPreviewDocument(
+  source: string,
+  options: { baseHref: string; version: string },
+): string {
+  let doc = wrapDocument(source);
+  doc = injectAfterHeadOpen(
+    doc,
+    `<base href="${escapeAttr(options.baseHref)}" data-mainline-preview-base>${SANDBOX_SHIM}${COMMENT_BRIDGE}`,
+  );
+  doc = injectBeforeBodyClose(doc, `<!-- mainline-comment:${options.version.replace(/--/g, "")} -->`);
   return doc;
 }
 

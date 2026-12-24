@@ -7,11 +7,13 @@ import {
   auditDesignSystem,
   createDesignSystem,
   listDesignSystems,
+  setPreviewCommentStatus,
   validateLinkedContexts,
   type DesignSystemAudit,
   type DesignSystemInput,
   type DesignSystemRecord,
 } from "../../daemon/api";
+import { emitCommentStatus } from "../../comments";
 import { detectKind, makeProjectName } from "../../data";
 import { Icon } from "../../icons";
 import type { AgentControl } from "../../components/AgentPicker";
@@ -24,9 +26,11 @@ import { useProjects } from "../../hooks/useProjects";
 import { useToast } from "../../hooks/useToast";
 import type {
   ChatAttachment,
+  ChatCommentAttachment,
   ChatMessage,
   ChatMode,
   LinkedDirContext,
+  PreviewCommentStatus,
   Project,
   ProjectKind,
   QueuedSend,
@@ -155,15 +159,42 @@ export function Workspace() {
     });
   };
 
-  const enqueueQueuedSend = (projectId: string, text: string, attachments: ChatAttachment[]) => {
+  const enqueueQueuedSend = (
+    projectId: string,
+    text: string,
+    attachments: ChatAttachment[],
+    commentAttachments: ChatCommentAttachment[] = [],
+  ) => {
     queuedSeqRef.current += 1;
     const item: QueuedSend = {
       id: `queued-${Date.now()}-${queuedSeqRef.current}`,
       text,
       attachments,
+      ...(commentAttachments.length > 0 ? { commentAttachments } : {}),
       createdAt: Date.now(),
     };
     setQueuedSends((prev) => ({ ...prev, [projectId]: [...(prev[projectId] ?? []), item] }));
+  };
+
+  /** 同步随消息发送的已保存评论状态（applying / needs_review / open）到后端与画布。 */
+  const updateCommentStatuses = async (
+    projectId: string,
+    commentAttachments: ChatCommentAttachment[] | undefined,
+    status: PreviewCommentStatus,
+  ) => {
+    const ids = Array.from(
+      new Set(
+        (commentAttachments ?? [])
+          .filter((item) => item.source === "saved-comment" && !item.id.startsWith("draft-"))
+          .map((item) => item.id),
+      ),
+    );
+    if (ids.length === 0) return;
+    const results = await Promise.all(
+      ids.map((id) => setPreviewCommentStatus(projectId, id, status).catch(() => false)),
+    );
+    const changed = ids.filter((_, index) => results[index]);
+    if (changed.length > 0) emitCommentStatus(projectId, changed, status);
   };
 
   /** 把队列里的一条消息真正发出；项目名与草稿状态与直接发送一致 */
@@ -180,17 +211,29 @@ export function Workspace() {
     });
     try {
       const wasDraft = !!project.draft;
-      const basis = item.text || item.attachments.map((attachment) => attachment.name).join(" ");
+      const basis =
+        item.text ||
+        item.attachments.map((attachment) => attachment.name).join(" ") ||
+        (item.commentAttachments ?? []).map((item) => item.label).join(" ");
       const kind: ProjectKind = project.mode === "prototype" ? detectKind(basis) : "landing";
       const name = makeProjectName(basis, kind);
-      const ok = await chat.send(item.text, { attachments: item.attachments, projectId: project.id });
+      await updateCommentStatuses(project.id, item.commentAttachments, "applying");
+      const ok = await chat.send(item.text, {
+        attachments: item.attachments,
+        commentAttachments: item.commentAttachments,
+        projectId: project.id,
+      });
       if (ok) {
         projects.finishGeneration(project.id, { kind, name });
         if (wasDraft) toast.show(`已生成：${name}`);
+        void updateCommentStatuses(project.id, item.commentAttachments, "needs_review");
+      } else {
+        void updateCommentStatuses(project.id, item.commentAttachments, "open");
       }
     } catch (err) {
       console.error("[queue] 发送排队消息失败：", err);
       toast.show("发送排队消息失败");
+      void updateCommentStatuses(project.id, item.commentAttachments, "open");
     } finally {
       queuedDispatchingRef.current = null;
       setQueueTick((tick) => tick + 1);
@@ -488,25 +531,59 @@ export function Workspace() {
     setOpenFileRequest({ projectId: pid, path, nonce: openFileNonceRef.current });
   };
 
-  const handleSend = async (text: string, attachments: ChatAttachment[]): Promise<boolean> => {
+  const handleSend = async (
+    text: string,
+    attachments: ChatAttachment[],
+    commentAttachments: ChatCommentAttachment[] = [],
+  ): Promise<boolean> => {
     const id = current?.id;
     if (!id) return false;
     // 生成中：输入区仍可发送，进入该项目自己的队列（C-12），等本轮结束后按顺序发出
     if (chat.busy) {
-      enqueueQueuedSend(id, text, attachments);
+      enqueueQueuedSend(id, text, attachments, commentAttachments);
       return true;
     }
     const wasDraft = !!current?.draft;
-    // 只发附件时，项目名以附件名为依据
-    const basis = text || attachments.map((item) => item.name).join(" ");
+    // 只发附件 / 评论时，项目名以附件名或评论目标为据
+    const basis =
+      text ||
+      attachments.map((item) => item.name).join(" ") ||
+      commentAttachments.map((item) => item.label).join(" ");
     // 普通对话项目不做原型类型识别，避免被归成移动端/幻灯片而误入原型预览
     const kind: ProjectKind = current?.mode === "prototype" ? detectKind(basis) : "landing";
     const name = makeProjectName(basis, kind);
-    const ok = await chat.send(text, { attachments });
+    const ok = await chat.send(text, { attachments, commentAttachments });
     if (!ok) return false;
     projects.finishGeneration(id, { kind, name });
     if (wasDraft) toast.show(`已生成：${name}`);
     return true;
+  };
+
+  /**
+   * 原型评论「发送到对话」：对齐 OpenDesign，每条评论各自成为一个任务，
+   * 评论正文作为任务正文；空闲时立刻发出，运行中进入队列按顺序执行。
+   */
+  const handleSendCommentAttachments = (comments: ChatCommentAttachment[]) => {
+    const id = current?.id;
+    if (!id || comments.length === 0) return;
+    for (const comment of comments) {
+      const note = (comment.comment ?? "").trim();
+      const taskAttachment: ChatCommentAttachment = {
+        ...comment,
+        comment: "",
+        commentContext: "query",
+      };
+      enqueueQueuedSend(id, note || comment.label || "评论", [], [taskAttachment]);
+    }
+    toast.show(
+      chat.busy
+        ? comments.length > 1
+          ? `${comments.length} 条评论任务已加入队列`
+          : "评论任务已加入队列"
+        : comments.length > 1
+          ? `正在发送 ${comments.length} 条评论任务`
+          : "正在发送评论任务",
+    );
   };
 
   // 队列行「引导对话」：优先把这条作为运行中引导追加到当前 CLI 进程（C-13，不中断当前回合）；
@@ -517,7 +594,7 @@ export function Workspace() {
     const item = (queuedSends[pid] ?? []).find((candidate) => candidate.id === id);
     if (!item) return;
     if (chat.busy) {
-      const steered = await chat.steer(item.text, item.attachments);
+      const steered = await chat.steer(item.text, item.attachments, item.commentAttachments);
       if (steered) {
         removeQueuedSend(pid, id);
         toast.show("已引导当前回合");
@@ -757,6 +834,7 @@ export function Workspace() {
               onChangeBaseDir={handleChangeBaseDir}
               onActiveFileChange={handleActiveFileChange}
               openFileRequest={openFileRequest}
+              onSendCommentAttachments={handleSendCommentAttachments}
             />
           </>
         )}

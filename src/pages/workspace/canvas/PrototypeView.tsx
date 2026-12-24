@@ -7,6 +7,7 @@ import {
   type PrototypeFile,
   type PrototypeProject,
 } from "../../../daemon/api";
+import { buildCommentPreviewDocument, prototypeBaseHref } from "./prototypeBridge";
 
 /**
  * 原型预览地址：用 asset 协议加载工作目录里的文件。
@@ -144,17 +145,79 @@ interface PrototypePreviewProps {
   path: string;
   revision: string | number;
   mobile: boolean;
+  /** 所属项目与相对路径：提供时走 srcDoc 注入注释桥 */
+  projectId?: string | null;
+  relativePath?: string | null;
 }
 
 /** 原型预览：iframe 加载工作目录里的 HTML，原型内的按钮、链接、表单可以直接操作 */
-export function PrototypePreview({ path, revision, mobile }: PrototypePreviewProps) {
+export function PrototypePreview({
+  path,
+  revision,
+  mobile,
+  projectId,
+  relativePath,
+}: PrototypePreviewProps) {
+  const [doc, setDoc] = useState<{ key: string; html: string } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const sourceKey = projectId && relativePath ? `${projectId}|${relativePath}|${revision}` : null;
+
+  useEffect(() => {
+    if (!projectId || !relativePath) {
+      setDoc(null);
+      setFailed(false);
+      return;
+    }
+    let alive = true;
+    setFailed(false);
+    prototypeSource(projectId, relativePath)
+      .then((source) => {
+        if (!alive) return;
+        if (source === null) {
+          setFailed(true);
+          return;
+        }
+        setDoc({
+          key: `${projectId}|${relativePath}|${revision}`,
+          html: buildCommentPreviewDocument(source, {
+            baseHref: prototypeBaseHref(path),
+            version: String(revision),
+          }),
+        });
+      })
+      .catch((err) => {
+        console.error("[prototype] 读取预览源码失败：", err);
+        if (alive) setFailed(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [projectId, relativePath, revision, path]);
+
+  const iframeClass = `block w-full border-0 bg-white ${mobile ? "h-[min(760px,82vh)]" : "h-[min(820px,80vh)]"}`;
+
+  // 没有项目上下文、读取失败或还在加载时：退回直接加载 asset URL（无注释桥）
+  if (!sourceKey || failed) {
+    return (
+      <iframe
+        title="原型预览"
+        src={prototypeFrameSrc(path, revision)}
+        // 允许脚本与表单；同源仅限于 asset 地址本身，与应用窗口的 tauri 源不同
+        sandbox="allow-scripts allow-forms allow-same-origin"
+        className={iframeClass}
+      />
+    );
+  }
+  if (!doc || doc.key !== sourceKey) {
+    return <div className={`flex items-center justify-center text-sm text-muted ${iframeClass}`}>正在加载预览…</div>;
+  }
   return (
     <iframe
       title="原型预览"
-      src={prototypeFrameSrc(path, revision)}
-      // 允许脚本与表单；同源仅限于 asset 地址本身，与应用窗口的 tauri 源不同
+      srcDoc={doc.html}
+      // 允许脚本、表单与同源（与普通 asset 预览保持一致）；注释桥由宿主协议驱动
       sandbox="allow-scripts allow-forms allow-same-origin"
-      className={`block w-full border-0 bg-white ${mobile ? "h-[min(760px,82vh)]" : "h-[min(820px,80vh)]"}`}
+      className={iframeClass}
     />
   );
 }

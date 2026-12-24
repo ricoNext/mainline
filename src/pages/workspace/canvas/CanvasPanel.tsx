@@ -1,10 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { importAttachmentPaths, prototypeFileDelete, prototypeFileRename } from "../../../daemon/api";
 import type { DesignSystemRecord, PrototypeFile } from "../../../daemon/api";
+import { previewCommentToAttachment, stageCommentDraft } from "../../../comments";
 import { contextAttachmentFor, stageAttachmentFiles, stageContextAttachment } from "../../../hooks/useAttachments";
-import type { CanvasMode, ChatAttachment, ChatMessage, Device, Prefs, Project } from "../../../types";
+import type {
+  CanvasMode,
+  ChatAttachment,
+  ChatCommentAttachment,
+  ChatMessage,
+  Device,
+  Prefs,
+  PreviewComment,
+  Project,
+} from "../../../types";
 import { CanvasFrame } from "./CanvasFrame";
 import { CanvasFileActions, CanvasToolbar } from "./CanvasToolbar";
+import { CommentLayer } from "./CommentLayer";
+import { CommentSidePanel } from "./CommentSidePanel";
+import { usePreviewComments } from "./usePreviewComments";
 import { DesignFiles } from "./DesignFiles";
 import { ExportDialog } from "./ExportDialog";
 import { PrototypePresent, type PresentMode } from "./PresentView";
@@ -50,6 +63,8 @@ interface CanvasPanelProps {
   onActiveFileChange?: (projectId: string, file: ChatAttachment | null) => void;
   /** 来自消息附件卡的打开文件请求（C-37） */
   openFileRequest?: OpenFileRequest | null;
+  /** 把评论附件作为独立任务发到对话（对齐 OpenDesign 的评论发送） */
+  onSendCommentAttachments?: (comments: ChatCommentAttachment[]) => void;
 }
 
 const WORKSPACE_TABS_PREFIX = "mainline.workspaceTabs.";
@@ -95,6 +110,7 @@ export function CanvasPanel({
   onChangeBaseDir,
   onActiveFileChange,
   openFileRequest,
+  onSendCommentAttachments,
 }: CanvasPanelProps) {
   const [mode, setMode] = useState<CanvasMode>("preview");
   const [exportOpen, setExportOpen] = useState(false);
@@ -108,6 +124,10 @@ export function CanvasPanel({
   const [presentMode, setPresentMode] = useState<PresentMode | null>(null);
   // 历史版本浮动面板是否打开
   const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
+  // 原型注释：工具栏注释模式、评论侧栏与当前选中的评论
+  const [commentMode, setCommentMode] = useState(false);
+  const [commentsPanelOpen, setCommentsPanelOpen] = useState(false);
+  const [selectedCommentId, setSelectedCommentId] = useState<string | null>(null);
   // 工作区标签页：固定首个 Design Files，其余为打开的文件
   const [openFiles, setOpenFiles] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<string>(DESIGN_FILES_TAB);
@@ -264,6 +284,8 @@ export function CanvasPanel({
       : entry
         ? files.find((file) => file.relativePath === entry.relativePath) ?? entry
         : null;
+  const commentFilePath = workingFile?.kind === "html" ? workingFile.relativePath : null;
+  const previewComments = usePreviewComments(projectId, commentFilePath);
 
   const steps = useMemo(() => runSteps(messages), [messages]);
   const startedAt = useMemo(() => turnStartedAt(messages), [messages]);
@@ -333,6 +355,15 @@ export function CanvasPanel({
   useEffect(() => {
     setVersionHistoryOpen(false);
   }, [projectId]);
+  useEffect(() => {
+    setCommentMode(false);
+    setCommentsPanelOpen(false);
+    setSelectedCommentId(null);
+  }, [projectId]);
+  useEffect(() => {
+    setSelectedCommentId(null);
+    setCommentMode(false);
+  }, [commentFilePath]);
   useEffect(() => {
     if (artifact == null) setVersionHistoryOpen(false);
   }, [artifact]);
@@ -419,6 +450,65 @@ export function CanvasPanel({
       notify(`截图失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       screenshotBusyRef.current = false;
+    }
+  };
+
+  /** 发送评论到对话：优先按 OpenDesign 语义各自排队 / 发送；否则回退到输入区草稿。 */
+  const handleSendCommentsToChat = (comments: PreviewComment[]) => {
+    if (!current || comments.length === 0) return;
+    if (onSendCommentAttachments) {
+      onSendCommentAttachments(comments.map(previewCommentToAttachment));
+      return;
+    }
+    for (const comment of comments) stageCommentDraft(current.id, comment);
+    notify(comments.length > 1 ? `${comments.length} 条评论已加入对话输入区` : "评论已加入对话输入区");
+  };
+
+  const handleSendCommentToChat = (comment: PreviewComment) => {
+    handleSendCommentsToChat([comment]);
+  };
+
+  /** 侧栏新建整页评论：没有选中画布元素时保存为 selector=html 的文件级评论。 */
+  const handleCreateWholePageComment = async (note: string): Promise<boolean> => {
+    if (!current || !commentFilePath) return false;
+    try {
+      await previewComments.save({
+        filePath: commentFilePath,
+        elementId: `file-comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        selector: "html",
+        label: workingFile?.name ?? commentFilePath,
+        text: "",
+        note,
+        position: { x: 0, y: 0, width: 0, height: 0 },
+        htmlHint: "",
+        style: {},
+      });
+      notify("评论已保存");
+      return true;
+    } catch (err) {
+      notify(`保存评论失败：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  };
+
+  const handleToggleCommentsPanel = () => {
+    setCommentsPanelOpen((open) => {
+      const next = !open;
+      // 与 OpenDesign 一致：打开评论侧栏时同时进入评论点选模式
+      if (next) setCommentMode(true);
+      return next;
+    });
+  };
+
+  const handleDeleteComment = async (comment: PreviewComment) => {
+    if (!current) return;
+    if (typeof window !== "undefined" && !window.confirm("删除这条评论？")) return;
+    try {
+      await previewComments.remove(comment.id);
+      if (selectedCommentId === comment.id) setSelectedCommentId(null);
+      notify("评论已删除");
+    } catch (err) {
+      notify(`删除评论失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -526,6 +616,18 @@ export function CanvasPanel({
       zoom={zoom}
       onZoomChange={setZoom}
       onScreenshot={workingFile?.kind === "html" ? () => void handleScreenshotToChat() : undefined}
+      commentMode={commentMode}
+      onToggleComment={
+        workingFile?.kind === "html"
+          ? () => {
+              setCommentMode((active) => !active);
+              setSelectedCommentId(null);
+            }
+          : undefined
+      }
+      commentCount={previewComments.comments.filter((comment) => comment.status === "open").length}
+      commentsPanelOpen={commentsPanelOpen}
+      onToggleCommentsPanel={workingFile?.kind === "html" ? handleToggleCommentsPanel : undefined}
     />
   ) : null;
 
@@ -571,19 +673,59 @@ export function CanvasPanel({
               ) : (
                 <>
                   {activeIsHtml ? toolbar : null}
-                  <CanvasFrame
-                    project={current}
-                    mode={mode}
-                    revision={revision}
-                    artifact={artifact}
-                    files={files}
-                    activeFile={activeFile?.relativePath ?? null}
-                    running={running}
-                    building={building}
-                    steps={steps}
-                    phase={phase}
-                    zoom={zoom}
-                  />
+                  <div className="flex min-h-0 min-w-0 flex-[1_1_0px]">
+                    <CanvasFrame
+                      project={current}
+                      mode={mode}
+                      revision={revision}
+                      artifact={artifact}
+                      files={files}
+                      activeFile={activeFile?.relativePath ?? null}
+                      running={running}
+                      building={building}
+                      steps={steps}
+                      phase={phase}
+                      zoom={zoom}
+                      overlay={
+                        mode === "preview" && commentFilePath && workingFile?.kind === "html" ? (
+                          <CommentLayer
+                            key={commentFilePath}
+                            projectId={current.id}
+                            filePath={commentFilePath}
+                            frameKey={`${revision}:${workingFile.path}`}
+                            comments={previewComments.comments}
+                            commentMode={commentMode}
+                            selectedId={selectedCommentId}
+                            onSelectedIdChange={setSelectedCommentId}
+                            onSave={previewComments.save}
+                            onDelete={previewComments.remove}
+                            onSend={handleSendCommentToChat}
+                            onExitCommentMode={() => setCommentMode(false)}
+                            onOpenPanel={() => setCommentsPanelOpen(true)}
+                            notify={notify}
+                          />
+                        ) : undefined
+                      }
+                    />
+                    {commentFilePath && commentsPanelOpen ? (
+                      <CommentSidePanel
+                        projectName={current.name}
+                        filePath={commentFilePath}
+                        comments={previewComments.comments}
+                        selectedId={selectedCommentId}
+                        onSelect={(id) => {
+                          setMode("preview");
+                          setSelectedCommentId(id);
+                          setCommentMode(false);
+                        }}
+                        onDelete={(comment) => void handleDeleteComment(comment)}
+                        onSend={handleSendCommentToChat}
+                        onSendMany={handleSendCommentsToChat}
+                        onCreate={handleCreateWholePageComment}
+                        onClose={() => setCommentsPanelOpen(false)}
+                      />
+                    ) : null}
+                  </div>
                 </>
               )}
             </>

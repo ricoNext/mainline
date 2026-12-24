@@ -6,6 +6,10 @@ import { PresentMenu, type PresentMode } from "./PresentView";
 
 const tbGhost =
   "inline-flex h-[34px] w-[34px] flex-none items-center justify-center rounded-[10px] border-0 bg-transparent text-fg2 transition-[background-color,color] duration-[180ms] ease-out hover:bg-surface-warm";
+// 选中态单独一套类：不能和 tbGhost 的 bg-transparent / text-fg2 拼在一起，
+// Tailwind 生成顺序里后者可能覆盖前者，导致图标看起来没有选中效果。
+const tbGhostActive =
+  "inline-flex h-[34px] w-[34px] flex-none items-center justify-center rounded-[10px] border-0 bg-accent-soft text-accent transition-[background-color,color] duration-[180ms] ease-out hover:bg-accent-soft";
 const fileActionIcon =
   "inline-flex h-7 w-7 flex-none items-center justify-center rounded-lg border-0 bg-surface-warm text-fg2 transition-[background-color,color] duration-[180ms] ease-out hover:bg-[#eef0f3] hover:text-fg";
 const segBtn =
@@ -162,6 +166,16 @@ interface CanvasToolbarProps {
   onZoomChange?: (zoom: number) => void;
   /** 把当前预览截图发送到对话输入框 */
   onScreenshot?: () => void;
+  /** 是否处于原型注释模式 */
+  commentMode?: boolean;
+  /** 切换原型注释模式（点选元素添加评论） */
+  onToggleComment?: () => void;
+  /** 当前文件的 open 评论数量 */
+  commentCount?: number;
+  /** 评论侧栏是否打开 */
+  commentsPanelOpen?: boolean;
+  /** 切换评论侧栏 */
+  onToggleCommentsPanel?: () => void;
 }
 
 /** 查看器工具栏：生成预览开关 / 刷新 / 预览|代码 / 设备 / 缩放 */
@@ -178,6 +192,11 @@ export function CanvasToolbar({
   zoom,
   onZoomChange,
   onScreenshot,
+  commentMode = false,
+  onToggleComment,
+  commentCount = 0,
+  commentsPanelOpen = false,
+  onToggleCommentsPanel,
 }: CanvasToolbarProps) {
   return (
     <div className="flex flex-none items-center border-b border-border-soft bg-white px-4 pb-3 pt-2.5 max-[760px]:px-3 max-[760px]:pb-2.5 max-[760px]:pt-2">
@@ -245,8 +264,44 @@ export function CanvasToolbar({
           />
         )}
 
-        {showViewControls && mode === "preview" && (onScreenshot || (zoom !== undefined && onZoomChange)) ? (
+        {showViewControls &&
+        mode === "preview" &&
+        (onScreenshot ||
+          onToggleComment ||
+          onToggleCommentsPanel ||
+          (zoom !== undefined && onZoomChange)) ? (
           <div className="ml-auto flex flex-none items-center gap-1.5">
+            {onToggleComment ? (
+              <button
+                type="button"
+                data-testid="canvas-comment-toggle"
+                aria-pressed={commentMode}
+                aria-label={commentMode ? "退出注释模式" : "在预览上添加评论"}
+                title={commentMode ? "退出注释模式" : "注释（点击元素或空白处；Alt / Option + 点击任意位置放置图钉）"}
+                onClick={onToggleComment}
+                className={commentMode ? tbGhostActive : tbGhost}
+              >
+                <Icon name="comment-plus" size={16} />
+              </button>
+            ) : null}
+            {onToggleCommentsPanel ? (
+              <button
+                type="button"
+                data-testid="canvas-comments-panel-toggle"
+                aria-pressed={commentsPanelOpen}
+                aria-label={commentsPanelOpen ? "收起评论列表" : "显示评论列表"}
+                title="评论列表"
+                onClick={onToggleCommentsPanel}
+                className={`relative ${commentsPanelOpen ? tbGhostActive : tbGhost}`}
+              >
+                <Icon name="chat" size={16} />
+                {commentCount > 0 ? (
+                  <span className="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold leading-none text-white">
+                    {commentCount > 99 ? "99+" : commentCount}
+                  </span>
+                ) : null}
+              </button>
+            ) : null}
             {onScreenshot ? (
               <button
                 type="button"

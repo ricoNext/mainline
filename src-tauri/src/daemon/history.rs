@@ -10,6 +10,7 @@ use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::attachments::Attachment;
+use super::comments::CommentAttachment;
 use super::events::{self, StoredEvent};
 use super::sessions::{self, StoredSession};
 
@@ -46,6 +47,9 @@ pub struct HistoryMessage {
     pub created_at: i64,
     /// 用户消息随附的附件；没有附件时为空
     pub attachments: Vec<Attachment>,
+    /// 用户消息随附的原型评论上下文；没有时为空
+    #[serde(default)]
+    pub comment_attachments: Vec<CommentAttachment>,
     /// 用户消息在启动回合前发送失败（C-45）：界面保留气泡并常驻「重试」
     #[serde(default)]
     pub send_failed: bool,
@@ -66,10 +70,11 @@ pub fn insert_message(
     content: &str,
     now: i64,
 ) -> rusqlite::Result<i64> {
-    insert_row(conn, conversation_id, role, agent, content, None, None, now)
+    insert_row(conn, conversation_id, role, agent, content, None, None, None, now)
 }
 
 /// 写入用户消息及其附件（没有附件时不写入列）。
+#[cfg(test)]
 pub fn insert_user_message(
     conn: &Connection,
     conversation_id: &str,
@@ -77,12 +82,39 @@ pub fn insert_user_message(
     attachments: &[Attachment],
     now: i64,
 ) -> rusqlite::Result<i64> {
+    insert_user_message_with_comments(conn, conversation_id, content, attachments, &[], now)
+}
+
+/// 写入用户消息及其附件、评论上下文（空列表对应 NULL 列）。
+pub fn insert_user_message_with_comments(
+    conn: &Connection,
+    conversation_id: &str,
+    content: &str,
+    attachments: &[Attachment],
+    comment_attachments: &[CommentAttachment],
+    now: i64,
+) -> rusqlite::Result<i64> {
     let attachments_json = if attachments.is_empty() {
         None
     } else {
         serde_json::to_string(attachments).ok()
     };
-    insert_row(conn, conversation_id, "user", None, content, None, attachments_json.as_deref(), now)
+    let comments_json = if comment_attachments.is_empty() {
+        None
+    } else {
+        serde_json::to_string(comment_attachments).ok()
+    };
+    insert_row(
+        conn,
+        conversation_id,
+        "user",
+        None,
+        content,
+        None,
+        attachments_json.as_deref(),
+        comments_json.as_deref(),
+        now,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -94,13 +126,14 @@ fn insert_row(
     content: &str,
     events_json: Option<&str>,
     attachments_json: Option<&str>,
+    comment_attachments_json: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<i64> {
     conn.query_row(
-        "INSERT INTO messages (id, conversation_id, seq, role, agent, content, events_json, attachments_json, created_at)
+        "INSERT INTO messages (id, conversation_id, seq, role, agent, content, events_json, attachments_json, comment_attachments_json, created_at)
          VALUES (?1, ?2,
                  (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conversation_id = ?2),
-                 ?3, ?4, ?5, ?6, ?7, ?8)
+                 ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          RETURNING seq",
         params![
             uuid::Uuid::new_v4().to_string(),
@@ -110,6 +143,7 @@ fn insert_row(
             content,
             events_json,
             attachments_json,
+            comment_attachments_json,
             now
         ],
         |row| row.get(0),
@@ -117,6 +151,7 @@ fn insert_row(
 }
 
 /// 记录一条在启动回合前发送失败的用户消息（C-45）：保留正文与附件，供重试复用。
+#[cfg(test)]
 pub fn insert_failed_user_message(
     conn: &Connection,
     conversation_id: &str,
@@ -125,22 +160,41 @@ pub fn insert_failed_user_message(
     error: &str,
     now: i64,
 ) -> rusqlite::Result<i64> {
+    insert_failed_user_message_with_comments(conn, conversation_id, content, attachments, &[], error, now)
+}
+
+/// 记录发送失败的用户消息（含评论上下文）。
+pub fn insert_failed_user_message_with_comments(
+    conn: &Connection,
+    conversation_id: &str,
+    content: &str,
+    attachments: &[Attachment],
+    comment_attachments: &[CommentAttachment],
+    error: &str,
+    now: i64,
+) -> rusqlite::Result<i64> {
     let attachments_json = if attachments.is_empty() {
         None
     } else {
         serde_json::to_string(attachments).ok()
     };
+    let comments_json = if comment_attachments.is_empty() {
+        None
+    } else {
+        serde_json::to_string(comment_attachments).ok()
+    };
     conn.query_row(
-        "INSERT INTO messages (id, conversation_id, seq, role, content, attachments_json, created_at, send_failed, send_error)
+        "INSERT INTO messages (id, conversation_id, seq, role, content, attachments_json, comment_attachments_json, created_at, send_failed, send_error)
          VALUES (?1, ?2,
                  (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conversation_id = ?2),
-                 'user', ?3, ?4, ?5, 1, ?6)
+                 'user', ?3, ?4, ?5, ?6, 1, ?7)
          RETURNING seq",
         params![
             uuid::Uuid::new_v4().to_string(),
             conversation_id,
             content,
             attachments_json,
+            comments_json,
             now,
             error
         ],
@@ -234,6 +288,20 @@ pub fn attachments_at(conn: &Connection, conversation_id: &str, seq: i64) -> rus
     Ok(json.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default())
 }
 
+/// 读取某条用户消息随附的评论上下文（重试时沿用）。
+pub fn comment_attachments_at(
+    conn: &Connection,
+    conversation_id: &str,
+    seq: i64,
+) -> rusqlite::Result<Vec<CommentAttachment>> {
+    let json: Option<String> = conn.query_row(
+        "SELECT comment_attachments_json FROM messages WHERE conversation_id = ?1 AND seq = ?2",
+        params![conversation_id, seq],
+        |row| row.get(0),
+    )?;
+    Ok(json.and_then(|json| serde_json::from_str::<Vec<CommentAttachment>>(&json).ok()).unwrap_or_default())
+}
+
 /// 把一行查询结果转成 `HistoryMessage`。事件 / 附件 JSON 损坏时只记录日志，降级为没有它的消息。
 fn from_row(row: &Row<'_>) -> rusqlite::Result<HistoryMessage> {
     let events_json: Option<String> = row.get(3)?;
@@ -262,6 +330,16 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<HistoryMessage> {
             None
         }
     });
+    let comment_attachments_json: Option<String> = row.get(10)?;
+    let comment_attachments = comment_attachments_json
+        .and_then(|json| match serde_json::from_str::<Vec<CommentAttachment>>(&json) {
+            Ok(list) => Some(list),
+            Err(err) => {
+                eprintln!("[mainline-daemon] 无法解析消息评论上下文：{err}");
+                None
+            }
+        })
+        .unwrap_or_default();
     Ok(HistoryMessage {
         seq: row.get(6)?,
         role: row.get(0)?,
@@ -270,6 +348,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<HistoryMessage> {
         events,
         created_at: row.get(4)?,
         attachments,
+        comment_attachments,
         send_failed: row.get::<_, i64>(7)? != 0,
         send_error: row.get(8)?,
         feedback,
@@ -285,7 +364,7 @@ pub fn load_between(
 ) -> rusqlite::Result<Vec<HistoryMessage>> {
     let mut stmt = conn.prepare(
         "SELECT role, agent, content, events_json, created_at, attachments_json,
-                seq, send_failed, send_error, feedback_json
+                seq, send_failed, send_error, feedback_json, comment_attachments_json
          FROM messages
          WHERE conversation_id = ?1 AND seq > ?2 AND seq < ?3
          ORDER BY seq ASC",
@@ -298,7 +377,7 @@ pub fn load_between(
 pub fn load_all(conn: &Connection, conversation_id: &str) -> rusqlite::Result<Vec<HistoryMessage>> {
     let mut stmt = conn.prepare(
         "SELECT role, agent, content, events_json, created_at, attachments_json,
-                seq, send_failed, send_error, feedback_json
+                seq, send_failed, send_error, feedback_json, comment_attachments_json
          FROM messages
          WHERE conversation_id = ?1
          ORDER BY seq ASC",
@@ -348,7 +427,7 @@ pub fn record_failure(
     events_json: &str,
     now: i64,
 ) -> rusqlite::Result<()> {
-    insert_row(conn, conversation_id, "assistant", Some(agent), "", Some(events_json), None, now)?;
+    insert_row(conn, conversation_id, "assistant", Some(agent), "", Some(events_json), None, None, now)?;
     Ok(())
 }
 
@@ -398,6 +477,7 @@ pub fn record_reply(
         Some(agent),
         content,
         events_json,
+        None,
         None,
         now,
     )?;
@@ -466,7 +546,7 @@ mod tests {
         assert_eq!(
             all,
             vec![
-                HistoryMessage { seq: 1, role: "user".into(), agent: None, content: "u1".into(), events: None, created_at: 1, attachments: Vec::new(), send_failed: false, send_error: None, feedback: None },
+                HistoryMessage { seq: 1, role: "user".into(), agent: None, content: "u1".into(), events: None, created_at: 1, attachments: Vec::new(), comment_attachments: Vec::new(), send_failed: false, send_error: None, feedback: None },
                 HistoryMessage {
                     seq: 2,
                     role: "assistant".into(),
@@ -475,6 +555,7 @@ mod tests {
                     events: None,
                     created_at: 2,
                     attachments: Vec::new(),
+                    comment_attachments: Vec::new(),
                     send_failed: false,
                     send_error: None,
                     feedback: None,
@@ -492,7 +573,7 @@ mod tests {
     #[test]
     fn build_prompt_marks_history_roles_and_agents() {
         let history = vec![
-            HistoryMessage { seq: 1, role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1, attachments: Vec::new(), send_failed: false, send_error: None, feedback: None },
+            HistoryMessage { seq: 1, role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1, attachments: Vec::new(), comment_attachments: Vec::new(), send_failed: false, send_error: None, feedback: None },
             HistoryMessage {
                 seq: 2,
                 role: "assistant".into(),
@@ -501,6 +582,7 @@ mod tests {
                 events: None,
                 created_at: 2,
                 attachments: Vec::new(),
+                comment_attachments: Vec::new(),
                 send_failed: false,
                 send_error: None,
                 feedback: None,
@@ -616,11 +698,12 @@ mod tests {
             events: Some(vec![StoredEvent::Error { message: "boom".into() }]),
             created_at: 2,
             attachments: Vec::new(),
+            comment_attachments: Vec::new(),
             send_failed: false,
             send_error: None,
             feedback: None,
         };
-        let question = HistoryMessage { seq: 1, role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1, attachments: Vec::new(), send_failed: false, send_error: None, feedback: None };
+        let question = HistoryMessage { seq: 1, role: "user".into(), agent: None, content: "第一问".into(), events: None, created_at: 1, attachments: Vec::new(), comment_attachments: Vec::new(), send_failed: false, send_error: None, feedback: None };
 
         // 只有失败记录时，提示词就是当前消息本身
         assert_eq!(build_prompt(std::slice::from_ref(&failed), "第二问"), "第二问");
@@ -665,6 +748,7 @@ mod tests {
             events: None,
             created_at: 1,
             attachments: vec![attachment("brief.md"), attachment("hero.png")],
+            comment_attachments: Vec::new(),
             send_failed: false,
             send_error: None,
             feedback: None,

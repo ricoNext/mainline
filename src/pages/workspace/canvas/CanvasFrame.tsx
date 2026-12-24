@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { PrototypeFile } from "../../../daemon/api";
 import { KIND_META } from "../../../data";
 import type { CanvasMode, Project } from "../../../types";
@@ -28,6 +28,8 @@ interface CanvasFrameProps {
   phase: "planning" | "production";
   /** 预览缩放比例（百分比，100 为原始大小）；代码视图不缩放 */
   zoom: number;
+  /** 叠加在预览画面之上的画布层（原型注释标记与编辑框） */
+  overlay?: ReactNode;
 }
 
 /**
@@ -49,6 +51,7 @@ export function CanvasFrame({
   steps,
   phase,
   zoom,
+  overlay,
 }: CanvasFrameProps) {
   const device = project.device;
   const meta = KIND_META[project.kind] || KIND_META.landing;
@@ -145,9 +148,25 @@ export function CanvasFrame({
     );
   } else if (selected && selected.kind === "html") {
     // 任意项目里打开的 HTML 都直接预览（普通对话项目上传的页面没有 artifact）
-    body = <PrototypePreview path={selected.path} revision={artifactRevision} mobile={mobile} />;
+    body = (
+      <PrototypePreview
+        path={selected.path}
+        revision={artifactRevision}
+        mobile={mobile}
+        projectId={project.id}
+        relativePath={selected.relativePath}
+      />
+    );
   } else if (hasPrototype && selected) {
-    body = <PrototypePreview path={selected.path} revision={artifactRevision} mobile={mobile} />;
+    body = (
+      <PrototypePreview
+        path={selected.path}
+        revision={artifactRevision}
+        mobile={mobile}
+        projectId={project.id}
+        relativePath={selected.relativePath}
+      />
+    );
   } else if (running) {
     body = <CanvasPending status="running" steps={steps} phase={phase} />;
   } else if (draft) {
@@ -186,7 +205,10 @@ export function CanvasFrame({
           className={`${baseWidth ? "" : frameWidth} overflow-hidden rounded-xl border border-border bg-white shadow-raised transition-[width] duration-[260ms] ease-out`}
         >
           <div id="frameView" className={flush ? "p-0" : "p-5"}>
-            {body}
+            <div className="relative">
+              {body}
+              {overlay}
+            </div>
           </div>
         </div>
       </div>

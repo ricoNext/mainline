@@ -3,11 +3,15 @@ import type {
   AgentCatalog,
   AgentChannel,
   ChatAttachment,
+  ChatCommentAttachment,
   ChatMessage,
   ChatMessageFeedback,
   ChatMode,
   Device,
   LinkedDirContext,
+  PreviewComment,
+  PreviewCommentInput,
+  PreviewCommentStatus,
   ProjectKind,
   ProjectMetadata,
   ReferenceProject,
@@ -83,6 +87,8 @@ interface StoredMessage {
   createdAt: number;
   /** 用户消息随附的附件；助手消息与没有附件的消息为空数组 */
   attachments?: ChatAttachment[] | null;
+  /** 用户消息随附的原型评论上下文 */
+  commentAttachments?: ChatCommentAttachment[] | null;
   /** 用户消息在启动回合前发送失败（C-45） */
   sendFailed?: boolean;
   sendError?: string | null;
@@ -112,6 +118,8 @@ export interface ChatOptions {
   retryFailedSeq?: number | null;
   /** 随消息发送的附件（已复制进工作目录，按用户选择的顺序排列） */
   attachments?: ChatAttachment[];
+  /** 随消息发送的原型评论上下文（硬范围修改目标） */
+  commentAttachments?: ChatCommentAttachment[];
   /** 发送模式：不传或 `chat` 为普通对话，`prototype` 走原型生成 */
   mode?: ChatMode;
   /** 全局规则：附加到系统提示词末尾（空值不传） */
@@ -140,6 +148,7 @@ export async function chat(
     retry: options.retry,
     retryFailedSeq: options.retryFailedSeq ?? null,
     attachments: options.attachments ?? [],
+    commentAttachments: options.commentAttachments ?? [],
     mode: options.mode ?? "chat",
     instructions: options.instructions ?? "",
     channel,
@@ -194,12 +203,14 @@ export function recordFailedSend(
   error: string,
   attachments: ChatAttachment[] = [],
   seq?: number | null,
+  commentAttachments: ChatCommentAttachment[] = [],
 ): Promise<number> {
   return invoke<number>("record_failed_send", {
     projectId,
     message,
     error,
     attachments,
+    commentAttachments,
     seq: seq ?? null,
   });
 }
@@ -231,8 +242,42 @@ export function steerChat(
   projectId: string,
   message: string,
   attachments: ChatAttachment[] = [],
+  commentAttachments: ChatCommentAttachment[] = [],
 ): Promise<boolean> {
-  return invoke<boolean>("steer_chat", { projectId, message, attachments });
+  return invoke<boolean>("steer_chat", { projectId, message, attachments, commentAttachments });
+}
+
+/** 列出某个项目（可限定文件）的原型注释，按排序键从新到旧 */
+export function listPreviewComments(
+  projectId: string,
+  filePath?: string | null,
+): Promise<PreviewComment[]> {
+  return invoke<PreviewComment[]>("list_preview_comments", {
+    projectId,
+    filePath: filePath ?? null,
+  });
+}
+
+/** 新建或编辑一条原型注释 */
+export function savePreviewComment(
+  projectId: string,
+  comment: PreviewCommentInput,
+): Promise<PreviewComment> {
+  return invoke<PreviewComment>("save_preview_comment", { projectId, comment });
+}
+
+/** 删除一条原型注释 */
+export function deletePreviewComment(projectId: string, id: string): Promise<boolean> {
+  return invoke<boolean>("delete_preview_comment", { projectId, id });
+}
+
+/** 更新注释状态（open / attached / applying / needs_review / resolved / failed） */
+export function setPreviewCommentStatus(
+  projectId: string,
+  id: string,
+  status: PreviewCommentStatus,
+): Promise<boolean> {
+  return invoke<boolean>("set_preview_comment_status", { projectId, id, status });
 }
 
 /** 读取全部项目（按创建时间倒序） */
@@ -304,6 +349,9 @@ function userFieldsOf(row: StoredMessage): {
 } {
   return {
     ...(row.attachments && row.attachments.length > 0 ? { attachments: row.attachments } : {}),
+    ...(row.commentAttachments && row.commentAttachments.length > 0
+      ? { commentAttachments: row.commentAttachments }
+      : {}),
     ...(typeof row.seq === "number" ? { seq: row.seq, localId: `user-${row.seq}` } : {}),
     ...(row.sendFailed ? { sendFailed: true, ...(row.sendError ? { sendError: row.sendError } : {}) } : {}),
   };

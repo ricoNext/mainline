@@ -3,6 +3,78 @@ export type Device = "desktop" | "tablet" | "mobile";
 export type PaletteKey = "blue" | "green" | "ink" | "sky";
 export type ExportFmt = "html" | "zip" | "png" | "pdf";
 export type CanvasMode = "preview" | "code";
+/** 预览注释状态（与 OpenDesign 的 PreviewCommentStatus 对齐） */
+export type PreviewCommentStatus =
+  | "open"
+  | "attached"
+  | "applying"
+  | "needs_review"
+  | "resolved"
+  | "failed";
+
+export interface PreviewCommentPosition {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 目标元素的计算样式白名单快照 */
+export type PreviewCommentStyle = Record<string, string>;
+
+/** 预览上的持久化注释（Rust `PreviewComment` 的镜像） */
+export interface PreviewComment {
+  id: string;
+  filePath: string;
+  elementId: string;
+  selector: string;
+  label: string;
+  /** 目标元素当时文本摘要 */
+  text: string;
+  /** 用户写的评论正文 */
+  note: string;
+  position: PreviewCommentPosition;
+  htmlHint: string;
+  style: PreviewCommentStyle;
+  status: PreviewCommentStatus;
+  pinSeq: number;
+  sortKey: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 保存 / 编辑注释时提交的输入 */
+export interface PreviewCommentInput {
+  id?: string;
+  filePath: string;
+  elementId: string;
+  selector: string;
+  label: string;
+  text: string;
+  note: string;
+  position: PreviewCommentPosition;
+  htmlHint: string;
+  style: PreviewCommentStyle;
+  status?: PreviewCommentStatus;
+}
+
+/** 随用户消息发送的评论上下文（Rust `CommentAttachment` 的镜像） */
+export interface ChatCommentAttachment {
+  id: string;
+  order?: number | null;
+  filePath: string;
+  elementId: string;
+  selector: string;
+  label: string;
+  comment: string;
+  currentText?: string;
+  pagePosition?: PreviewCommentPosition | null;
+  htmlHint?: string;
+  style?: PreviewCommentStyle;
+  source?: "saved-comment" | "board-batch";
+  /** 评论正文已作为任务正文发送时标记为 query，避免在提示词里重复 */
+  commentContext?: "query" | "context";
+}
 export type AgentChannel = "claude" | "codebuddy";
 /** 发送模式：普通对话，或按原型生成（输入区的「原型」开关决定） */
 export type ChatMode = "chat" | "prototype";
@@ -141,6 +213,8 @@ export interface QueuedSend {
   id: string;
   text: string;
   attachments: ChatAttachment[];
+  /** 随消息排队的原型评论上下文 */
+  commentAttachments?: ChatCommentAttachment[];
   createdAt: number;
 }
 
@@ -184,6 +258,8 @@ export interface ChatMessage {
   text: string;
   /** 用户消息随附的附件；没有附件时缺省 */
   attachments?: ChatAttachment[];
+  /** 用户消息随附的原型评论上下文；没有时缺省 */
+  commentAttachments?: ChatCommentAttachment[];
   /** 存在时此消息渲染为工具行，而不是文字气泡 */
   tool?: ToolCall;
   /** 存在时此消息渲染为可折叠的思考过程（默认收起），text 为空 */

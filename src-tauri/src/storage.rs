@@ -142,6 +142,32 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE design_systems ADD COLUMN github_urls_json TEXT;
     "#,
+    // 011：原型预览注释与用户消息随附的评论上下文
+    r#"
+    CREATE TABLE preview_comments (
+        id           TEXT PRIMARY KEY,
+        project_id   TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+        file_path    TEXT NOT NULL,
+        element_id   TEXT NOT NULL,
+        selector     TEXT NOT NULL,
+        label        TEXT NOT NULL,
+        text         TEXT NOT NULL DEFAULT '',
+        note         TEXT NOT NULL DEFAULT '',
+        position_json TEXT NOT NULL,
+        html_hint    TEXT NOT NULL DEFAULT '',
+        style_json   TEXT NOT NULL DEFAULT '{}',
+        status       TEXT NOT NULL DEFAULT 'open',
+        pin_seq      INTEGER NOT NULL,
+        sort_key     INTEGER NOT NULL,
+        created_at   INTEGER NOT NULL,
+        updated_at   INTEGER NOT NULL,
+        UNIQUE (project_id, file_path, pin_seq)
+    );
+    CREATE INDEX idx_preview_comments_project_file
+        ON preview_comments (project_id, file_path, sort_key DESC);
+
+    ALTER TABLE messages ADD COLUMN comment_attachments_json TEXT;
+    "#,
 ];
 
 /// 应用当前应有的数据库版本号：SQL 迁移条数加上末尾的 schema 修复步骤。

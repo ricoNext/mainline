@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type RefObject } from "react";
 import { AgentPicker, type AgentControl } from "../../../components/AgentPicker";
+import { COMMENT_DRAFT_EVENT, type CommentDraftDetail } from "../../../comments";
 import { prototypeProject, type PrototypeFile } from "../../../daemon/api";
 import { composeQuotedPrompt, normalizeQuoteText } from "../../../quoteText";
 import { pickAttachmentPaths } from "../../../daemon/dialog";
@@ -14,6 +15,7 @@ import {
 import { Icon } from "../../../icons";
 import type {
   ChatAttachment,
+  ChatCommentAttachment,
   ChatMessage,
   ChatMessageFeedbackChange,
   ChatMode,
@@ -45,7 +47,11 @@ interface ChatPaneProps {
   busy: boolean;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   /** 已有项目：发送文字与已就绪的附件（附件已复制进工作目录）；返回是否受理 */
-  onSend: (text: string, attachments: ChatAttachment[]) => Promise<boolean>;
+  onSend: (
+    text: string,
+    attachments: ChatAttachment[],
+    commentAttachments?: ChatCommentAttachment[],
+  ) => Promise<boolean>;
   /** 尚无项目：首次发送时才创建项目 */
   onStartProject: StartProjectHandler;
   onStop: () => void;
@@ -200,7 +206,11 @@ interface PromptComposerProps {
   canSend: boolean;
   busy: boolean;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
-  onSend: (text: string, attachments: ChatAttachment[]) => Promise<boolean>;
+  onSend: (
+    text: string,
+    attachments: ChatAttachment[],
+    commentAttachments?: ChatCommentAttachment[],
+  ) => Promise<boolean>;
   onStop: () => void;
   quotes: ChatQuote[];
   onClearQuotes: () => void;
@@ -234,7 +244,24 @@ function PromptComposer({
   activeFileContext = null,
 }: PromptComposerProps) {
   const [prompt, setPrompt] = useState("");
+  const [commentAttachments, setCommentAttachments] = useState<ChatCommentAttachment[]>([]);
   const staging = useAttachments(projectId);
+  // 画布上的原型注释「发送到对话」：放进当前输入区，等待用户补充说明后一起发送
+  useEffect(() => {
+    const onCommentDraft = (event: Event) => {
+      const detail = (event as CustomEvent<CommentDraftDetail | undefined>).detail;
+      if (!detail?.comment) return;
+      if (detail.projectId && detail.projectId !== projectId) return;
+      setCommentAttachments((prev) =>
+        prev.some((item) => item.id === detail.comment.id)
+          ? prev
+          : [...prev, { ...detail.comment, order: prev.length }],
+      );
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    };
+    window.addEventListener(COMMENT_DRAFT_EVENT, onCommentDraft);
+    return () => window.removeEventListener(COMMENT_DRAFT_EVENT, onCommentDraft);
+  }, [projectId, textareaRef]);
   // 文件树「添加到对话上下文」按钮把文件放进当前输入区的托盘（C-40）
   useContextAttachmentEvents(projectId, staging.restore);
   // 预览工具栏「截图发送到对话输入框」：本地截图文件走与粘贴图片相同的上传与托盘流程
@@ -273,10 +300,18 @@ function PromptComposer({
   // 生成中仍可发送：workspace 会把消息收进该项目队列（C-12），本轮结束后按顺序发出。
   const hasActiveFile = !!activeFileContext?.path;
   const hasDraftContent =
-    prompt.trim().length > 0 || staging.items.length > 0 || quotes.length > 0 || hasActiveFile;
+    prompt.trim().length > 0 ||
+    staging.items.length > 0 ||
+    quotes.length > 0 ||
+    commentAttachments.length > 0 ||
+    hasActiveFile;
   const sendable =
     !staging.uploading &&
-    (prompt.trim().length > 0 || staging.readyCount > 0 || quotes.length > 0 || hasActiveFile) &&
+    (prompt.trim().length > 0 ||
+      staging.readyCount > 0 ||
+      quotes.length > 0 ||
+      commentAttachments.length > 0 ||
+      hasActiveFile) &&
     (canSend || busy);
 
   // 输入框自适应高度（与原型 autoGrow 一致）；编辑中模式高度与 OpenDesign 对齐
@@ -293,17 +328,25 @@ function PromptComposer({
     const body = prompt.trim();
     const text = composeQuotedPrompt(body, quotes);
     const sentQuotes = quotes;
+    const sentComments = commentAttachments;
     const consumed = staging.consume();
     // 当前打开的文件自动随消息发出（C-40）；已在托盘里时不重复追加
     const sentAttachments = withActiveFileContext(consumed, activeFileContext);
     setPrompt("");
     onClearQuotes();
-    void onSend(text, sentAttachments).then((accepted) => {
+    setCommentAttachments([]);
+    void onSend(text, sentAttachments, sentComments).then((accepted) => {
       if (accepted) return;
       // 发送未被受理时把草稿恢复回来，避免引用/文字/附件丢失；活动文件仍会自动附带
       onRestoreQuotes(sentQuotes);
       setPrompt((prev) => (prev ? prev : body));
       if (consumed.length > 0) staging.restore(consumed);
+      if (sentComments.length > 0) {
+        setCommentAttachments((prev) => {
+          const ids = new Set(prev.map((item) => item.id));
+          return [...prev, ...sentComments.filter((item) => !ids.has(item.id))];
+        });
+      }
     });
   };
 
@@ -312,6 +355,7 @@ function PromptComposer({
     setPrompt(item.text);
     onClearQuotes();
     staging.restore(item.attachments);
+    setCommentAttachments(item.commentAttachments ?? []);
     onRemoveQueued(item.id);
     window.requestAnimationFrame(() => textareaRef.current?.focus());
   };
@@ -411,6 +455,37 @@ function PromptComposer({
           onRetry={staging.retry}
         />
         {activeFileContext ? <ActiveFileChip path={activeFileContext.path} /> : null}
+        {commentAttachments.length > 0 && (
+          <div
+            data-testid="comment-context-tray"
+            className="flex flex-wrap items-center gap-1.5"
+            aria-label="随消息发送的评论"
+          >
+            {commentAttachments.map((item) => (
+              <span
+                key={item.id}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border-soft bg-surface-warm px-2 py-1 text-xs text-fg2"
+                title={item.comment}
+              >
+                <Icon name="chat" size={12} className="flex-none text-accent" />
+                <span className="max-w-[180px] truncate">{item.label}</span>
+                {item.comment ? (
+                  <span className="max-w-[180px] truncate text-muted">· {item.comment}</span>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label={`移除评论 ${item.label}`}
+                  className="ml-0.5 inline-flex h-4 w-4 flex-none items-center justify-center rounded-full border-0 bg-transparent p-0 text-muted hover:bg-white hover:text-fg"
+                  onClick={() =>
+                    setCommentAttachments((prev) => prev.filter((candidate) => candidate.id !== item.id))
+                  }
+                >
+                  <Icon name="x" size={10} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         {quotes.length > 0 && <QuotedRefs quotes={quotes} onClear={onClearQuotes} />}
         {mention && (
           <div

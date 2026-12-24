@@ -19,8 +19,8 @@ export const COLUMN_LIMITS = {
   /** 项目栏拖窄到不超过该宽度时直接收起隐藏（再次展开恢复收起前的宽度） */
   sidebarCollapse: 140,
   sidebarMax: 420,
-  /** 对话栏最小宽度：保证输入框工具栏（附件、模式、工作目录、模型、发送）完整排布 */
-  chatMin: 380,
+  /** 对话栏最小宽度：保证输入框工具栏（附件、模式、工作目录、模型、发送）可换行完整排布 */
+  chatMin: 300,
   canvasMin: 360,
 } as const;
 

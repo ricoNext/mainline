@@ -557,6 +557,7 @@ function UserMessage({
   const projectId = useContext(SentProjectContext);
   const onOpenFile = useContext(SentOpenFileContext);
   const attachments = message.attachments ?? [];
+  const commentAttachments = message.commentAttachments ?? [];
   const txtRef = useRef<HTMLSpanElement>(null);
   const [expanded, setExpanded] = useState(false);
   const cut = useIsTextClamped(txtRef, message.text, expanded);
@@ -602,6 +603,21 @@ function UserMessage({
       <div className="flex min-w-0 max-w-[min(100%,412px)] flex-col items-end gap-1">
         {attachments.length > 0 && (
           <SentAttachments projectId={projectId} attachments={attachments} onOpenFile={onOpenFile ?? undefined} />
+        )}
+        {commentAttachments.length > 0 && (
+          <div className="flex max-w-full flex-wrap justify-end gap-1.5" aria-label="原型评论">
+            {commentAttachments.map((item) => (
+              <span
+                key={item.id}
+                className="inline-flex max-w-[260px] items-center gap-1.5 rounded-full border border-border-soft bg-surface-warm px-2 py-1 text-xs text-fg2"
+                title={`${item.label} · ${item.comment}`}
+              >
+                <Icon name="chat" size={12} className="flex-none text-accent" />
+                <span className="truncate">{item.label}</span>
+                {item.comment ? <span className="truncate text-muted">· {item.comment}</span> : null}
+              </span>
+            ))}
+          </div>
         )}
         {message.text ? (
           <div className="chat-user-wrap flex max-w-full flex-col items-end">
