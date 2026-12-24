@@ -17,6 +17,7 @@ import { CanvasFrame } from "./CanvasFrame";
 import { CanvasFileActions, CanvasToolbar } from "./CanvasToolbar";
 import { CommentLayer } from "./CommentLayer";
 import { CommentSidePanel } from "./CommentSidePanel";
+import { PreviewDrawOverlay } from "./PreviewDrawOverlay";
 import { usePreviewComments } from "./usePreviewComments";
 import { DesignFiles } from "./DesignFiles";
 import { ExportDialog } from "./ExportDialog";
@@ -128,6 +129,8 @@ export function CanvasPanel({
   const [commentMode, setCommentMode] = useState(false);
   const [commentsPanelOpen, setCommentsPanelOpen] = useState(false);
   const [selectedCommentId, setSelectedCommentId] = useState<string | null>(null);
+  // 标记（Draw / Mark）模式：与注释模式 / 评论侧栏互斥
+  const [drawMode, setDrawMode] = useState(false);
   // 工作区标签页：固定首个 Design Files，其余为打开的文件
   const [openFiles, setOpenFiles] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<string>(DESIGN_FILES_TAB);
@@ -285,7 +288,7 @@ export function CanvasPanel({
         ? files.find((file) => file.relativePath === entry.relativePath) ?? entry
         : null;
   const commentFilePath = workingFile?.kind === "html" ? workingFile.relativePath : null;
-  const previewComments = usePreviewComments(projectId, commentFilePath);
+  const previewComments = usePreviewComments(projectId, commentFilePath, prefs.profile);
 
   const steps = useMemo(() => runSteps(messages), [messages]);
   const startedAt = useMemo(() => turnStartedAt(messages), [messages]);
@@ -359,11 +362,17 @@ export function CanvasPanel({
     setCommentMode(false);
     setCommentsPanelOpen(false);
     setSelectedCommentId(null);
+    setDrawMode(false);
   }, [projectId]);
   useEffect(() => {
     setSelectedCommentId(null);
     setCommentMode(false);
+    setDrawMode(false);
   }, [commentFilePath]);
+  // 切到代码模式时退出标记
+  useEffect(() => {
+    if (mode === "code") setDrawMode(false);
+  }, [mode]);
   useEffect(() => {
     if (artifact == null) setVersionHistoryOpen(false);
   }, [artifact]);
@@ -421,16 +430,21 @@ export function CanvasPanel({
   };
 
   const handlePresent = (mode: PresentMode) => {
+    setDrawMode(false);
     setMode("preview");
     setPresentMode(mode);
   };
 
   const handleBuildingPreviewChange = (on: boolean) => {
     setBuildingDismissed(!on);
-    if (on) setMode("preview");
+    if (on) {
+      setDrawMode(false);
+      setMode("preview");
+    }
   };
 
   const handleRefresh = () => {
+    setDrawMode(false);
     setMode("preview");
     setRefreshCount((count) => count + 1);
     notify("预览已刷新");
@@ -492,12 +506,34 @@ export function CanvasPanel({
   };
 
   const handleToggleCommentsPanel = () => {
-    setCommentsPanelOpen((open) => {
-      const next = !open;
-      // 与 OpenDesign 一致：打开评论侧栏时同时进入评论点选模式
-      if (next) setCommentMode(true);
-      return next;
-    });
+    // 打开评论侧栏只是查看 / 管理评论，不自动进入注释点选模式；需要添加评论时再点工具栏「注释」
+    const next = !commentsPanelOpen;
+    if (next) setDrawMode(false);
+    setCommentsPanelOpen(next);
+  };
+
+  const handleToggleComment = () => {
+    const next = !commentMode;
+    if (next) {
+      // 对齐 OpenDesign：注释与标记互斥，进入注释时关闭标记 / 评论侧栏与选中态
+      setDrawMode(false);
+      setCommentsPanelOpen(false);
+      setSelectedCommentId(null);
+    }
+    setCommentMode(next);
+  };
+
+  const handleToggleDraw = () => {
+    const next = !drawMode;
+    if (next) {
+      // 对齐 OpenDesign：进入标记时关闭注释模式 / 评论侧栏与选中态
+      setCommentMode(false);
+      setCommentsPanelOpen(false);
+      setSelectedCommentId(null);
+      // 对齐 OpenDesign：进入标记时冻结当前预览，不让构建进度页替换正在标注的画面
+      setBuildingDismissed(true);
+    }
+    setDrawMode(next);
   };
 
   const handleDeleteComment = async (comment: PreviewComment) => {
@@ -602,11 +638,16 @@ export function CanvasPanel({
     />
   ) : null;
 
+  const handleModeChange = (next: CanvasMode) => {
+    if (next === "code") setDrawMode(false);
+    setMode(next);
+  };
+
   const toolbar = current ? (
     <CanvasToolbar
       project={current}
       mode={mode}
-      onModeChange={setMode}
+      onModeChange={handleModeChange}
       onSelectDevice={onSelectDevice}
       onRefresh={handleRefresh}
       buildingAvailable={written}
@@ -617,14 +658,9 @@ export function CanvasPanel({
       onZoomChange={setZoom}
       onScreenshot={workingFile?.kind === "html" ? () => void handleScreenshotToChat() : undefined}
       commentMode={commentMode}
-      onToggleComment={
-        workingFile?.kind === "html"
-          ? () => {
-              setCommentMode((active) => !active);
-              setSelectedCommentId(null);
-            }
-          : undefined
-      }
+      onToggleComment={workingFile?.kind === "html" ? handleToggleComment : undefined}
+      drawMode={drawMode}
+      onToggleDraw={workingFile?.kind === "html" ? handleToggleDraw : undefined}
       commentCount={previewComments.comments.filter((comment) => comment.status === "open").length}
       commentsPanelOpen={commentsPanelOpen}
       onToggleCommentsPanel={workingFile?.kind === "html" ? handleToggleCommentsPanel : undefined}
@@ -686,37 +722,55 @@ export function CanvasPanel({
                       steps={steps}
                       phase={phase}
                       zoom={zoom}
+                      drawActive={drawMode && mode === "preview"}
                       overlay={
                         mode === "preview" && commentFilePath && workingFile?.kind === "html" ? (
-                          <CommentLayer
-                            key={commentFilePath}
-                            projectId={current.id}
-                            filePath={commentFilePath}
-                            frameKey={`${revision}:${workingFile.path}`}
-                            comments={previewComments.comments}
-                            commentMode={commentMode}
-                            selectedId={selectedCommentId}
-                            onSelectedIdChange={setSelectedCommentId}
-                            onSave={previewComments.save}
-                            onDelete={previewComments.remove}
-                            onSend={handleSendCommentToChat}
-                            onExitCommentMode={() => setCommentMode(false)}
-                            onOpenPanel={() => setCommentsPanelOpen(true)}
-                            notify={notify}
-                          />
+                          <>
+                            <CommentLayer
+                              key={commentFilePath}
+                              projectId={current.id}
+                              filePath={commentFilePath}
+                              frameKey={`${revision}:${workingFile.path}`}
+                              comments={previewComments.comments}
+                              commentMode={commentMode}
+                              selectedId={selectedCommentId}
+                              onSelectedIdChange={setSelectedCommentId}
+                              profile={prefs.profile}
+                              showSavedPins={commentsPanelOpen}
+                              onSave={previewComments.save}
+                              onDelete={previewComments.remove}
+                              onSend={handleSendCommentToChat}
+                              onExitCommentMode={() => setCommentMode(false)}
+                              onEnterCommentMode={() => setCommentMode(true)}
+                              onOpenPanel={() => setCommentsPanelOpen(true)}
+                              notify={notify}
+                            />
+                            <PreviewDrawOverlay
+                              key={`draw-${commentFilePath}`}
+                              active={drawMode && mode === "preview"}
+                              onActiveChange={setDrawMode}
+                              projectId={current.id}
+                              filePath={commentFilePath}
+                              captureTarget={null}
+                              captureViewport
+                              sendDisabled={running}
+                            />
+                          </>
                         ) : undefined
                       }
                     />
                     {commentFilePath && commentsPanelOpen ? (
                       <CommentSidePanel
+                        projectId={current.id}
                         projectName={current.name}
                         filePath={commentFilePath}
                         comments={previewComments.comments}
+                        profile={prefs.profile}
                         selectedId={selectedCommentId}
                         onSelect={(id) => {
+                          setDrawMode(false);
                           setMode("preview");
                           setSelectedCommentId(id);
-                          setCommentMode(false);
                         }}
                         onDelete={(comment) => void handleDeleteComment(comment)}
                         onSend={handleSendCommentToChat}

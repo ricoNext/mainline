@@ -44,6 +44,7 @@ pub fn run() {
             daemon::attachments::attachment_path_directories,
             daemon::comments::list_preview_comments,
             daemon::comments::save_preview_comment,
+            daemon::comments::sync_preview_comment_author,
             daemon::comments::delete_preview_comment,
             daemon::comments::set_preview_comment_status,
             daemon::prototype::prototype_project,

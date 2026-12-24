@@ -30,6 +30,8 @@ interface CanvasFrameProps {
   zoom: number;
   /** 叠加在预览画面之上的画布层（原型注释标记与编辑框） */
   overlay?: ReactNode;
+  /** 是否处于标记（Draw）模式：冻结预览刷新并禁用 iframe 指针事件，避免画布与页面抢事件 */
+  drawActive?: boolean;
 }
 
 /**
@@ -52,6 +54,7 @@ export function CanvasFrame({
   phase,
   zoom,
   overlay,
+  drawActive = false,
 }: CanvasFrameProps) {
   const device = project.device;
   const meta = KIND_META[project.kind] || KIND_META.landing;
@@ -63,6 +66,11 @@ export function CanvasFrame({
   const frameRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
   const [frameHeight, setFrameHeight] = useState(0);
+  // 标记模式下冻结预览刷新，避免后台写盘 / 轮询触发 iframe 重载导致标注画布失配
+  const versionKey = `${revision}-${artifact?.version ?? ""}`;
+  const frozenVersionRef = useRef(versionKey);
+  if (!drawActive) frozenVersionRef.current = versionKey;
+  const effectiveVersionKey = drawActive ? frozenVersionRef.current : versionKey;
 
   // 桌面预览跟随画布可用宽度（与原来的 w-full 一致）；测量画布内容区宽度
   useLayoutEffect(() => {
@@ -105,8 +113,8 @@ export function CanvasFrame({
   const mobile = device === "mobile";
   // 产物版本并入刷新键：轮询发现文件改写时，即使外部 revision 没变也会重载
   const artifactRevision = hasPrototype
-    ? `${revision}-${artifact.version}-${selected?.relativePath ?? ""}`
-    : revision;
+    ? `${effectiveVersionKey}-${selected?.relativePath ?? ""}`
+    : effectiveVersionKey;
 
   let body;
   if (mode === "code") {
@@ -135,7 +143,7 @@ export function CanvasFrame({
         revision={artifactRevision}
       />
     );
-  } else if (building && hasPrototype) {
+  } else if (building && !drawActive && hasPrototype) {
     body = (
       <PrototypeBuildingView
         projectId={project.id}
@@ -181,6 +189,7 @@ export function CanvasFrame({
     <div
       ref={canvasBodyRef}
       id="canvasBody"
+      style={drawActive && device !== "desktop" ? { paddingBottom: 104 } : undefined}
       className="flex min-h-0 flex-[1_1_0px] items-start overflow-auto overscroll-contain p-5 max-[760px]:p-3"
     >
       <div
@@ -202,7 +211,7 @@ export function CanvasFrame({
             transform: scale !== 1 ? `scale(${scale})` : undefined,
             transformOrigin: "top left",
           }}
-          className={`${baseWidth ? "" : frameWidth} overflow-hidden rounded-xl border border-border bg-white shadow-raised transition-[width] duration-[260ms] ease-out`}
+          className={`${baseWidth ? "" : frameWidth} ${drawActive ? "preview-draw-active" : ""} overflow-hidden rounded-xl border border-border bg-white shadow-raised transition-[width] duration-[260ms] ease-out`}
         >
           <div id="frameView" className={flush ? "p-0" : "p-5"}>
             <div className="relative">

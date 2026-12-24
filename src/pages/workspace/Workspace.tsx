@@ -8,6 +8,7 @@ import {
   createDesignSystem,
   listDesignSystems,
   setPreviewCommentStatus,
+  syncPreviewCommentAuthor,
   validateLinkedContexts,
   type DesignSystemAudit,
   type DesignSystemInput,
@@ -72,6 +73,15 @@ export function Workspace() {
   const { prefs, savePrefs } = usePreferences();
   const updater = useUpdater();
 
+  // 本地用户修改昵称 / 头像后，把历史评论里的作者快照同步成新资料
+  const profile = prefs.profile;
+  useEffect(() => {
+    if (!isTauri() || !profile.id) return;
+    void syncPreviewCommentAuthor(profile).catch((err) => {
+      console.warn("[comments] 同步评论作者信息失败：", err);
+    });
+  }, [profile.id, profile.name, profile.color]);
+
   // 启动 4 秒后静默检查一次更新；之后每 30 分钟及窗口重新聚焦时再检查（带节流）
   const checkUpdate = updater.check;
   useEffect(() => {
@@ -90,13 +100,13 @@ export function Workspace() {
   const { catalog, status: catalogStatus } = useAgentCatalog(prefs.agent);
   const selection = resolveSelection(catalog, prefs.agentSelections[prefs.agent]);
 
-  // 发送模式：输入区的「原型」开关，欢迎区与对话区共用同一份状态
-  const [chatMode, setChatMode] = useState<ChatMode>("chat");
+  // 发送模式：输入区的「原型」开关，欢迎区与对话区共用同一份状态；首页默认选中原型
+  const [chatMode, setChatMode] = useState<ChatMode>("prototype");
   // 切换项目时，发送模式对齐该项目的类型（原型项目默认原型模式，普通对话项目默认普通对话）；
-  // 同一项目内用户仍可手动切换，切换不会改动项目类型
+  // 尚无项目（首页）时默认原型模式；同一项目内用户仍可手动切换，切换不会改动项目类型
   const activeProjectMode = projects.current?.mode;
   useEffect(() => {
-    setChatMode(activeProjectMode ?? "chat");
+    setChatMode(activeProjectMode ?? "prototype");
   }, [projects.activeId, activeProjectMode]);
 
   // 产物版本：每个项目在一轮结束且有文件新增或改动时递增，画布据此重新加载原型
@@ -573,7 +583,13 @@ export function Workspace() {
         comment: "",
         commentContext: "query",
       };
-      enqueueQueuedSend(id, note || comment.label || "评论", [], [taskAttachment]);
+      // 评论附带的图片作为普通对话附件随任务发送，agent 才能读取图片
+      const imageAttachments: ChatAttachment[] = (comment.imageAttachments ?? []).map((image) => ({
+        path: image.path,
+        name: image.name,
+        kind: "image",
+      }));
+      enqueueQueuedSend(id, note || comment.label || "评论", imageAttachments, [taskAttachment]);
     }
     toast.show(
       chat.busy
@@ -790,6 +806,10 @@ export function Workspace() {
             busy={chat.busy}
             textareaRef={promptRef}
             onSend={handleSend}
+            onQueue={(text, attachments, commentAttachments) => {
+              const id = current?.id;
+              if (id) enqueueQueuedSend(id, text, attachments, commentAttachments);
+            }}
             onStartProject={handleStartProject}
             onStop={chat.stop}
             onRetry={handleRetry}

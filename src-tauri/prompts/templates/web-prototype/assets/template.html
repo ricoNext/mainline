@@ -323,17 +323,22 @@
       │    drop in 3–6 of them per page.                                │
       │  ► Always lead with one hero (Layout 1 or 2).                   │
       │  ► End with a CTA strip + footer (Layout 6 / footer below).     │
+      │  ► Annotations for comment mode: put `data-od-id="kebab-slug"` │
+      │    on this `<section>` AND on every meaningful component block │
+      │    inside it (feature cells, stat columns, cards, log entries, │
+      │    forms, tables). Never tag bare layout wrappers (`.container`,│
+      │    `.grid-*`, `.stack`, `.row`, `.hero-split`).                │
+      │  ► Put `.container` on the `<section>` itself instead of       │
+      │    wrapping all content in a single `<div class="container">`. │
       └─────────────────────────────────────────────────────────────────┘
     -->
-    <section class="section hero" data-od-id="hero">
-      <div class="container hero-center">
-        <p class="eyebrow">[REPLACE] Eyebrow</p>
-        <h1>[REPLACE] One sharp sentence about what this is.</h1>
-        <p class="lead">[REPLACE] One subhead sentence — concrete value, not a tagline.</p>
-        <div class="hero-cta">
-          <button class="btn btn-primary">[REPLACE] Primary CTA</button>
-          <button class="btn btn-secondary">[REPLACE] Secondary</button>
-        </div>
+    <section class="section container hero" data-od-id="hero" style="text-align: center; max-width: calc(32ch + 2 * var(--gutter));">
+      <p class="eyebrow">[REPLACE] Eyebrow</p>
+      <h1>[REPLACE] One sharp sentence about what this is.</h1>
+      <p class="lead" style="margin-inline: auto;">[REPLACE] One subhead sentence — concrete value, not a tagline.</p>
+      <div class="hero-cta" style="justify-content: center;">
+        <button class="btn btn-primary" data-od-id="hero-primary-cta">[REPLACE] Primary CTA</button>
+        <button class="btn btn-secondary" data-od-id="hero-secondary-cta">[REPLACE] Secondary</button>
       </div>
     </section>
   </main>

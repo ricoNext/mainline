@@ -6,6 +6,7 @@ import type {
   ExportFmt,
   Histories,
   KindMeta,
+  LocalUserProfile,
   PaletteKey,
   Prefs,
   ProjectKind,
@@ -92,6 +93,15 @@ const DEFAULT_SELECTION: AgentSelection = { model: CHOICE_DEFAULT, effort: CHOIC
 /** 全局规则的最大长度（与后端截断长度一致） */
 export const CUSTOM_INSTRUCTIONS_MAX = 5000;
 
+/** 本地头像可选颜色（评论作者头像底色） */
+export const AVATAR_COLORS = ["#1677ff", "#0f9d8a", "#7c3aed", "#d9480f", "#c2255c", "#2b8a3e"];
+
+export const DEFAULT_PROFILE: LocalUserProfile = {
+  id: "",
+  name: "本地用户",
+  color: AVATAR_COLORS[0],
+};
+
 export const DEFAULT_PREFS: Prefs = {
   agent: "claude",
   palette: "blue",
@@ -101,6 +111,7 @@ export const DEFAULT_PREFS: Prefs = {
     codebuddy: DEFAULT_SELECTION,
   },
   customInstructions: "",
+  profile: DEFAULT_PROFILE,
 };
 
 export interface DeviceMeta {

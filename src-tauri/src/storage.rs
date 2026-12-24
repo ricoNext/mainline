@@ -168,10 +168,22 @@ const MIGRATIONS: &[&str] = &[
 
     ALTER TABLE messages ADD COLUMN comment_attachments_json TEXT;
     "#,
+    // 012：评论作者快照（本地用户档案；字段对齐 OpenDesign 的 authorMemberId / authorKind）
+    r#"
+    ALTER TABLE preview_comments ADD COLUMN author_id TEXT NOT NULL DEFAULT '';
+    ALTER TABLE preview_comments ADD COLUMN author_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE preview_comments ADD COLUMN author_color TEXT NOT NULL DEFAULT '#1677ff';
+    ALTER TABLE preview_comments ADD COLUMN author_kind TEXT NOT NULL DEFAULT 'member';
+    "#,
+    // 013：评论图片附件（项目工作目录内的相对路径与展示名）
+    r#"
+    ALTER TABLE preview_comments ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';
+    "#,
 ];
 
-/// 应用当前应有的数据库版本号：SQL 迁移条数加上末尾的 schema 修复步骤。
-const LATEST_VERSION: usize = MIGRATIONS.len() + 1;
+/// 应用当前应有的数据库版本号：等于 SQL 迁移条数。末尾的 schema 修复是幂等的，
+/// 不再额外抬高版本号，否则下一次追加迁移时会被 `skip(current)` 跳过。
+const LATEST_VERSION: usize = MIGRATIONS.len();
 
 /// 009：兼容修复。部分已有的本地数据库 `user_version` 已经是 7，但 `projects` 表里并没有
 /// `mode` 列（早期版本使用过不同的表结构），导致 007 被跳过、新建项目时 INSERT 失败。
@@ -249,19 +261,21 @@ fn configure(conn: &Connection) -> rusqlite::Result<()> {
 /// 会级联删除子表数据。`PRAGMA foreign_keys` 在事务内无效，所以在事务外设置。
 fn migrate(conn: &mut Connection) -> Result<(), Box<dyn Error>> {
     let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+    // `user_version` 只记录已执行的 SQL 迁移条数。旧版本曾把末尾的 schema 修复也算进
+    // 版本号（多 +1），导致升级后最新的迁移被 skip；这里把版本截断到迁移总数上限，
+    // 缺失的 schema 由后面的幂等修复步骤逐项补齐。
+    let applied = (current.max(0) as usize).min(LATEST_VERSION);
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
         conn.pragma_update(None, "foreign_keys", "OFF")?;
         let result = apply_migration(conn, index, sql);
         conn.pragma_update(None, "foreign_keys", "ON")?;
         result?;
     }
-    let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if current as usize == LATEST_VERSION - 1 {
-        conn.pragma_update(None, "foreign_keys", "OFF")?;
-        let result = apply_repair(conn, MIGRATIONS.len());
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-        result?;
-    }
+    // 每次打开都做一次幂等 schema 修复：兼容历史上因版本号错位被跳过的迁移。
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    let result = apply_repair(conn, LATEST_VERSION);
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    result?;
     Ok(())
 }
 
@@ -322,19 +336,94 @@ fn ensure_linked_context_schema(conn: &Connection) -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
-fn apply_repair(conn: &mut Connection, index: usize) -> Result<(), Box<dyn Error>> {
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, Box<dyn Error>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(columns)
+}
+
+/// 列不存在时补上；表名 / 列名 / 定义都是代码里的字面量。
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), Box<dyn Error>> {
+    if !table_columns(conn, table)?.iter().any(|name| name == column) {
+        conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition};"
+        ))?;
+    }
+    Ok(())
+}
+
+/// 补齐 008 / 011 中 `messages` 表的列；旧版本升级时可能因 `user_version` 错位跳过迁移。
+fn ensure_messages_schema(conn: &Connection) -> Result<(), Box<dyn Error>> {
+    ensure_column(conn, "messages", "events_json", "TEXT")?;
+    ensure_column(conn, "messages", "attachments_json", "TEXT")?;
+    ensure_column(conn, "messages", "send_failed", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "messages", "send_error", "TEXT")?;
+    ensure_column(conn, "messages", "feedback_json", "TEXT")?;
+    ensure_column(conn, "messages", "comment_attachments_json", "TEXT")?;
+    Ok(())
+}
+
+/// 补齐 011：原型预览注释表。
+fn ensure_preview_comments_schema(conn: &Connection) -> Result<(), Box<dyn Error>> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS preview_comments (
+            id           TEXT PRIMARY KEY,
+            project_id   TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+            file_path    TEXT NOT NULL,
+            element_id   TEXT NOT NULL,
+            selector     TEXT NOT NULL,
+            label        TEXT NOT NULL,
+            text         TEXT NOT NULL DEFAULT '',
+            note         TEXT NOT NULL DEFAULT '',
+            position_json TEXT NOT NULL,
+            html_hint    TEXT NOT NULL DEFAULT '',
+            style_json   TEXT NOT NULL DEFAULT '{}',
+            status       TEXT NOT NULL DEFAULT 'open',
+            pin_seq      INTEGER NOT NULL,
+            sort_key     INTEGER NOT NULL,
+            created_at   INTEGER NOT NULL,
+            updated_at   INTEGER NOT NULL,
+            author_id    TEXT NOT NULL DEFAULT '',
+            author_name  TEXT NOT NULL DEFAULT '',
+            author_color TEXT NOT NULL DEFAULT '#1677ff',
+            author_kind  TEXT NOT NULL DEFAULT 'member',
+            attachments_json TEXT NOT NULL DEFAULT '[]',
+            UNIQUE (project_id, file_path, pin_seq)
+        );
+        CREATE INDEX IF NOT EXISTS idx_preview_comments_project_file
+            ON preview_comments (project_id, file_path, sort_key DESC);",
+    )?;
+    // 旧库里的 preview_comments 可能建表早于 012，补上作者列（幂等）
+    ensure_column(conn, "preview_comments", "author_id", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "preview_comments", "author_name", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "preview_comments", "author_color", "TEXT NOT NULL DEFAULT '#1677ff'")?;
+    ensure_column(conn, "preview_comments", "author_kind", "TEXT NOT NULL DEFAULT 'member'")?;
+    ensure_column(conn, "preview_comments", "attachments_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    Ok(())
+}
+
+fn apply_repair(conn: &mut Connection, version: usize) -> Result<(), Box<dyn Error>> {
     let tx = conn.transaction()?;
     ensure_project_mode(&tx)?;
     ensure_project_metadata(&tx)?;
     ensure_linked_context_schema(&tx)?;
+    ensure_messages_schema(&tx)?;
+    ensure_preview_comments_schema(&tx)?;
     let has_violation = {
         let mut stmt = tx.prepare("PRAGMA foreign_key_check")?;
         stmt.exists([])?
     };
     if has_violation {
-        return Err(format!("迁移 {:03} 之后存在外键违规，已回滚", index + 1).into());
+        return Err("schema 修复之后存在外键违规，已回滚".into());
     }
-    tx.pragma_update(None, "user_version", (index + 1) as i64)?;
+    tx.pragma_update(None, "user_version", version as i64)?;
     tx.commit()?;
     Ok(())
 }
@@ -503,5 +592,62 @@ mod tests {
             conn.query_row("SELECT user_version FROM pragma_user_version", [], |row| row.get::<_, i64>(0)).unwrap(),
             LATEST_VERSION as i64
         );
+    }
+
+    #[test]
+    fn repair_creates_comment_schema_when_legacy_version_was_inflated() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // 模拟旧版本（001..010 已执行，修复步骤把 user_version 多加了 1），
+        // 升级后 011 评论迁移曾被 skip：没有 preview_comments 表与评论列。
+        for sql in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", (MIGRATIONS.len() + 1) as i64).unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let comment_tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'preview_comments'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(comment_tables, 1);
+        assert!(table_columns(&conn, "messages")
+            .unwrap()
+            .iter()
+            .any(|name| name == "comment_attachments_json"));
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version as usize, LATEST_VERSION);
+        assert_eq!(LATEST_VERSION, MIGRATIONS.len());
+    }
+
+    #[test]
+    fn pending_last_migration_is_not_skipped() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for sql in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", (MIGRATIONS.len() - 1) as i64).unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let comment_tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'preview_comments'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(comment_tables, 1);
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version as usize, LATEST_VERSION);
     }
 }

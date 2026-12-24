@@ -19,8 +19,20 @@ export interface PreviewCommentPosition {
   height: number;
 }
 
+/** 标记（Draw / Mark）类别：纯框 / 笔画 / 点选元素叠加笔画 */
+export type PreviewVisualMarkKind = "click" | "stroke" | "click+stroke";
+
+/** 评论附件选择类型：元素 / 多元素圈选 / 画布标记（视觉截图） */
+export type PreviewCommentSelectionKind = "element" | "pod" | "visual";
+
 /** 目标元素的计算样式白名单快照 */
 export type PreviewCommentStyle = Record<string, string>;
+
+/** 评论图片附件（Rust `PreviewCommentAttachment` 的镜像）：项目工作目录内相对路径 */
+export interface PreviewCommentAttachment {
+  path: string;
+  name: string;
+}
 
 /** 预览上的持久化注释（Rust `PreviewComment` 的镜像） */
 export interface PreviewComment {
@@ -41,6 +53,22 @@ export interface PreviewComment {
   sortKey: number;
   createdAt: number;
   updatedAt: number;
+  /** 作者快照（本地用户档案）；旧评论可能为空 */
+  authorId: string;
+  authorName: string;
+  authorColor: string;
+  /** 作者类型：member（本地 / 团队成员）或 user（分享页外部作者） */
+  authorKind: "member" | "user";
+  /** 评论附带图片 */
+  attachments: PreviewCommentAttachment[];
+}
+
+/** 本地用户档案：评论作者快照的唯一来源（单机应用，无账号体系） */
+export interface LocalUserProfile {
+  id: string;
+  name: string;
+  /** 头像底色（十六进制） */
+  color: string;
 }
 
 /** 保存 / 编辑注释时提交的输入 */
@@ -56,6 +84,8 @@ export interface PreviewCommentInput {
   htmlHint: string;
   style: PreviewCommentStyle;
   status?: PreviewCommentStatus;
+  /** 编辑时省略表示保留原附件；新建时即图片列表 */
+  attachments?: PreviewCommentAttachment[];
 }
 
 /** 随用户消息发送的评论上下文（Rust `CommentAttachment` 的镜像） */
@@ -72,8 +102,20 @@ export interface ChatCommentAttachment {
   htmlHint?: string;
   style?: PreviewCommentStyle;
   source?: "saved-comment" | "board-batch";
+  /** 选择类型（缺省 element；标记为 visual） */
+  selectionKind?: PreviewCommentSelectionKind;
+  /** 标记合成截图的项目相对路径 */
+  screenshotPath?: string;
+  /** 标记类别（visual 使用） */
+  markKind?: PreviewVisualMarkKind;
+  /** 标记意图说明（visual 使用） */
+  intent?: string;
+  /** 多元素圈选成员数量（pod 使用） */
+  memberCount?: number;
   /** 评论正文已作为任务正文发送时标记为 query，避免在提示词里重复 */
   commentContext?: "query" | "context";
+  /** 随评论一起发送的图片 */
+  imageAttachments?: PreviewCommentAttachment[];
 }
 export type AgentChannel = "claude" | "codebuddy";
 /** 发送模式：普通对话，或按原型生成（输入区的「原型」开关决定） */
@@ -347,4 +389,6 @@ export interface Prefs {
   agentSelections: Record<AgentChannel, AgentSelection>;
   /** 全局规则：附加到每轮系统提示词末尾，普通对话与原型生成都生效 */
   customInstructions: string;
+  /** 本地用户档案：用于评论作者展示与后续「我的评论」筛选 */
+  profile: LocalUserProfile;
 }

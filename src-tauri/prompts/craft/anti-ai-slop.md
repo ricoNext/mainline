@@ -54,6 +54,8 @@ These are the patterns to treat as P0 (must-fix):
 ## Polish tells (P2 — nice to fix)
 
 - **Sections without `data-od-id`** — they lose their stable section identifier.
+- **Component blocks without their own `data-od-id`** — feature cells, stats, cards, log entries, forms, tables and CTAs should each carry a content-named id so comment mode can target them individually.
+- **A single `<div class="container">` wrapping an entire section** — comment mode treats single-child containers as one pickable block; put `.container` on the `<section>` itself so blank clicks don't target the whole container.
 - **Decorative blob / wave SVG backgrounds** *(guidance, not
   auto-checked)* — meaningless geometry.
 - **Perfect symmetric layout with no visual tension** *(guidance, not

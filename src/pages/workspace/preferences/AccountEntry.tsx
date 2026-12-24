@@ -25,11 +25,12 @@ export function AccountEntry({ prefs, onChange, updater }: AccountEntryProps) {
       >
         <span
           aria-hidden="true"
-          className="flex h-7 w-7 flex-none items-center justify-center rounded-full bg-fg text-xs font-semibold text-white"
+          className="flex h-7 w-7 flex-none items-center justify-center rounded-full text-xs font-semibold text-white"
+          style={{ background: prefs.profile.color }}
         >
-          R
+          {prefs.profile.name.slice(0, 1).toUpperCase()}
         </span>
-        <span className="text-md font-medium text-fg2">ricolee</span>
+        <span className="truncate text-md font-medium text-fg2">{prefs.profile.name}</span>
         <span className="ml-auto flex-none text-meta">
           <Icon name="settings" size={15} />
         </span>

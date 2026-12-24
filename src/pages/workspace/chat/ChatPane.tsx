@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type RefObject } from "react";
 import { AgentPicker, type AgentControl } from "../../../components/AgentPicker";
-import { COMMENT_DRAFT_EVENT, type CommentDraftDetail } from "../../../comments";
-import { prototypeProject, type PrototypeFile } from "../../../daemon/api";
+import {
+  COMMENT_DRAFT_EVENT,
+  PREVIEW_ANNOTATION_EVENT,
+  PROMPT_APPEND_EVENT,
+  annotationUploadName,
+  buildVisualAnnotationAttachment,
+  type AnnotationEventDetail,
+  type CommentDraftDetail,
+  type PromptAppendDetail,
+} from "../../../comments";
+import { importAttachmentBytes, prototypeProject, type PrototypeFile } from "../../../daemon/api";
 import { composeQuotedPrompt, normalizeQuoteText } from "../../../quoteText";
 import { pickAttachmentPaths } from "../../../daemon/dialog";
 import {
@@ -52,6 +61,12 @@ interface ChatPaneProps {
     attachments: ChatAttachment[],
     commentAttachments?: ChatCommentAttachment[],
   ) => Promise<boolean>;
+  /** 生成期间排队发送：把标注消息放进队列 */
+  onQueue: (
+    text: string,
+    attachments: ChatAttachment[],
+    commentAttachments: ChatCommentAttachment[],
+  ) => void;
   /** 尚无项目：首次发送时才创建项目 */
   onStartProject: StartProjectHandler;
   onStop: () => void;
@@ -94,6 +109,7 @@ export function ChatPane({
   busy,
   textareaRef,
   onSend,
+  onQueue,
   onStartProject,
   onStop,
   onRetry,
@@ -182,6 +198,7 @@ export function ChatPane({
               busy={busy}
               textareaRef={textareaRef}
               onSend={onSend}
+              onQueue={onQueue}
               onStop={onStop}
               quotes={quotes}
               onClearQuotes={() => setQuotes([])}
@@ -211,6 +228,11 @@ interface PromptComposerProps {
     attachments: ChatAttachment[],
     commentAttachments?: ChatCommentAttachment[],
   ) => Promise<boolean>;
+  onQueue: (
+    text: string,
+    attachments: ChatAttachment[],
+    commentAttachments: ChatCommentAttachment[],
+  ) => void;
   onStop: () => void;
   quotes: ChatQuote[];
   onClearQuotes: () => void;
@@ -231,6 +253,7 @@ function PromptComposer({
   busy,
   textareaRef,
   onSend,
+  onQueue,
   onStop,
   quotes,
   onClearQuotes,
@@ -246,6 +269,8 @@ function PromptComposer({
   const [prompt, setPrompt] = useState("");
   const [commentAttachments, setCommentAttachments] = useState<ChatCommentAttachment[]>([]);
   const staging = useAttachments(projectId);
+  // 标记上传附件的顺序号：从现有托盘附件之后接着排，避免与已暂存附件冲突
+  const annotationOrderRef = useRef(0);
   // 画布上的原型注释「发送到对话」：放进当前输入区，等待用户补充说明后一起发送
   useEffect(() => {
     const onCommentDraft = (event: Event) => {
@@ -261,6 +286,21 @@ function PromptComposer({
     };
     window.addEventListener(COMMENT_DRAFT_EVENT, onCommentDraft);
     return () => window.removeEventListener(COMMENT_DRAFT_EVENT, onCommentDraft);
+  }, [projectId, textareaRef]);
+  // 标记（Draw）「发送到输入框」：把标注说明追加到输入框正文，与评论 chip 一起作为下一条消息
+  useEffect(() => {
+    const onPromptAppend = (event: Event) => {
+      const detail = (event as CustomEvent<PromptAppendDetail | undefined>).detail;
+      if (!detail?.text) return;
+      if (detail.projectId && detail.projectId !== projectId) return;
+      setPrompt((prev) => {
+        if (!prev.trim()) return detail.text;
+        return prev.endsWith("\n") ? `${prev}${detail.text}` : `${prev}\n${detail.text}`;
+      });
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    };
+    window.addEventListener(PROMPT_APPEND_EVENT, onPromptAppend);
+    return () => window.removeEventListener(PROMPT_APPEND_EVENT, onPromptAppend);
   }, [projectId, textareaRef]);
   // 文件树「添加到对话上下文」按钮把文件放进当前输入区的托盘（C-40）
   useContextAttachmentEvents(projectId, staging.restore);
@@ -358,6 +398,174 @@ function PromptComposer({
     setCommentAttachments(item.commentAttachments ?? []);
     onRemoveQueued(item.id);
     window.requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  // 标记（Draw / Mark）提交：上传截图与附图 → 构造 visual 评论上下文 → 按动作放入输入框 / 入队 / 直接发送。
+  // 对齐 OpenDesign：queue / send 会把输入框已有正文、引用、暂存附件和评论 chip 一起带走并清空。
+  const annotationHandlerRef = useRef<(detail: AnnotationEventDetail) => void>(() => undefined);
+  useEffect(() => {
+    const onAnnotation = (event: Event) => {
+      const detail = (event as CustomEvent<AnnotationEventDetail | undefined>).detail;
+      if (!detail) return;
+      if (detail.projectId && detail.projectId !== projectId) return;
+      annotationHandlerRef.current(detail);
+    };
+    window.addEventListener(PREVIEW_ANNOTATION_EVENT, onAnnotation);
+    return () => window.removeEventListener(PREVIEW_ANNOTATION_EVENT, onAnnotation);
+  }, [projectId]);
+  annotationHandlerRef.current = (detail: AnnotationEventDetail) => {
+    void (async () => {
+      let acked = false;
+      const ack = (result: { ok: boolean; message?: string }) => {
+        if (acked) return;
+        acked = true;
+        detail.ack?.(result);
+      };
+      try {
+        if (!projectId) {
+          ack({ ok: false, message: "标注发送失败，请重试" });
+          return;
+        }
+        const annotationFiles = [detail.file, ...(detail.extraFiles ?? [])].filter(
+          (file): file is File => Boolean(file),
+        );
+        const existingMax = staging.items.reduce((max, item) => {
+          const order = item.attachment?.order;
+          return typeof order === "number" && Number.isFinite(order) ? Math.max(max, order) : max;
+        }, -1);
+        let orderStart = Math.max(existingMax + 1, annotationOrderRef.current);
+        let uploaded: ChatAttachment[] = [];
+        let screenshot: ChatAttachment | null = null;
+        if (annotationFiles.length > 0) {
+          annotationOrderRef.current = orderStart + annotationFiles.length;
+          let uploadFailed = false;
+          for (const file of annotationFiles) {
+            const isScreenshot = file === detail.file;
+            try {
+              const bytes = new Uint8Array(await file.arrayBuffer());
+              const saved = await importAttachmentBytes(
+                projectId,
+                annotationUploadName(file, isScreenshot ? "drawing" : "annotation-image"),
+                bytes,
+              );
+              const withOrder: ChatAttachment = { ...saved, order: orderStart++ };
+              uploaded.push(withOrder);
+              if (isScreenshot) screenshot = withOrder;
+            } catch (err) {
+              console.warn("[mark] 上传标注附件失败：", err);
+              uploadFailed = true;
+            }
+          }
+          if (uploadFailed) {
+            if (uploaded.length === 0) {
+              ack({ ok: false, message: "附件上传失败，请重试" });
+              return;
+            }
+            notify("部分标注附件上传失败");
+          }
+        }
+        // 与 OpenDesign 一致：只要有 markKind 与位置就构造 visual；截图缺失时仍保留位置锚点
+        let visual: ChatCommentAttachment | null = null;
+        if (detail.markKind && detail.bounds) {
+          const screenshotAttachment = screenshot;
+          const targetInput = detail.target
+            ? {
+                filePath: detail.target.filePath || detail.filePath || screenshotAttachment?.path || "",
+                elementId: detail.target.elementId,
+                selector: detail.target.selector,
+                label: detail.target.label,
+                text: detail.target.text,
+                position: detail.target.position,
+                htmlHint: detail.target.htmlHint,
+                style: detail.target.style,
+              }
+            : {
+                filePath: detail.filePath || screenshotAttachment?.path || "",
+                position: detail.bounds,
+              };
+          visual = buildVisualAnnotationAttachment({
+            order: screenshotAttachment?.order ?? 1,
+            idSeed:
+              screenshotAttachment?.path ??
+              `${detail.filePath || "preview"}-${detail.markKind}-${Math.round(detail.bounds.x * 1000)}-${Math.round(detail.bounds.y * 1000)}`,
+            ...(screenshotAttachment ? { screenshotPath: screenshotAttachment.path } : {}),
+            markKind: detail.markKind,
+            note: detail.note,
+            bounds: detail.bounds,
+            target: targetInput,
+          });
+        }
+        if (detail.action === "draft") {
+          if (uploaded.length > 0) staging.restore(uploaded);
+          if (visual) {
+            const nextVisual = visual;
+            setCommentAttachments((prev) =>
+              prev.some((item) => item.id === nextVisual.id) ? prev : [...prev, nextVisual],
+            );
+          }
+          if (detail.note) {
+            setPrompt((prev) => (prev ? `${prev}\n${detail.note}` : detail.note));
+          }
+          window.requestAnimationFrame(() => textareaRef.current?.focus());
+          ack({ ok: true });
+          return;
+        }
+        // queue / send：把输入框已有内容一并带走
+        const outgoingBody = [prompt.trim(), detail.note].filter(Boolean).join("\n");
+        const text = composeQuotedPrompt(outgoingBody, quotes);
+        const sentQuotes = quotes;
+        const sentBaseComments = commentAttachments;
+        const consumed = staging.consume();
+        const sentAttachments = withActiveFileContext([...consumed, ...uploaded], activeFileContext);
+        const sentComments = visual ? [...sentBaseComments, visual] : sentBaseComments;
+        setPrompt("");
+        onClearQuotes();
+        setCommentAttachments([]);
+        const restoreComposer = () => {
+          onRestoreQuotes(sentQuotes);
+          setPrompt((prev) => (prev ? prev : prompt));
+          if (consumed.length > 0) staging.restore(consumed);
+          if (sentBaseComments.length > 0) {
+            setCommentAttachments((prev) => {
+              const ids = new Set(prev.map((item) => item.id));
+              return [...prev, ...sentBaseComments.filter((item) => !ids.has(item.id))];
+            });
+          }
+        };
+        if (detail.action === "queue") {
+          try {
+            onQueue(text, sentAttachments, sentComments);
+            ack({ ok: true });
+          } catch (err) {
+            console.warn("[mark] 加入队列失败：", err);
+            restoreComposer();
+            ack({ ok: false, message: "标注发送失败，请重试" });
+          }
+          return;
+        }
+        if (detail.action === "send") {
+          try {
+            const accepted = await onSend(text, sentAttachments, sentComments);
+            if (accepted) {
+              ack({ ok: true });
+            } else {
+              restoreComposer();
+              ack({ ok: false, message: "标注发送失败，请重试" });
+            }
+          } catch (err) {
+            console.warn("[mark] 发送标注失败：", err);
+            restoreComposer();
+            ack({ ok: false, message: "标注发送失败，请重试" });
+          }
+          return;
+        }
+        restoreComposer();
+        ack({ ok: false, message: "标注发送失败，请重试" });
+      } catch (err) {
+        console.warn("[mark] 处理标注失败：", err);
+        ack({ ok: false, message: "标注发送失败，请重试" });
+      }
+    })();
   };
 
   const filteredFiles = mention

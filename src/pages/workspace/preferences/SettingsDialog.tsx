@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { ProviderLogo } from "../../../components/AgentPicker";
 import { DialogShell, dlgClose } from "../../../components/DialogShell";
-import { AGENT_CHANNELS, CUSTOM_INSTRUCTIONS_MAX, DEFAULT_PREFS, FMT_LABEL, PALETTE_SWATCHES } from "../../../data";
+import { AGENT_CHANNELS, AVATAR_COLORS, CUSTOM_INSTRUCTIONS_MAX, DEFAULT_PREFS, FMT_LABEL, PALETTE_SWATCHES } from "../../../data";
 import { resolveSelection, useAgentCatalog, type CatalogStatus } from "../../../hooks/useAgentCatalog";
 import type { AppUpdater } from "../../../hooks/useUpdater";
 import { Icon, type IconName } from "../../../icons";
@@ -89,6 +89,8 @@ export function SettingsDialog({ open, prefs, onChange, onClose, updater }: Sett
         claude: { ...DEFAULT_PREFS.agentSelections.claude },
         codebuddy: { ...DEFAULT_PREFS.agentSelections.codebuddy },
       },
+      // 重置设置不丢弃本地用户身份，否则历史评论会失去作者归属
+      profile: prefs.profile,
     });
     setConfirmReset(false);
   };
@@ -213,6 +215,67 @@ function GeneralSection({
 }) {
   return (
     <>
+      <SettingsCard title="个人资料" hint="本地用户档案：仅用于评论作者头像与昵称，不涉及账号或云端同步。">
+        <div className="flex flex-col gap-4">
+          <div className={fieldCls}>
+            <label htmlFor="settings-profile-name" className={labelCls}>
+              昵称
+            </label>
+            <input
+              id="settings-profile-name"
+              type="text"
+              value={prefs.profile.name}
+              maxLength={24}
+              placeholder="本地用户"
+              onChange={(e) => {
+                const name = e.target.value.slice(0, 24);
+                onChange({ profile: { ...prefs.profile, name } });
+              }}
+              onBlur={(e) => {
+                const trimmed = e.target.value.trim();
+                if (!trimmed) {
+                  onChange({ profile: { ...prefs.profile, name: "本地用户" } });
+                } else if (trimmed !== e.target.value) {
+                  onChange({ profile: { ...prefs.profile, name: trimmed } });
+                }
+              }}
+              className="min-h-9 w-full rounded-md border border-border bg-white px-2.5 py-2 text-md text-fg focus:border-accent focus:shadow-[0_0_0_3px_rgba(26,115,232,.22)] focus:outline-none"
+            />
+            <span className={hintCls}>保存评论时会记录当时的昵称与头像颜色快照。</span>
+          </div>
+          <div className={fieldCls}>
+            <span className={labelCls}>头像颜色</span>
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="头像颜色">
+              {AVATAR_COLORS.map((color) => {
+                const selected = prefs.profile.color === color;
+                return (
+                  <button
+                    key={color}
+                    type="button"
+                    aria-label={`头像颜色 ${color}`}
+                    aria-pressed={selected}
+                    onClick={() => onChange({ profile: { ...prefs.profile, color } })}
+                    className={`inline-flex h-8 w-8 items-center justify-center rounded-full border-2 transition-[border-color,transform] duration-[180ms] ease-out focus-visible:shadow-[0_0_0_3px_rgba(26,115,232,.22)] focus-visible:outline-none ${
+                      selected ? "scale-110 border-fg" : "border-white hover:scale-105"
+                    }`}
+                    style={{ background: color }}
+                  >
+                    {selected ? (
+                      <span
+                        aria-hidden="true"
+                        className="text-xs font-semibold text-white"
+                      >
+                        {prefs.profile.name.trim().slice(0, 1).toUpperCase() || "我"}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </SettingsCard>
+
       <SettingsCard title="默认配色" hint="用作新生成设计的强调色与主色。">
         <div className="flex flex-wrap gap-2" role="group" aria-label="默认配色">
           {PALETTE_SWATCHES.map((swatch) => {

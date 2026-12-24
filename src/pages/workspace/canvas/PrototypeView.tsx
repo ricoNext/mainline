@@ -36,10 +36,18 @@ export interface PrototypeArtifactInfo extends PrototypeFile {
 /** 运行中轮询原型项目的间隔（毫秒）：每个写盘批次后尽快刷新构建预览 */
 const POLL_MS = 400;
 
-/** 预览内容签名：排除截图附件（screenshot-*.png），它们落盘不应触发预览重载。 */
+/**
+ * 预览内容签名：排除截图附件（screenshot-*.png）、标记合成图（drawing-*.png）
+ * 与评论附图（comment-image-*.png），它们落盘不应触发预览重载。
+ */
 function previewSignature(files: PrototypeFile[]): string {
   return files
-    .filter((file) => !/^screenshot-.*\.png$/i.test(file.name))
+    .filter(
+      (file) =>
+        !/^screenshot-.*\.png$/i.test(file.name) &&
+        !/^drawing-.*\.png$/i.test(file.name) &&
+        !/^comment-image-.*\.png$/i.test(file.name),
+    )
     .map((file) => `${file.relativePath}:${file.size}:${file.mtimeMs}`)
     .join("\n");
 }

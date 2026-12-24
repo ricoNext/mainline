@@ -68,6 +68,8 @@ State the chosen list in one sentence to the user *before* writing — they can 
 
 For each chosen layout, copy the `<section>` block from `layouts.md` into `<main id="content">` of the project HTML. Replace bracketed `[REPLACE]` strings with real, specific copy from the user's brief. **No filler** — if a slot is empty, the section is the wrong choice; pick a different layout. Treat every `.ph-img` block as layout scaffolding and replace it when the section requires imagery, following the real-first rule below before self-checking.
 
+Keep the annotation granularity from the skeletons: every `<section>` carries a unique kebab-case `data-od-id`, and every meaningful component block inside it (feature cell, stat, card, log entry, form, table, CTA button) carries its own `data-od-id` naming real content. Put `.container` on the `<section>` itself (e.g. `class="section container hero"`) — do not re-wrap all section content in a single `<div class="container">`; comment mode would then pick up the whole wrapper instead of the individual blocks.
+
 ### Step 4 — Self-check
 
 Run through `references/checklist.md` top to bottom. Every P0 item must pass before you move on. P1 items should pass; P2 are bonus.
@@ -87,7 +89,8 @@ what's there. Do not output the full HTML source in chat.
 - **Real imagery, never remote hotlinks.** `.ph-img` is temporary layout scaffolding, not the default final treatment. For a named real-world referent, use the correct real image when a compliant asset is available (user-provided or a verified local file), copy it into the project, and reference it relatively; never draw or invent a substitute. For illustrative or atmospheric subjects, prefer suitable user-provided or verified local imagery. If no compliant asset can be acquired, keep an intentional labeled `.ph-img` and disclose the limitation in the delivery summary.
 - **Preserve real-image geometry.** Inspect each acquired image's intrinsic width and height, replace the entire `.ph-img` scaffold with an `<img class="content-img">`, and set matching `width` and `height` attributes. Never copy `.ph-img`, `.wide`, `.portrait`, or `.square` onto a real image. Content images must show the full frame; `object-fit: cover` is only for intentionally croppable decorative fills. The seed's `.content-img` rule bounds unusually tall or wide images to the viewport while keeping the other axis automatic.
 - **Mobile reflow already works** via the seed's media query at 920px. Don't break it by adding fixed widths.
-- **`data-od-id` on every `<section>`** as a stable identifier for the section.
+- **`data-od-id` on every `<section>` and on every meaningful component block inside it** (feature cell, stat, card, log entry, form, table, CTA) as stable, content-named kebab-case identifiers. Never put `data-od-id` on bare layout wrappers (`.container`, `.grid-*`, `.stack`, `.row`, `.row-between`, `.hero-split`).
+- **Layout containers stay unannotated.** Put `.container` on the `<section>` itself instead of wrapping the section's content in a single `<div class="container">`; a single-child wrapper becomes one huge pickable block in comment mode and blank clicks target the whole container.
 
 ## Output contract
 

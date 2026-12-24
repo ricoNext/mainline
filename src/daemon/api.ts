@@ -10,6 +10,7 @@ import type {
   Device,
   LinkedDirContext,
   PreviewComment,
+  LocalUserProfile,
   PreviewCommentInput,
   PreviewCommentStatus,
   ProjectKind,
@@ -258,12 +259,25 @@ export function listPreviewComments(
   });
 }
 
-/** 新建或编辑一条原型注释 */
+/**
+ * 新建或编辑一条原型注释。
+ * `author` 是当前本地用户档案：新建评论时后端写入作者快照，编辑时保留原作者。
+ */
 export function savePreviewComment(
   projectId: string,
   comment: PreviewCommentInput,
+  author?: LocalUserProfile | null,
 ): Promise<PreviewComment> {
-  return invoke<PreviewComment>("save_preview_comment", { projectId, comment });
+  return invoke<PreviewComment>("save_preview_comment", {
+    projectId,
+    comment,
+    author: author ?? null,
+  });
+}
+
+/** 本地用户修改昵称 / 头像后，同步更新历史评论的作者快照 */
+export function syncPreviewCommentAuthor(author: LocalUserProfile): Promise<number> {
+  return invoke<number>("sync_preview_comment_author", { author });
 }
 
 /** 删除一条原型注释 */

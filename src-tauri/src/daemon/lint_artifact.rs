@@ -168,6 +168,9 @@ static RAW_HEX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#[0-9a-fA-F]{
 static STYLE_STRIP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<style.*?</style>").unwrap());
 static SECTION_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<section\b[^>]*>").unwrap());
+static SECTION_DIV_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<section\b([^>]*)>\s*<div\b([^>]*)>").unwrap());
+static CLASS_ATTR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\bclass\s*=\s*["']([^"']*)["']"#).unwrap());
 static OD_ID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"data-od-id\s*=").unwrap());
 static SCREEN_LABEL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"data-screen-label\s*=").unwrap());
@@ -506,6 +509,43 @@ pub fn lint_artifact(raw_html: &str) -> Vec<LintFinding> {
             fix: "Add data-od-id=\"kebab-slug\" (or data-screen-label=\"01 Cover\" for slides) to every top-level <section> so comment mode can target it.".into(),
             snippet: None,
         });
+    }
+
+    // ── P2-1b: <section> wrapping everything in a single <div class="container"> ──
+    'container_wrap: for caps in SECTION_DIV_RE.captures_iter(&html) {
+        let section_attrs = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
+        let div_attrs = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
+        let has_class = |attrs: &str, name: &str| {
+            CLASS_ATTR_RE
+                .captures(attrs)
+                .and_then(|c| c.get(1))
+                .map(|c| c.as_str().split_whitespace().any(|cls| cls == name))
+                .unwrap_or(false)
+        };
+        if has_class(div_attrs, "container") && !has_class(section_attrs, "container") {
+            out.push(LintFinding {
+                severity: LintSeverity::P2,
+                id: "container-wrapper".into(),
+                message: "A <section> wraps all its content in a single <div class=\"container\"> — comment mode treats single-child containers as one pickable block, so blank clicks target the whole container.".into(),
+                fix: "Move `container` onto the <section> itself (e.g. `class=\"section container hero\"`) and make component blocks direct children of the section.".into(),
+                snippet: Some(clip(caps.get(0).map(|m| m.as_str()).unwrap_or_default())),
+            });
+            break 'container_wrap;
+        }
+    }
+
+    // ── P2-1c: only section-level anchors, no component-level anchors ──
+    if !sections.is_empty() && !SLIDE_CLASS_RE.is_match(&html) {
+        let total_anchors = OD_ID_RE.find_iter(&html).count();
+        if total_anchors <= sections.len() {
+            out.push(LintFinding {
+                severity: LintSeverity::P2,
+                id: "missing-component-anchor".into(),
+                message: format!("{total_anchors} data-od-id anchor(s) for {} <section>(s) — no component block inside the sections carries its own data-od-id.", sections.len()),
+                fix: "Add data-od-id=\"kebab-slug\" to each meaningful component block inside the section (feature cell, stat, card, log entry, form, table, CTA button) using ids that name the real content. Never annotate bare layout wrappers (.container, .grid-*, .stack, .row).".into(),
+                snippet: None,
+            });
+        }
     }
 
     // ── P2-2: missing slide theme classes (deck specifically) ─────────
@@ -1066,6 +1106,32 @@ mod tests {
 
         let missing_theme = lint_artifact(r#"<section class="slide"></section>"#);
         assert!(missing_theme.iter().any(|f| f.id == "slide-theme-missing"));
+    }
+
+    #[test]
+    fn flags_container_wrapper_and_missing_component_anchors() {
+        let wrapped = lint_artifact(
+            r#"<section class="section" data-od-id="stats"><div class="container"><div class="stat">A</div></div></section>"#,
+        );
+        let hit = required(&wrapped, "container-wrapper");
+        assert_eq!(hit.severity, LintSeverity::P2);
+        assert!(hit.snippet.as_deref().unwrap().contains("class=\"container\""));
+
+        let anchored_section = lint_artifact(
+            r#"<section class="section container" data-od-id="stats"><div class="stat">A</div></section>"#,
+        );
+        assert!(anchored_section.iter().all(|f| f.id != "container-wrapper"));
+        let missing = required(&anchored_section, "missing-component-anchor");
+        assert_eq!(missing.severity, LintSeverity::P2);
+        assert!(missing.message.contains("1 data-od-id"));
+        assert!(missing.message.contains("1 <section>"));
+
+        let annotated = lint_artifact(
+            r#"<section class="section container" data-od-id="stats"><div class="stat" data-od-id="stat-a">A</div></section>"#,
+        );
+        assert!(annotated
+            .iter()
+            .all(|f| f.id != "missing-component-anchor" && f.id != "container-wrapper"));
     }
 
     #[test]

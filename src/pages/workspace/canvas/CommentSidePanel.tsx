@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { Icon } from "../../../icons";
-import type { PreviewComment } from "../../../types";
+import { canDeletePreviewComment, commentAuthor } from "../../../comments";
+import type { LocalUserProfile, PreviewComment } from "../../../types";
+import { CommentSavedAttachments } from "./CommentAttachments";
 
 interface CommentSidePanelProps {
+  projectId: string;
   projectName: string;
   filePath: string;
   comments: PreviewComment[];
+  /** 当前本地用户档案：用于权限预留判断 */
+  profile?: LocalUserProfile | null;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onDelete: (comment: PreviewComment) => void;
@@ -32,9 +37,11 @@ function formatTime(value: number): string {
 
 /** 右侧评论列表：查看当前 HTML 上的 open 评论，可多选发送、新建整页评论或删除。 */
 export function CommentSidePanel({
+  projectId,
   projectName,
   filePath,
   comments,
+  profile,
   selectedId,
   onSelect,
   onDelete,
@@ -153,6 +160,8 @@ export function CommentSidePanel({
           {openComments.map((comment) => {
             const active = comment.id === selectedId;
             const checked = checkedIds.has(comment.id);
+            const author = commentAuthor(comment);
+            const canDelete = canDeletePreviewComment(comment, profile);
             return (
               <div
                 key={comment.id}
@@ -179,18 +188,36 @@ export function CommentSidePanel({
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-xs font-semibold text-fg">{comment.label}</span>
-                      <span className="mt-1 line-clamp-6 block whitespace-pre-wrap break-words text-xs leading-[1.5] text-fg2">
-                        {comment.note}
-                      </span>
+                      {comment.note ? (
+                        <span className="mt-1 line-clamp-6 block whitespace-pre-wrap break-words text-xs leading-[1.5] text-fg2">
+                          {comment.note}
+                        </span>
+                      ) : null}
                     </span>
                   </button>
                 </div>
+                <CommentSavedAttachments
+                  projectId={projectId}
+                  attachments={comment.attachments}
+                  size="md"
+                />
                 {comment.text ? (
                   <p className="m-0 mt-1.5 truncate text-[11px] text-muted" title={comment.text}>
                     元素文字：{comment.text}
                   </p>
                 ) : null}
                 <div className="mt-2 flex items-center gap-1.5">
+                  <span
+                    aria-hidden="true"
+                    title={author.name}
+                    className="inline-flex h-4 w-4 flex-none items-center justify-center rounded-full text-[9px] font-semibold text-white"
+                    style={{ background: author.color }}
+                  >
+                    {author.name.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="max-w-[72px] truncate text-[10px] font-medium text-fg2" title={author.name}>
+                    {author.name}
+                  </span>
                   <span className="min-w-0 flex-1 truncate text-[10px] text-meta">{formatTime(comment.createdAt)}</span>
                   <button
                     type="button"
@@ -201,15 +228,17 @@ export function CommentSidePanel({
                     <Icon name="send" size={12} />
                     发送到对话
                   </button>
-                  <button
-                    type="button"
-                    aria-label={`删除评论 ${comment.pinSeq}`}
-                    title="删除评论"
-                    onClick={() => onDelete(comment)}
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg border-0 bg-transparent text-muted hover:bg-surface-warm hover:text-danger"
-                  >
-                    <Icon name="trash" size={13} />
-                  </button>
+                  {canDelete ? (
+                    <button
+                      type="button"
+                      aria-label={`删除评论 ${comment.pinSeq}`}
+                      title="删除评论"
+                      onClick={() => onDelete(comment)}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border-0 bg-transparent text-muted hover:bg-surface-warm hover:text-danger"
+                    >
+                      <Icon name="trash" size={13} />
+                    </button>
+                  ) : null}
                 </div>
               </div>
             );

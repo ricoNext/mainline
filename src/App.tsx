@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { TooltipLayer } from "./components/TooltipLayer";
 import { Workspace } from "./pages/workspace/Workspace";
 import { checkDaemonHealth } from "./daemon/health";
 
@@ -12,5 +13,10 @@ export default function App() {
       .catch((err) => console.error("[health] failed:", err));
   }, []);
 
-  return <Workspace />;
+  return (
+    <>
+      <Workspace />
+      <TooltipLayer />
+    </>
+  );
 }

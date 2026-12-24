@@ -170,6 +170,10 @@ interface CanvasToolbarProps {
   commentMode?: boolean;
   /** 切换原型注释模式（点选元素添加评论） */
   onToggleComment?: () => void;
+  /** 是否处于标记（Draw / Mark）模式 */
+  drawMode?: boolean;
+  /** 切换标记模式 */
+  onToggleDraw?: () => void;
   /** 当前文件的 open 评论数量 */
   commentCount?: number;
   /** 评论侧栏是否打开 */
@@ -194,6 +198,8 @@ export function CanvasToolbar({
   onScreenshot,
   commentMode = false,
   onToggleComment,
+  drawMode = false,
+  onToggleDraw,
   commentCount = 0,
   commentsPanelOpen = false,
   onToggleCommentsPanel,
@@ -271,17 +277,45 @@ export function CanvasToolbar({
           onToggleCommentsPanel ||
           (zoom !== undefined && onZoomChange)) ? (
           <div className="ml-auto flex flex-none items-center gap-1.5">
+            {onScreenshot ? (
+              <button
+                type="button"
+                data-testid="canvas-screenshot-to-chat"
+                aria-label="截图发送到对话输入框"
+                data-tooltip="截图发送到对话输入框"
+                data-tooltip-placement="bottom"
+                onClick={onScreenshot}
+                className={tbGhost}
+              >
+                <Icon name="camera" size={16} />
+              </button>
+            ) : null}
             {onToggleComment ? (
               <button
                 type="button"
                 data-testid="canvas-comment-toggle"
                 aria-pressed={commentMode}
-                aria-label={commentMode ? "退出注释模式" : "在预览上添加评论"}
-                title={commentMode ? "退出注释模式" : "注释（点击元素或空白处；Alt / Option + 点击任意位置放置图钉）"}
+                aria-label={commentMode ? "退出注释模式" : "注释"}
+                data-tooltip={commentMode ? "退出注释模式" : "注释"}
+                data-tooltip-placement="bottom"
                 onClick={onToggleComment}
                 className={commentMode ? tbGhostActive : tbGhost}
               >
                 <Icon name="comment-plus" size={16} />
+              </button>
+            ) : null}
+            {onToggleDraw ? (
+              <button
+                type="button"
+                data-testid="canvas-draw-toggle"
+                aria-pressed={drawMode}
+                aria-label="标记"
+                data-tooltip="标记"
+                data-tooltip-placement="bottom"
+                onClick={onToggleDraw}
+                className={drawMode ? tbGhostActive : tbGhost}
+              >
+                <Icon name="marker" size={16} />
               </button>
             ) : null}
             {onToggleCommentsPanel ? (
@@ -289,8 +323,9 @@ export function CanvasToolbar({
                 type="button"
                 data-testid="canvas-comments-panel-toggle"
                 aria-pressed={commentsPanelOpen}
-                aria-label={commentsPanelOpen ? "收起评论列表" : "显示评论列表"}
-                title="评论列表"
+                aria-label={commentsPanelOpen ? "收起评论" : "评论"}
+                data-tooltip={commentsPanelOpen ? "收起评论" : "评论"}
+                data-tooltip-placement="bottom"
                 onClick={onToggleCommentsPanel}
                 className={`relative ${commentsPanelOpen ? tbGhostActive : tbGhost}`}
               >
@@ -300,18 +335,6 @@ export function CanvasToolbar({
                     {commentCount > 99 ? "99+" : commentCount}
                   </span>
                 ) : null}
-              </button>
-            ) : null}
-            {onScreenshot ? (
-              <button
-                type="button"
-                data-testid="canvas-screenshot-to-chat"
-                aria-label="截图发送到对话输入框"
-                title="截图发送到对话输入框"
-                onClick={onScreenshot}
-                className={tbGhost}
-              >
-                <Icon name="camera" size={16} />
               </button>
             ) : null}
             {zoom !== undefined && onZoomChange ? (

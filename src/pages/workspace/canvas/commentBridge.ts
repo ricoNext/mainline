@@ -342,10 +342,14 @@ export const COMMENT_BRIDGE = String.raw`<script data-mainline-comment-bridge>(f
       return rect;
     } catch (_) { return null; }
   }
-  function emitPositions(){
+  function readGeometry(){
     var out = {};
     for (var i = 0; i < tracked.length; i++) out[tracked[i]] = positionOf(tracked[i]);
-    post({ type: POSITIONS, positions: out, scroll: scrollOffset() });
+    return { positions: out, scroll: scrollOffset() };
+  }
+  function emitPositions(){
+    var geometry = readGeometry();
+    post({ type: POSITIONS, positions: geometry.positions, scroll: geometry.scroll });
   }
   function schedulePositions(){
     if (posRaf) return;
@@ -375,19 +379,30 @@ export const COMMENT_BRIDGE = String.raw`<script data-mainline-comment-bridge>(f
     }
     return true;
   }
-  // 页面骨架容器（app / shell / 页面根 div 等）：Mainline 的原型会把这些
-  // 布局包装层也标上 data-od-id，而 OpenDesign 的原型骨架不带注释。
-  // 若把它们当作注释目标，点击「没有组件」的空白区域会选中父级骨架；
-  // 这里统一跳过它们，让空白点击落到自由图钉，和 OpenDesign 体验一致。
+  // 页面骨架 / 布局容器（app、shell、section、container、grid 等）：
+  // Mainline 的原型会把 section 外面再包一层 container，这些布局容器
+  // 往往只有「一个有意义子元素」，按 OpenDesign 单子元素规则会被误当成
+  // 可注释组件，导致点击「没有组件」的空白区域时选中父级 section / 骨架。
+  // 这里统一跳过布局容器，让空白点击落到自由图钉，和 OpenDesign 体验一致。
   function pageLayoutContainer(el){
     if (!el || el.nodeType !== 1 || el === document.body || el === document.documentElement) return false;
     var tag = el.tagName ? el.tagName.toLowerCase() : "";
-    if (tag !== "div" && tag !== "section" && tag !== "template") return false;
+    if (tag === "main" || tag === "section") return true;
+    if (tag !== "div" && tag !== "template") return false;
     try {
       if (el.querySelector && el.querySelector('main, [role="main"]')) return true;
       if (el.parentElement === document.body && el.querySelector) {
         var landmarks = el.querySelectorAll('header, nav, aside, footer, main, [role="main"], [role="navigation"]');
-        return landmarks.length > 0;
+        if (landmarks.length > 0) return true;
+      }
+      var cls = typeof el.className === "string" ? el.className : "";
+      if (cls) {
+        var tokens = cls.trim().split(/\s+/);
+        for (var i = 0; i < tokens.length; i++) {
+          var t = tokens[i];
+          if (/^(container|shell|wrapper|page|layout|content|main|inner|section)$/.test(t)) return true;
+          if (/(^|[-_])(grid|row|stack|split)([-_]|$)/.test(t)) return true;
+        }
       }
     } catch (_) {}
     return false;
@@ -395,6 +410,14 @@ export const COMMENT_BRIDGE = String.raw`<script data-mainline-comment-bridge>(f
   // 与 OpenDesign 的 meaningfulDomFallbackTarget 完全对齐：文字 / 交互控件 /
   // 语义元素等「有意义」的元素才作为元素注释目标；空白、背景、容器留白等
   // 点击位置直接落自由图钉（任意一点都能写注释）。
+  function hasDirectText(el){
+    try {
+      for (var node = el.firstChild; node; node = node.nextSibling) {
+        if (node.nodeType === 3 && /\S/.test(node.nodeValue || "")) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
   function meaningfulDomFallbackTarget(el){
     if (!visibleTarget(el)) return false;
     var tag = el.tagName ? el.tagName.toLowerCase() : "";
@@ -459,6 +482,7 @@ export const COMMENT_BRIDGE = String.raw`<script data-mainline-comment-bridge>(f
       var el = clicked;
       while (el && el !== document.documentElement) {
         var layout = pageLayoutContainer(el);
+        if (layout && hasDirectText(el)) layout = false;
         if (!layout && meaningfulDomFallbackTarget(el)) return el;
         if (el.getAttribute && (el.hasAttribute("data-od-id") || el.hasAttribute("data-screen-label"))) {
           var id = el.getAttribute("data-od-id") || el.getAttribute("data-screen-label");
@@ -545,6 +569,11 @@ export const COMMENT_BRIDGE = String.raw`<script data-mainline-comment-bridge>(f
         position: position
       });
     }
+    if (data.type === "mainline:preview-scroll-by") {
+      var dx = Number(data.left);
+      var dy = Number(data.top);
+      try { window.scrollBy(Number.isFinite(dx) ? dx : 0, Number.isFinite(dy) ? dy : 0); } catch (_) {}
+    }
   });
   document.addEventListener("pointermove", onMove, true);
   document.addEventListener("mouseleave", onLeave, true);
@@ -572,6 +601,9 @@ export const COMMENT_BRIDGE = String.raw`<script data-mainline-comment-bridge>(f
       bodyResize.observe(document.body);
     }
   } catch (_) {}
+  // 同源宿主（srcDoc 预览）可直接同步调用读取几何，在滚动事件当帧提交覆盖层位置，
+  // 避免 postMessage → React 调度跨帧造成的选中框滞后 / 漂移。
+  window.__mainlineCommentReadGeometry = readGeometry;
   try {
     var style = document.createElement("style");
     style.setAttribute("data-mainline-comment-style", "");
