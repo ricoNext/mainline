@@ -122,6 +122,8 @@ struct CreateOptions<'a> {
     prompt: Option<&'a str>,
     prompt_source: Option<&'a str>,
     restore_from_version_id: Option<&'a str>,
+    /// 自定义版本标题（例如手动编辑的「编辑文本」「移动元素」）；为空时使用「版本 N」
+    label: Option<&'a str>,
 }
 
 fn now_ms() -> u64 {
@@ -195,6 +197,14 @@ fn normalize_prompt(prompt: Option<&str>) -> Option<String> {
     Some(trimmed.chars().take(MAX_PROMPT_CHARS).collect())
 }
 
+fn normalize_label(label: Option<&str>) -> Option<String> {
+    let trimmed = label?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(80).collect())
+}
+
 fn public_version(entry: &VersionEntry, current_id: Option<&str>) -> FileVersion {
     FileVersion {
         id: entry.id.clone(),
@@ -259,7 +269,8 @@ fn create_entry_locked(
         version: next_version,
         label: match restored_from {
             Some(source) => format!("版本 {next_version} · 回退自 v{}", source.version),
-            None => format!("版本 {next_version}"),
+            None => normalize_label(options.label)
+                .unwrap_or_else(|| format!("版本 {next_version}")),
         },
         created_at: now_ms(),
         source: options.source.to_string(),
@@ -301,6 +312,7 @@ fn list_versions_locked(workspace: &Path, file_name: &str) -> Result<Vec<FileVer
                     prompt: None,
                     prompt_source: Some("manual"),
                     restore_from_version_id: None,
+                    label: None,
                 },
             )?;
             manifest = read_manifest(workspace, file_name)?;
@@ -356,6 +368,7 @@ fn restore_version_locked(
             prompt: prompt.as_deref(),
             prompt_source: Some("restore"),
             restore_from_version_id: Some(&restored_from),
+            label: None,
         },
     )?;
     Ok(RestoreResult { version })
@@ -385,6 +398,48 @@ pub fn restore_version(
 ) -> Result<RestoreResult, String> {
     let file_name = normalize_file(file)?;
     lock(|| restore_version_locked(workspace, &file_name, version_id))
+}
+
+/// 手动编辑保存：先校验磁盘内容没有外部改动，再写入文件并生成 `manual` 版本。
+/// 首次编辑会自动补一条基线版本，保证用户仍可回退到编辑前的内容。
+pub fn write_manual_version(
+    workspace: &Path,
+    file: &str,
+    content: &str,
+    label: Option<&str>,
+    expected_source: Option<&str>,
+) -> Result<FileVersion, String> {
+    let file_name = normalize_file(file)?;
+    lock(|| {
+        let path = file_path(workspace, &file_name)?;
+        if let Some(expected) = expected_source {
+            let current = fs::read_to_string(&path)
+                .map_err(|err| format!("读取原型失败：{err}"))?;
+            if current != expected {
+                return Err("文件已被其他操作修改，请刷新后重试".to_string());
+            }
+        } else if !path.is_file() {
+            return Err("文件不存在".to_string());
+        }
+        // 基线：已有文件首次进入版本历史时保留编辑前的原始内容
+        let _ = list_versions_locked(workspace, &file_name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|err| format!("创建工作区失败：{err}"))?;
+        }
+        fs::write(&path, content).map_err(|err| format!("保存编辑失败：{err}"))?;
+        create_entry_locked(
+            workspace,
+            &file_name,
+            content,
+            CreateOptions {
+                source: "manual",
+                prompt: None,
+                prompt_source: Some("manual"),
+                restore_from_version_id: None,
+                label,
+            },
+        )
+    })
 }
 
 /// AI 回合成功后快照所有发生变化的 HTML 文件；返回新建版本的数量
@@ -421,6 +476,7 @@ pub fn snapshot_ai(workspace: &Path, prompt: Option<&str>) -> Result<usize, Stri
                     prompt: prompt.as_deref(),
                     prompt_source: prompt.as_ref().map(|_| "message"),
                     restore_from_version_id: None,
+                    label: None,
                 },
             )?;
             created += 1;
@@ -477,6 +533,31 @@ pub fn prototype_version_restore(
         super::project_workspace_path_for(&app, &conn, project_id)?
     };
     restore_version(&workspace, &file, &version_id)
+}
+
+/// 手动编辑保存：写回 HTML 并生成带标题的 manual 版本（含外部修改冲突校验）
+#[tauri::command]
+pub fn prototype_file_write(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, Database>,
+    project_id: String,
+    file: String,
+    content: String,
+    label: Option<String>,
+    expected_source: Option<String>,
+) -> Result<FileVersion, String> {
+    let project_id = sessions::validate_id(project_id.trim())?;
+    let workspace = {
+        let conn = db.connection();
+        super::project_workspace_path_for(&app, &conn, project_id)?
+    };
+    write_manual_version(
+        &workspace,
+        &file,
+        &content,
+        label.as_deref(),
+        expected_source.as_deref(),
+    )
 }
 
 #[cfg(test)]
@@ -575,6 +656,43 @@ mod tests {
         assert_eq!(restored.restore_from_version_id.as_deref(), Some(first.id.as_str()));
         assert_eq!(restored.label, "版本 3 · 回退自 v1");
         assert_eq!(fs::read_to_string(dir.join(PROTOTYPE_FILE)).unwrap(), "<h1>one</h1>");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_manual_version_bootstraps_baseline_checks_conflict_and_labels() {
+        let dir = temp_workspace();
+        fs::write(dir.join(PROTOTYPE_FILE), "<h1>v1</h1>").unwrap();
+        let saved = write_manual_version(
+            &dir,
+            PROTOTYPE_FILE,
+            "<h1>v2</h1>",
+            Some("编辑文本"),
+            Some("<h1>v1</h1>"),
+        )
+        .unwrap();
+        assert_eq!(saved.version, 2);
+        assert_eq!(saved.source, "manual");
+        assert_eq!(saved.label, "编辑文本");
+        assert!(saved.current);
+        assert_eq!(fs::read_to_string(dir.join(PROTOTYPE_FILE)).unwrap(), "<h1>v2</h1>");
+
+        let versions = list_versions(&dir, PROTOTYPE_FILE).unwrap();
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[0].version, 1);
+        assert!(!versions[0].current);
+        assert_eq!(read_version(&dir, PROTOTYPE_FILE, &versions[0].id).unwrap().content, "<h1>v1</h1>");
+
+        let conflict = write_manual_version(
+            &dir,
+            PROTOTYPE_FILE,
+            "<h1>stale</h1>",
+            Some("编辑文本"),
+            Some("<h1>v1</h1>"),
+        );
+        assert!(conflict.is_err());
+        assert_eq!(fs::read_to_string(dir.join(PROTOTYPE_FILE)).unwrap(), "<h1>v2</h1>");
+        assert_eq!(list_versions(&dir, PROTOTYPE_FILE).unwrap().len(), 2);
         let _ = fs::remove_dir_all(&dir);
     }
 

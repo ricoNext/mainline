@@ -131,17 +131,25 @@ export function CanvasPanel({
   const [selectedCommentId, setSelectedCommentId] = useState<string | null>(null);
   // 标记（Draw / Mark）模式：与注释模式 / 评论侧栏互斥
   const [drawMode, setDrawMode] = useState(false);
+  // 手动编辑模式：与注释 / 标记 / 评论侧栏 / 演示 / 历史版本互斥
+  const [editMode, setEditMode] = useState(false);
+  // 递增即请求编辑模式安全退出（先在编辑预览里 flush 未保存文本 / 样式）
+  const [editExitRequest, setEditExitRequest] = useState(0);
+  // 退出编辑后要继续执行的动作（切文件 / 切代码 / 打开评论等）
+  const editAfterExitRef = useRef<(() => void) | null>(null);
   // 工作区标签页：固定首个 Design Files，其余为打开的文件
   const [openFiles, setOpenFiles] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<string>(DESIGN_FILES_TAB);
 
   const openFilesRef = useRef(openFiles);
   const activeTabRef = useRef(activeTab);
+  const editModeRef = useRef(editMode);
   const screenshotBusyRef = useRef(false);
   const bootedProjectRef = useRef<string | null>(null);
   const savedTabsRef = useRef<SavedWorkspaceTabs | null>(null);
   openFilesRef.current = openFiles;
   activeTabRef.current = activeTab;
+  editModeRef.current = editMode;
 
   const projectId = current?.id ?? null;
   const projectMode = current?.mode;
@@ -363,15 +371,27 @@ export function CanvasPanel({
     setCommentsPanelOpen(false);
     setSelectedCommentId(null);
     setDrawMode(false);
+    editModeRef.current = false;
+    setEditMode(false);
+    setEditExitRequest(0);
+    editAfterExitRef.current = null;
   }, [projectId]);
   useEffect(() => {
     setSelectedCommentId(null);
     setCommentMode(false);
     setDrawMode(false);
+    editModeRef.current = false;
+    setEditMode(false);
+    setEditExitRequest(0);
+    editAfterExitRef.current = null;
   }, [commentFilePath]);
-  // 切到代码模式时退出标记
+  // 切到代码模式时退出标记与编辑
   useEffect(() => {
-    if (mode === "code") setDrawMode(false);
+    if (mode === "code") {
+      setDrawMode(false);
+      editModeRef.current = false;
+      setEditMode(false);
+    }
   }, [mode]);
   useEffect(() => {
     if (artifact == null) setVersionHistoryOpen(false);
@@ -383,13 +403,43 @@ export function CanvasPanel({
     }
   }, [activeTab]);
 
-  const openFileTab = (path: string) => {
+  const applyOpenFileTab = (path: string) => {
     setOpenFiles((prev) => (prev.includes(path) ? prev : [...prev, path]));
     setActiveTab(path);
   };
 
+  const requestEditExit = (after?: () => void) => {
+    if (!editModeRef.current) {
+      after?.();
+      return;
+    }
+    editAfterExitRef.current = after ?? null;
+    setEditExitRequest((count) => count + 1);
+  };
+
+  const handleEditExitComplete = () => {
+    editModeRef.current = false;
+    setEditMode(false);
+    setEditExitRequest(0);
+    const action = editAfterExitRef.current;
+    editAfterExitRef.current = null;
+    action?.();
+  };
+
+  const openFileTab = (path: string) => {
+    if (editModeRef.current) {
+      requestEditExit(() => applyOpenFileTab(path));
+      return;
+    }
+    applyOpenFileTab(path);
+  };
+
   const handleSelectTab = (tab: string) => {
     if (tab === DESIGN_FILES_TAB) {
+      if (editModeRef.current) {
+        requestEditExit(() => setActiveTab(DESIGN_FILES_TAB));
+        return;
+      }
       setActiveTab(DESIGN_FILES_TAB);
       return;
     }
@@ -404,11 +454,21 @@ export function CanvasPanel({
     const currentOpen = openFilesRef.current;
     const index = currentOpen.indexOf(file);
     if (index < 0) return;
-    const nextOpen = currentOpen.filter((item) => item !== file);
-    setOpenFiles(nextOpen);
-    if (activeTabRef.current === file) {
-      setActiveTab(nextOpen[index] ?? nextOpen[index - 1] ?? nextOpen[0] ?? DESIGN_FILES_TAB);
+    const applyClose = () => {
+      const open = openFilesRef.current;
+      const at = open.indexOf(file);
+      if (at < 0) return;
+      const nextOpen = open.filter((item) => item !== file);
+      setOpenFiles(nextOpen);
+      if (activeTabRef.current === file) {
+        setActiveTab(nextOpen[at] ?? nextOpen[at - 1] ?? nextOpen[0] ?? DESIGN_FILES_TAB);
+      }
+    };
+    if (editModeRef.current && activeTabRef.current === file) {
+      requestEditExit(applyClose);
+      return;
     }
+    applyClose();
   };
 
   const handleReorderTabs = (from: string, to: string) => {
@@ -430,12 +490,20 @@ export function CanvasPanel({
   };
 
   const handlePresent = (mode: PresentMode) => {
+    if (editModeRef.current) {
+      requestEditExit(() => handlePresent(mode));
+      return;
+    }
     setDrawMode(false);
     setMode("preview");
     setPresentMode(mode);
   };
 
   const handleBuildingPreviewChange = (on: boolean) => {
+    if (editModeRef.current && on) {
+      requestEditExit(() => handleBuildingPreviewChange(on));
+      return;
+    }
     setBuildingDismissed(!on);
     if (on) {
       setDrawMode(false);
@@ -444,6 +512,10 @@ export function CanvasPanel({
   };
 
   const handleRefresh = () => {
+    if (editModeRef.current) {
+      requestEditExit(() => handleRefresh());
+      return;
+    }
     setDrawMode(false);
     setMode("preview");
     setRefreshCount((count) => count + 1);
@@ -454,15 +526,32 @@ export function CanvasPanel({
   const handleScreenshotToChat = async () => {
     if (!current || screenshotBusyRef.current) return;
     screenshotBusyRef.current = true;
+    const editActive = editModeRef.current;
+    const editLayer = document.querySelector<HTMLElement>(".manual-edit-layer");
+    const previousLayerVisibility = editLayer?.style.visibility ?? "";
+    const waitFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     try {
       const iframe = document.querySelector<HTMLIFrameElement>("#frame iframe");
       if (!iframe) throw new Error("未找到预览画面");
+      if (editActive) {
+        // 截图前隐藏编辑面板与选中参考线，避免把编辑态 chrome 合进截图
+        if (editLayer) editLayer.style.visibility = "hidden";
+        iframe.contentWindow?.postMessage({ type: "od-edit-capture-chrome", hidden: true }, "*");
+        await waitFrame();
+        await waitFrame();
+      }
       const file = await capturePreviewScreenshot(iframe);
       stageAttachmentFiles(current.id, [file]);
     } catch (err) {
       console.error("[prototype] 截图失败：", err);
       notify(`截图失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
+      if (editActive) {
+        if (editLayer) editLayer.style.visibility = previousLayerVisibility;
+        document
+          .querySelector<HTMLIFrameElement>("#frame iframe")
+          ?.contentWindow?.postMessage({ type: "od-edit-capture-chrome", hidden: false }, "*");
+      }
       screenshotBusyRef.current = false;
     }
   };
@@ -508,12 +597,28 @@ export function CanvasPanel({
   const handleToggleCommentsPanel = () => {
     // 打开评论侧栏只是查看 / 管理评论，不自动进入注释点选模式；需要添加评论时再点工具栏「注释」
     const next = !commentsPanelOpen;
+    if (next && editModeRef.current) {
+      requestEditExit(() => {
+        setDrawMode(false);
+        setCommentsPanelOpen(true);
+      });
+      return;
+    }
     if (next) setDrawMode(false);
     setCommentsPanelOpen(next);
   };
 
   const handleToggleComment = () => {
     const next = !commentMode;
+    if (next && editModeRef.current) {
+      requestEditExit(() => {
+        setDrawMode(false);
+        setCommentsPanelOpen(false);
+        setSelectedCommentId(null);
+        setCommentMode(true);
+      });
+      return;
+    }
     if (next) {
       // 对齐 OpenDesign：注释与标记互斥，进入注释时关闭标记 / 评论侧栏与选中态
       setDrawMode(false);
@@ -525,6 +630,16 @@ export function CanvasPanel({
 
   const handleToggleDraw = () => {
     const next = !drawMode;
+    if (next && editModeRef.current) {
+      requestEditExit(() => {
+        setCommentMode(false);
+        setCommentsPanelOpen(false);
+        setSelectedCommentId(null);
+        setBuildingDismissed(true);
+        setDrawMode(true);
+      });
+      return;
+    }
     if (next) {
       // 对齐 OpenDesign：进入标记时关闭注释模式 / 评论侧栏与选中态
       setCommentMode(false);
@@ -534,6 +649,26 @@ export function CanvasPanel({
       setBuildingDismissed(true);
     }
     setDrawMode(next);
+  };
+
+  const handleToggleEdit = () => {
+    if (editModeRef.current) {
+      requestEditExit();
+      return;
+    }
+    // 编辑与注释 / 标记 / 评论侧栏 / 演示 / 历史版本互斥，并冻结构建预览
+    editAfterExitRef.current = null;
+    setCommentMode(false);
+    setCommentsPanelOpen(false);
+    setSelectedCommentId(null);
+    setDrawMode(false);
+    setPresentMode(null);
+    setVersionHistoryOpen(false);
+    setBuildingDismissed(true);
+    setMode("preview");
+    setEditExitRequest(0);
+    editModeRef.current = true;
+    setEditMode(true);
   };
 
   const handleDeleteComment = async (comment: PreviewComment) => {
@@ -633,12 +768,23 @@ export function CanvasPanel({
       versionsOpen={versionHistoryOpen}
       onToggleVersions={() => {
         if (!versionFile) return;
+        if (editModeRef.current) {
+          requestEditExit(() => setVersionHistoryOpen(true));
+          return;
+        }
         setVersionHistoryOpen((open) => !open);
       }}
     />
   ) : null;
 
   const handleModeChange = (next: CanvasMode) => {
+    if (editModeRef.current) {
+      requestEditExit(() => {
+        if (next === "code") setDrawMode(false);
+        setMode(next);
+      });
+      return;
+    }
     if (next === "code") setDrawMode(false);
     setMode(next);
   };
@@ -661,6 +807,8 @@ export function CanvasPanel({
       onToggleComment={workingFile?.kind === "html" ? handleToggleComment : undefined}
       drawMode={drawMode}
       onToggleDraw={workingFile?.kind === "html" ? handleToggleDraw : undefined}
+      editMode={editMode}
+      onToggleEdit={workingFile?.kind === "html" ? handleToggleEdit : undefined}
       commentCount={previewComments.comments.filter((comment) => comment.status === "open").length}
       commentsPanelOpen={commentsPanelOpen}
       onToggleCommentsPanel={workingFile?.kind === "html" ? handleToggleCommentsPanel : undefined}
@@ -723,8 +871,13 @@ export function CanvasPanel({
                       phase={phase}
                       zoom={zoom}
                       drawActive={drawMode && mode === "preview"}
+                      editActive={editMode && mode === "preview"}
+                      editExitRequest={editExitRequest}
+                      onEditExit={handleEditExitComplete}
+                      onEditSaved={() => setRefreshCount((count) => count + 1)}
+                      onEditScreenshot={() => void handleScreenshotToChat()}
                       overlay={
-                        mode === "preview" && commentFilePath && workingFile?.kind === "html" ? (
+                        mode === "preview" && !editMode && commentFilePath && workingFile?.kind === "html" ? (
                           <>
                             <CommentLayer
                               key={commentFilePath}

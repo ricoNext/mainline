@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { ProviderLogo } from "../../../components/AgentPicker";
 import { DialogShell, dlgClose } from "../../../components/DialogShell";
@@ -7,13 +7,16 @@ import { resolveSelection, useAgentCatalog, type CatalogStatus } from "../../../
 import type { AppUpdater } from "../../../hooks/useUpdater";
 import { Icon, type IconName } from "../../../icons";
 import type { AgentCatalog, AgentChannel, AgentSelection, ExportFmt, PaletteKey, Prefs } from "../../../types";
+import { LogsSection } from "./LogsSection";
+import { SettingsCard } from "./SettingsCard";
 
-type SectionId = "general" | "models" | "instructions" | "about";
+type SectionId = "general" | "models" | "instructions" | "logs" | "about";
 
 const SECTIONS: { id: SectionId; label: string; hint: string; icon: IconName }[] = [
   { id: "general", label: "通用", hint: "配色与默认导出", icon: "settings" },
   { id: "models", label: "模型与提供商", hint: "本机 CLI / 模型与推理强度", icon: "sliders" },
   { id: "instructions", label: "指令与规则", hint: "全局自定义指令", icon: "pen" },
+  { id: "logs", label: "运行日志", hint: "运行时报错与警告", icon: "terminal" },
   { id: "about", label: "关于", hint: "版本与运行环境", icon: "cube" },
 ];
 
@@ -164,6 +167,7 @@ export function SettingsDialog({ open, prefs, onChange, onClose, updater }: Sett
               />
             ) : null}
             {section === "instructions" ? <InstructionsSection prefs={prefs} onChange={update} /> : null}
+            {section === "logs" ? <LogsSection active={open} /> : null}
             {section === "about" ? (
               <AboutSection
                 prefs={prefs}
@@ -178,31 +182,6 @@ export function SettingsDialog({ open, prefs, onChange, onClose, updater }: Sett
         </div>
       </div>
     </DialogShell>
-  );
-}
-
-function SettingsCard({
-  title,
-  hint,
-  action,
-  children,
-}: {
-  title: string;
-  hint?: string;
-  action?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section className="mb-4 rounded-xl border border-border bg-white p-4 last:mb-0">
-      <div className="mb-3 flex items-start gap-3">
-        <div className="min-w-0 flex-1">
-          <h3 className="m-0 text-md font-semibold text-fg">{title}</h3>
-          {hint ? <p className={`${hintCls} mt-1`}>{hint}</p> : null}
-        </div>
-        {action}
-      </div>
-      {children}
-    </section>
   );
 }
 

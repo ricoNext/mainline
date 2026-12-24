@@ -1,7 +1,7 @@
 # Mainline
 
 [![GitHub release](https://img.shields.io/github/v/release/ricoNext/mainline?color=2563eb)](https://github.com/ricoNext/mainline/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](./LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-16a34a.svg)](./LICENSE)
 [![Platform: macOS](https://img.shields.io/badge/platform-macOS-111827.svg)](#quick-start)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB.svg)](https://tauri.app)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB.svg)](https://react.dev)
@@ -129,7 +129,7 @@ Mainline wraps the generation flow in a visual desktop workspace: live preview c
 
 ### Is it free? Do I need an account or cloud service?
 
-Mainline is MIT-licensed and has no account system, cloud dependency, or extra fees. Data lives in local SQLite. You only need a working Claude Code or CodeBuddy Code CLI and its account.
+Mainline is licensed under GPL-3.0 and has no account system, cloud dependency, or extra fees. Data lives in local SQLite. You only need a working Claude Code or CodeBuddy Code CLI and its account. If you redistribute Mainline or a modified version, you must provide the corresponding source under GPL-3.0.
 
 ### What can it generate?
 
@@ -177,4 +177,8 @@ See [changelog.md](./changelog.md).
 
 ## License
 
-[MIT](./LICENSE)
+Copyright (c) 2026 Rico
+
+Starting with this change, Mainline is released under the [GNU General Public License v3.0](./LICENSE). You may run, study, modify, and redistribute it. If you redistribute the original or a modified version, you must provide the corresponding source and keep it under GPL v3.
+
+Versions already published under MIT remain under the MIT license they were released with. Third-party dependencies, and MIT-licensed material in this repository that names its source, stay under their own licenses.

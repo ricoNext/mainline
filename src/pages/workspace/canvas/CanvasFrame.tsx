@@ -4,6 +4,7 @@ import { KIND_META } from "../../../data";
 import type { CanvasMode, Project } from "../../../types";
 import { CanvasPending, PrototypeBuildingView } from "./PrototypeBuilding";
 import { PrototypeCode, PrototypePreview, type PrototypeArtifactInfo } from "./PrototypeView";
+import { ManualEditPreview } from "./ManualEditPreview";
 import type { RunStep } from "./prototypeRun";
 import { TemplateView } from "./Templates";
 
@@ -32,6 +33,16 @@ interface CanvasFrameProps {
   overlay?: ReactNode;
   /** 是否处于标记（Draw）模式：冻结预览刷新并禁用 iframe 指针事件，避免画布与页面抢事件 */
   drawActive?: boolean;
+  /** 是否处于手动编辑模式：冻结预览刷新，改用带编辑桥的预览文档 */
+  editActive?: boolean;
+  /** 递增即请求编辑模式安全退出（提交未保存的文本 / 样式） */
+  editExitRequest?: number;
+  /** 编辑模式安全退出成功后回调 */
+  onEditExit?: () => void;
+  /** 手动编辑成功写盘后回调（刷新产物版本与文件列表） */
+  onEditSaved?: () => void;
+  /** 编辑模式下触发截图（双击 Meta 热键） */
+  onEditScreenshot?: () => void;
 }
 
 /**
@@ -55,6 +66,11 @@ export function CanvasFrame({
   zoom,
   overlay,
   drawActive = false,
+  editActive = false,
+  editExitRequest = 0,
+  onEditExit,
+  onEditSaved,
+  onEditScreenshot,
 }: CanvasFrameProps) {
   const device = project.device;
   const meta = KIND_META[project.kind] || KIND_META.landing;
@@ -66,11 +82,12 @@ export function CanvasFrame({
   const frameRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
   const [frameHeight, setFrameHeight] = useState(0);
-  // 标记模式下冻结预览刷新，避免后台写盘 / 轮询触发 iframe 重载导致标注画布失配
+  // 标记 / 编辑模式下冻结预览刷新，避免后台写盘 / 轮询触发 iframe 重载导致画布失配
+  const previewFrozen = drawActive || editActive;
   const versionKey = `${revision}-${artifact?.version ?? ""}`;
   const frozenVersionRef = useRef(versionKey);
-  if (!drawActive) frozenVersionRef.current = versionKey;
-  const effectiveVersionKey = drawActive ? frozenVersionRef.current : versionKey;
+  if (!previewFrozen) frozenVersionRef.current = versionKey;
+  const effectiveVersionKey = previewFrozen ? frozenVersionRef.current : versionKey;
 
   // 桌面预览跟随画布可用宽度（与原来的 w-full 一致）；测量画布内容区宽度
   useLayoutEffect(() => {
@@ -143,7 +160,7 @@ export function CanvasFrame({
         revision={artifactRevision}
       />
     );
-  } else if (building && !drawActive && hasPrototype) {
+  } else if (building && !drawActive && !editActive && hasPrototype) {
     body = (
       <PrototypeBuildingView
         projectId={project.id}
@@ -156,7 +173,20 @@ export function CanvasFrame({
     );
   } else if (selected && selected.kind === "html") {
     // 任意项目里打开的 HTML 都直接预览（普通对话项目上传的页面没有 artifact）
-    body = (
+    body = editActive ? (
+      <ManualEditPreview
+        key={`edit-${project.id}|${selected.relativePath}`}
+        projectId={project.id}
+        relativePath={selected.relativePath}
+        path={selected.path}
+        mobile={mobile}
+        scale={scale}
+        exitRequest={editExitRequest}
+        onExit={() => onEditExit?.()}
+        onSaved={() => onEditSaved?.()}
+        onScreenshot={() => onEditScreenshot?.()}
+      />
+    ) : (
       <PrototypePreview
         path={selected.path}
         revision={artifactRevision}

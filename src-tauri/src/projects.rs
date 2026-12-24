@@ -302,7 +302,7 @@ pub fn load_linked_state(
             (valid, aligned)
         }
         Err(err) => {
-            eprintln!("[mainline-daemon] linked dirs ignored: {err}");
+            crate::runtime_logs::warn("backend", format!("linked dirs ignored: {err}"));
             (Vec::new(), Vec::new())
         }
     }
@@ -918,7 +918,7 @@ pub fn delete_project(
         let dir = project_workspace_path(&app, &id)?;
         if dir.exists() {
             if let Err(err) = std::fs::remove_dir_all(&dir) {
-                eprintln!("[mainline] 清理项目工作目录失败（{}）：{err}", dir.display());
+                crate::runtime_logs::warn("backend", format!("清理项目工作目录失败（{}）：{err}", dir.display()));
             }
         }
     }

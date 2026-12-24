@@ -308,7 +308,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<HistoryMessage> {
     let events = events_json.and_then(|json| match serde_json::from_str::<Vec<StoredEvent>>(&json) {
         Ok(events) => Some(events),
         Err(err) => {
-            eprintln!("[mainline-daemon] 无法解析消息事件：{err}");
+            crate::runtime_logs::warn("backend", format!("无法解析消息事件：{err}"));
             None
         }
     });
@@ -317,7 +317,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<HistoryMessage> {
         .and_then(|json| match serde_json::from_str::<Vec<Attachment>>(&json) {
             Ok(list) => Some(list),
             Err(err) => {
-                eprintln!("[mainline-daemon] 无法解析消息附件：{err}");
+                crate::runtime_logs::warn("backend", format!("无法解析消息附件：{err}"));
                 None
             }
         })
@@ -326,7 +326,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<HistoryMessage> {
     let feedback = feedback_json.and_then(|json| match serde_json::from_str::<MessageFeedback>(&json) {
         Ok(feedback) => Some(feedback),
         Err(err) => {
-            eprintln!("[mainline-daemon] 无法解析消息反馈：{err}");
+            crate::runtime_logs::warn("backend", format!("无法解析消息反馈：{err}"));
             None
         }
     });
@@ -335,7 +335,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<HistoryMessage> {
         .and_then(|json| match serde_json::from_str::<Vec<CommentAttachment>>(&json) {
             Ok(list) => Some(list),
             Err(err) => {
-                eprintln!("[mainline-daemon] 无法解析消息评论上下文：{err}");
+                crate::runtime_logs::warn("backend", format!("无法解析消息评论上下文：{err}"));
                 None
             }
         })

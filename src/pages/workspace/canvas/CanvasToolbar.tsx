@@ -174,6 +174,10 @@ interface CanvasToolbarProps {
   drawMode?: boolean;
   /** 切换标记模式 */
   onToggleDraw?: () => void;
+  /** 是否处于手动编辑模式 */
+  editMode?: boolean;
+  /** 切换手动编辑模式 */
+  onToggleEdit?: () => void;
   /** 当前文件的 open 评论数量 */
   commentCount?: number;
   /** 评论侧栏是否打开 */
@@ -200,6 +204,8 @@ export function CanvasToolbar({
   onToggleComment,
   drawMode = false,
   onToggleDraw,
+  editMode = false,
+  onToggleEdit,
   commentCount = 0,
   commentsPanelOpen = false,
   onToggleCommentsPanel,
@@ -316,6 +322,20 @@ export function CanvasToolbar({
                 className={drawMode ? tbGhostActive : tbGhost}
               >
                 <Icon name="marker" size={16} />
+              </button>
+            ) : null}
+            {onToggleEdit ? (
+              <button
+                type="button"
+                data-testid="manual-edit-mode-toggle"
+                aria-pressed={editMode}
+                aria-label={editMode ? "退出编辑" : "编辑"}
+                data-tooltip={editMode ? "退出编辑" : "编辑"}
+                data-tooltip-placement="bottom"
+                onClick={onToggleEdit}
+                className={editMode ? tbGhostActive : tbGhost}
+              >
+                <Icon name="edit-line" size={16} />
               </button>
             ) : null}
             {onToggleCommentsPanel ? (

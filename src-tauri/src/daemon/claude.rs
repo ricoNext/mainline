@@ -60,7 +60,7 @@ pub async fn steer_stdin(slot: &SharedStdin, message: &str) -> bool {
     match write_stdin_text(stdin, &encode_user_message(message)).await {
         Ok(()) => true,
         Err(err) => {
-            eprintln!("[mainline-daemon] 引导消息写入失败：{err}");
+            crate::runtime_logs::warn("backend", format!("引导消息写入失败：{err}"));
             *guard = None;
             false
         }
@@ -189,7 +189,7 @@ where
         let mut lines = BufReader::new(stderr).lines();
         let mut tail: Vec<String> = Vec::new();
         while let Ok(Some(line)) = lines.next_line().await {
-            eprintln!("[agent stderr] {line}");
+            crate::runtime_logs::warn("agent", line.clone());
             tail.push(line);
             if tail.len() > 20 {
                 tail.remove(0);

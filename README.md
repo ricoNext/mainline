@@ -1,7 +1,7 @@
 # Mainline
 
 [![GitHub release](https://img.shields.io/github/v/release/ricoNext/mainline?color=2563eb)](https://github.com/ricoNext/mainline/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](./LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-16a34a.svg)](./LICENSE)
 [![Platform: macOS](https://img.shields.io/badge/platform-macOS-111827.svg)](#快速开始)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB.svg)](https://tauri.app)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB.svg)](https://react.dev)
@@ -192,4 +192,8 @@ scripts/                  发布脚本
 
 ## 许可证
 
-[MIT](./LICENSE)
+Copyright (c) 2026 Rico
+
+本项目自本次变更起以 [GNU General Public License v3.0](./LICENSE) 发布。你可以运行、学习、修改和再发布；如果再发布原版或修改版，需要同时提供对应源码，并继续使用 GPL v3。
+
+此前已经按 MIT 发布的版本，仍按当时的 MIT 许可证执行。第三方依赖和仓库中注明来源的 MIT 材料，继续遵循它们各自的许可证。

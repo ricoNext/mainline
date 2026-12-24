@@ -642,6 +642,23 @@ export function prototypeFileCreate(
   return invoke<PrototypeProject>("prototype_file_create", { projectId, file, content });
 }
 
+/** 手动编辑保存：写回 HTML 并生成一条 manual 版本；磁盘内容与 expectedSource 不一致时拒绝覆盖 */
+export function prototypeFileWrite(
+  projectId: string,
+  file: string,
+  content: string,
+  label: string,
+  expectedSource?: string | null,
+): Promise<ProjectFileVersion> {
+  return invoke<ProjectFileVersion>("prototype_file_write", {
+    projectId,
+    file,
+    content,
+    label,
+    expectedSource: expectedSource ?? null,
+  });
+}
+
 /** 重命名原型文件，并同步 manifest 引用 */
 export function prototypeFileRename(
   projectId: string,

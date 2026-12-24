@@ -83,7 +83,7 @@ pub(crate) fn project_workspace_path(app: &tauri::AppHandle, project_id: &str) -
 /// 允许 asset 协议读取某个项目目录（外部 baseDir 不在默认 $APPDATA/workspaces 作用域内）
 pub(crate) fn allow_asset_scope(app: &tauri::AppHandle, path: &Path) {
     if let Err(err) = app.asset_protocol_scope().allow_directory(path, true) {
-        eprintln!("[mainline-daemon] allow asset scope failed ({}): {err}", path.display());
+        crate::runtime_logs::error("backend", format!("allow asset scope failed ({}): {err}", path.display()));
     }
 }
 
@@ -209,7 +209,7 @@ pub async fn steer_chat(
     })
     .is_none()
     {
-        eprintln!("[mainline-daemon] 引导消息已送达但写入历史失败");
+        crate::runtime_logs::error("backend", "引导消息已送达但写入历史失败");
     }
     Ok(true)
 }
@@ -324,12 +324,12 @@ pub async fn chat(
     let (stored, linked, linked_contexts) = {
         let conn = db.connection();
         if let Err(err) = sessions::ensure_conversation(&conn, conversation_id, &project_id, now) {
-            eprintln!("[mainline-daemon] ensure_conversation failed: {err}");
+            crate::runtime_logs::error("backend", format!("ensure_conversation failed: {err}"));
         }
         let stored = match sessions::load_session(&conn, conversation_id, agent_id) {
             Ok(stored) => stored,
             Err(err) => {
-                eprintln!("[mainline-daemon] load_session failed: {err}");
+                crate::runtime_logs::error("backend", format!("load_session failed: {err}"));
                 None
             }
         };
@@ -465,7 +465,7 @@ pub async fn chat(
 
     // 续传失败且没有任何文字输出：清除记录，用新会话重试一次（只重试一次）
     if matches!(plan, SessionPlan::Resume(_)) && result.is_err() && !saw_text.load(Ordering::Relaxed) {
-        eprintln!("[mainline-daemon] resume failed, retrying with a new session");
+        crate::runtime_logs::warn("backend", "resume failed, retrying with a new session");
         with_db(&db, |conn| sessions::clear_session(conn, conversation_id, agent_id));
         plan = SessionPlan::New(sessions::fresh_session_id());
         // 新会话必须从头补全上下文，否则它只会看到游标之后的内容
@@ -555,7 +555,7 @@ pub async fn chat(
             if mode == ChatMode::Prototype && !out.cancelled {
                 let prompt = (!message.is_empty()).then_some(message);
                 if let Err(err) = file_versions::snapshot_ai(&workspace, prompt) {
-                    eprintln!("[mainline-daemon] snapshot prototype version failed: {err}");
+                    crate::runtime_logs::warn("backend", format!("snapshot prototype version failed: {err}"));
                 }
             }
             let status = if out.cancelled { "cancelled" } else { "succeeded" };
@@ -913,7 +913,7 @@ fn with_db<T>(
     match f(&mut conn) {
         Ok(value) => Some(value),
         Err(err) => {
-            eprintln!("[mainline-daemon] sqlite: {err}");
+            crate::runtime_logs::error("backend", format!("sqlite: {err}"));
             None
         }
     }

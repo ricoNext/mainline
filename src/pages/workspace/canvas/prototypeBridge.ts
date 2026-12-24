@@ -1,5 +1,12 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { COMMENT_BRIDGE } from "./commentBridge";
+import {
+  MANUAL_EDIT_DISCOVERY_SELECTOR,
+  MANUAL_EDIT_SOURCE_PATH_ATTR,
+  buildManualEditBridge,
+  buildManualEditBridgeStyle,
+  buildManualEditKeyboardGuard,
+} from "./edit-mode/bridge";
 
 /**
  * 生成中构建预览的文档组装与宿主 ↔ iframe 桥协议。
@@ -219,6 +226,65 @@ export function buildCommentPreviewDocument(
     `<base href="${escapeAttr(options.baseHref)}" data-mainline-preview-base>${SANDBOX_SHIM}${COMMENT_BRIDGE}`,
   );
   doc = injectBeforeBodyClose(doc, `<!-- mainline-comment:${options.version.replace(/--/g, "")} -->`);
+  return doc;
+}
+
+/** 在 `</head>` 之前插入；没有 head 时追加到文档开头 */
+function injectBeforeHeadClose(doc: string, snippet: string): string {
+  const at = doc.toLowerCase().lastIndexOf("</head>");
+  if (at >= 0) return `${doc.slice(0, at)}${snippet}${doc.slice(at)}`;
+  return `${snippet}${doc}`;
+}
+
+function serializeHtmlDocument(parsed: Document): string {
+  const doctype = parsed.doctype ? "<!doctype html>\n" : "";
+  return `${doctype}${parsed.documentElement.outerHTML}`;
+}
+
+/** 为可编辑元素写入基于源文档子元素索引的稳定路径（仅注入预览文档，不写回磁盘） */
+function annotateManualEditSourcePaths(doc: string): string {
+  if (typeof DOMParser === "undefined") return doc;
+  try {
+    const parsed = new DOMParser().parseFromString(doc, "text/html");
+    parsed.body.querySelectorAll(MANUAL_EDIT_DISCOVERY_SELECTOR).forEach((el) => {
+      if (el.hasAttribute(MANUAL_EDIT_SOURCE_PATH_ATTR) || el.hasAttribute("data-od-id")) return;
+      const parts: number[] = [];
+      let node: Element | null = el;
+      while (node && node !== parsed.body) {
+        const parent: Element | null = node.parentElement;
+        if (!parent) break;
+        parts.unshift(Array.prototype.indexOf.call(parent.children, node));
+        node = parent;
+      }
+      if (parts.length > 0) {
+        el.setAttribute(MANUAL_EDIT_SOURCE_PATH_ATTR, `path-${parts.join("-")}`);
+      }
+    });
+    return serializeHtmlDocument(parsed);
+  } catch {
+    return doc;
+  }
+}
+
+/**
+ * 组装手动编辑预览文档：在普通预览的基础上为元素补稳定路径，并注入
+ * 键盘守卫、编辑桥与桥样式。编辑桥只在编辑模式文档中使用，普通预览不注入。
+ */
+export function buildEditPreviewDocument(
+  source: string,
+  options: { baseHref: string; version: string },
+): string {
+  let doc = wrapDocument(source);
+  doc = annotateManualEditSourcePaths(doc);
+  doc = injectAfterHeadOpen(
+    doc,
+    `<base href="${escapeAttr(options.baseHref)}" data-mainline-preview-base>${SANDBOX_SHIM}${buildManualEditKeyboardGuard()}`,
+  );
+  doc = injectBeforeHeadClose(doc, buildManualEditBridgeStyle());
+  doc = injectBeforeBodyClose(
+    doc,
+    `${buildManualEditBridge(true)}<!-- mainline-edit:${options.version.replace(/--/g, "")} -->`,
+  );
   return doc;
 }
 

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./manual-edit.css";
 
 @theme {
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, Roboto, sans-serif;

@@ -4,6 +4,7 @@ mod daemon;
 mod design_systems;
 mod linked_dirs;
 mod projects;
+mod runtime_logs;
 mod storage;
 mod webview_capture;
 
@@ -23,6 +24,7 @@ pub fn run() {
         .manage(daemon::LiveRuns::default())
         .setup(|app| {
             storage::init(app)?;
+            runtime_logs::init(app)?;
             app_icon::apply(app)?;
             Ok(())
         })
@@ -30,6 +32,9 @@ pub fn run() {
             greet,
             webview_capture::capture_webview,
             daemon::health,
+            runtime_logs::log_frontend,
+            runtime_logs::list_runtime_logs,
+            runtime_logs::clear_runtime_logs,
             daemon::chat,
             daemon::steer_chat,
             daemon::record_failed_send,
@@ -60,6 +65,7 @@ pub fn run() {
             daemon::file_versions::prototype_versions,
             daemon::file_versions::prototype_version,
             daemon::file_versions::prototype_version_restore,
+            daemon::file_versions::prototype_file_write,
             projects::list_projects,
             projects::create_project,
             projects::validate_linked_dirs,
