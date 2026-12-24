@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tokio::process::Command;
 
-use super::{claude, codebuddy};
+use super::{claude, codebuddy, executables};
 
 /// 与前端 `default` 哨兵一致：表示不传对应的 CLI 参数，交给 CLI 自己决定。
 pub const DEFAULT_ID: &str = "default";
@@ -113,6 +113,7 @@ fn model_label(id: &str) -> &str {
 /// 读取某个 CLI 的 `--help`，超时或失败返回 None。
 async fn read_help(bin: &str) -> Option<String> {
     let mut cmd = Command::new(bin);
+    executables::apply_child_env(&mut cmd, bin);
     cmd.arg("--help").kill_on_drop(true);
     let output = tokio::time::timeout(HELP_TIMEOUT, cmd.output()).await.ok()?.ok()?;
     let text = String::from_utf8_lossy(&output.stdout).into_owned();

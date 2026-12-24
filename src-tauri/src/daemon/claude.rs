@@ -74,11 +74,7 @@ pub async fn close_stdin(slot: &SharedStdin) {
 }
 
 pub fn claude_bin() -> String {
-    std::env::var("CLAUDE_BIN")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "claude".to_string())
+    super::executables::resolve_agent_bin("CLAUDE_BIN", &["claude"])
 }
 
 /// 组装 `claude -p` 的参数：固定参数 → 稳定的系统提示词 → 会话参数（新建或续传）→ 目录校验后的额外参数（`--model` / `--effort`）。
@@ -136,6 +132,10 @@ where
     let before = snapshot(cwd);
 
     let mut cmd = Command::new(bin);
+    // 打包版从 GUI 启动时 PATH 是 launchd 的最小集合：这里补上解析出二进制
+    // 所在目录、shebang 解释器目录（如 `#!/usr/bin/env node` 的 node）
+    // 以及常见用户工具链目录，避免「找到了脚本却找不到解释器」。
+    super::executables::apply_child_env(&mut cmd, bin);
     cmd.args(build_args(session, extra_args, system_prompt))
         .current_dir(cwd)
         .stdin(Stdio::piped())
@@ -147,7 +147,7 @@ where
 
     let mut child = cmd.spawn().map_err(|err| {
         format!(
-            "启动 `{bin}` 失败：{err}。请确认已安装对应 agent CLI（Claude Code / CodeBuddy），或设置环境变量 CLAUDE_BIN / CODEBUDDY_BIN"
+            "启动 `{bin}` 失败：{err}。已搜索当前 PATH 及常见用户工具链目录（~/.local/bin、Vite+、Homebrew、npm/pnpm、nvm/fnm/mise 等）。请确认已安装并登录对应 agent CLI（Claude Code / CodeBuddy），或设置环境变量 CLAUDE_BIN / CODEBUDDY_BIN 指向可执行文件绝对路径"
         )
     })?;
     let pid = child.id();

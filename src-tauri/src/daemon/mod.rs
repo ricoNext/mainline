@@ -18,6 +18,7 @@ mod chat_mode;
 mod chat_protocol;
 mod claude;
 mod codebuddy;
+mod executables;
 mod events;
 mod history;
 mod live;
