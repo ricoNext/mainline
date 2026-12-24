@@ -1,6 +1,6 @@
 [package]
 name = "mainline"
-version = "0.0.7"
+version = "0.0.8"
 description = "Mainline — local-first AI prototyping and design workbench for macOS. Turn natural-language prompts into deliverable HTML prototypes with Claude Code / CodeBuddy Code."
 authors = []
 edition = "2024"
