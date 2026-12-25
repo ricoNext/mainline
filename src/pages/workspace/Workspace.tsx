@@ -342,11 +342,11 @@ export function Workspace() {
   const sidebarWidth = sidebarFixed
     ? (columns.widths.sidebar ?? COLUMN_LIMITS.sidebarMin)
     : defaultSidebarWidth(rowWidth);
-  // 所有已创建项目都展示右侧文件工作区：原型项目是画布/预览，普通对话项目是文件查看器
-  const showCanvas = current !== null;
+  // 普通对话只展示对话区；原型模式才展示右侧画布与设计文件工作区
+  const showCanvas = current !== null && chatMode === "prototype";
 
   // 窗口过窄或剩余空间不足时自动隐藏；拖窄到收起阈值或点顶部按钮时手动隐藏
-  // 普通对话项目没有画布栏，不要求给画布留出最小宽度
+  // 普通对话模式没有画布栏，不要求给画布留出最小宽度
   const canvasNeed = showCanvas ? COLUMN_LIMITS.canvasMin : 0;
   const sidebarAutoHidden =
     rowWidth > 0 &&
