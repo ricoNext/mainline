@@ -4,6 +4,8 @@
 //!
 //! 当前命令：
 //! - `health` —— 健康检查
+//! - `detect_agents(channel)` —— 并行探测本机所有内置代码代理 CLI，每个渠道完成即经
+//!   `Channel<AgentDetection>` 推送（可用性 / 路径 / 版本 / 诊断信息）
 //! - `chat(project_id, message, agent?, model?, effort?, channel)` —— 拉起本机 coding agent CLI；
 //!   同一项目、同一 agent 的会话会被续传（见 `sessions` 模块）；
 //!   切换 agent 时补全它缺失的历史消息（见 `history` 模块）。
@@ -22,6 +24,7 @@ mod codebuddy;
 mod codex;
 mod deepseek;
 mod deepseek_harness;
+mod detection;
 mod executables;
 mod events;
 mod grok;
@@ -169,6 +172,15 @@ fn resolve_agent_id(agent: Option<String>) -> Result<&'static str, String> {
 pub async fn agent_catalog(agent: Option<String>) -> Result<catalog::AgentCatalog, String> {
     let agent_id = resolve_agent_id(agent)?;
     Ok(catalog::load(agent_id).await)
+}
+
+/// 本机 agent CLI 探测：并行扫描所有内置渠道，每个渠道完成时经 `channel` 推送结果，
+/// 返回值按内置渠道顺序排列（供非流式调用方使用）。
+#[tauri::command]
+pub async fn detect_agents(
+    channel: Channel<detection::AgentDetection>,
+) -> Result<Vec<detection::AgentDetection>, String> {
+    Ok(detection::detect_all(Some(channel)).await)
 }
 
 /// 停止某个项目正在运行的 agent：取消令牌后，CLI 进程被终止，`chat` 以 `cancelled` 状态结束。

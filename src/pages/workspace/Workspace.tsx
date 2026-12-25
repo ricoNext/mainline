@@ -15,10 +15,11 @@ import {
   type DesignSystemRecord,
 } from "../../daemon/api";
 import { emitCommentStatus } from "../../comments";
-import { detectKind, makeProjectName } from "../../data";
+import { AGENT_CHANNELS, detectKind, makeProjectName } from "../../data";
 import { Icon } from "../../icons";
 import type { AgentControl } from "../../components/AgentPicker";
 import { useAgentCatalog, resolveSelection } from "../../hooks/useAgentCatalog";
+import { availableAgentsOf, useAgentDetection } from "../../hooks/useAgentDetection";
 import { useChat } from "../../hooks/useChat";
 import { COLUMN_LIMITS, defaultSidebarWidth, useColumnWidths } from "../../hooks/useColumnWidths";
 import { usePreferences } from "../../hooks/usePreferences";
@@ -96,9 +97,34 @@ export function Workspace() {
     };
   }, [checkUpdate]);
 
+  // 本机 CLI 探测：只允许选择检测到的渠道；仅对可用渠道读取模型目录
+  const agentDetection = useAgentDetection();
+  const currentAgentAvailable =
+    agentDetection.detections === null ||
+    agentDetection.detections[prefs.agent]?.available === true;
   // 供应商控件：当前渠道的目录与选择（选择先对齐到目录，失效值回退为「默认」）
-  const { catalog, status: catalogStatus } = useAgentCatalog(prefs.agent);
+  const { catalog, status: catalogStatus } = useAgentCatalog(prefs.agent, currentAgentAvailable);
   const selection = resolveSelection(catalog, prefs.agentSelections[prefs.agent]);
+
+  // 对齐 OpenDesign：探测完成后若保存的默认渠道不可用，自动切到首个可用渠道
+  useEffect(() => {
+    if (!agentDetection.scanned || agentDetection.scanning || agentDetection.error) return;
+    const detections = agentDetection.detections;
+    if (!detections) return;
+    const current = detections[prefs.agent];
+    if (!current || current.available) return;
+    const next = AGENT_CHANNELS.find((channel) => detections[channel.key]?.available);
+    if (next && next.key !== prefs.agent) {
+      savePrefs({ ...prefs, agent: next.key });
+    }
+  }, [
+    agentDetection.scanned,
+    agentDetection.scanning,
+    agentDetection.error,
+    agentDetection.detections,
+    prefs,
+    savePrefs,
+  ]);
 
   // 发送模式：输入区的「原型」开关，欢迎区与对话区共用同一份状态；首页默认选中原型
   const [chatMode, setChatMode] = useState<ChatMode>("prototype");
@@ -303,6 +329,8 @@ export function Workspace() {
     selection,
     catalog,
     catalogStatus,
+    availableAgents: availableAgentsOf(agentDetection.detections),
+    scanningAgents: agentDetection.scanning,
     onAgentChange: (agent) => savePrefs({ ...prefs, agent }),
     onSelectionChange: (patch) =>
       savePrefs({
@@ -778,7 +806,14 @@ export function Workspace() {
                 onRename={handleRename}
                 onDuplicate={handleDuplicate}
                 onDelete={handleDelete}
-                footer={<AccountEntry prefs={prefs} onChange={savePrefs} updater={updater} />}
+                footer={
+                  <AccountEntry
+                    prefs={prefs}
+                    onChange={savePrefs}
+                    updater={updater}
+                    agentDetection={agentDetection}
+                  />
+                }
               />
             </div>
             {!sidebarOverlay && (

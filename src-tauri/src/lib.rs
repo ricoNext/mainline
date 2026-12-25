@@ -40,6 +40,7 @@ pub fn run() {
             daemon::record_failed_send,
             daemon::set_message_feedback,
             daemon::agent_catalog,
+            daemon::detect_agents,
             daemon::open_chat,
             daemon::stop_chat,
             daemon::attachments::import_attachment_paths,

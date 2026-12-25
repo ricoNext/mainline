@@ -23,6 +23,10 @@ export interface AgentControl {
   selection: AgentSelection;
   catalog: AgentCatalog | null;
   catalogStatus: CatalogStatus;
+  /** 本机检测到的可用渠道；null 表示不限制（浏览器预览） */
+  availableAgents: AgentChannel[] | null;
+  /** 是否正在扫描本机 CLI（首次扫描且尚无结果时显示扫描提示） */
+  scanningAgents: boolean;
   onAgentChange: (agent: AgentChannel) => void;
   onSelectionChange: (patch: Partial<AgentSelection>) => void;
 }
@@ -42,9 +46,29 @@ export function AgentPicker({ control, notify }: AgentPickerProps) {
   const [open, setOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
   const rootRef = useRef<HTMLSpanElement>(null);
-  const { agent, selection, catalog, catalogStatus, onAgentChange, onSelectionChange } = control;
+  const {
+    agent,
+    selection,
+    catalog,
+    catalogStatus,
+    availableAgents,
+    scanningAgents,
+    onAgentChange,
+    onSelectionChange,
+  } = control;
 
   const channel = AGENT_CHANNELS.find((c) => c.key === agent) ?? AGENT_CHANNELS[0];
+  const providerChannels =
+    availableAgents === null
+      ? AGENT_CHANNELS
+      : AGENT_CHANNELS.filter((c) => availableAgents.includes(c.key));
+  const scanningProviders =
+    availableAgents !== null && scanningAgents && availableAgents.length === 0;
+  const noAvailableProviders =
+    availableAgents !== null && !scanningAgents && availableAgents.length === 0;
+  // 已扫描完成但当前渠道不可用：模型与推理强度区不给假加载态，改为明确提示
+  const agentUnavailable =
+    availableAgents !== null && !scanningAgents && !availableAgents.includes(agent);
   const modelLabel =
     selection.model !== CHOICE_DEFAULT ? catalog?.models.find((o) => o.id === selection.model)?.label : undefined;
 
@@ -111,23 +135,35 @@ export function AgentPicker({ control, notify }: AgentPickerProps) {
           className="absolute bottom-[calc(100%+6px)] right-0 z-30 w-[272px] rounded-xl border border-border bg-white p-2 shadow-raised"
         >
           <Section title="供应商">
-            {AGENT_CHANNELS.map((c) => {
-              const selected = c.key === agent;
-              return (
-                <OptionRow
-                  key={c.key}
-                  selected={selected}
-                  onClick={() => pickAgent(c.key)}
-                  ariaLabel={c.label}
-                  leading={<ProviderLogo agent={c.key} />}
-                  subtitle={`本机 ${c.cli} CLI`}
-                />
-              );
-            })}
+            {scanningProviders ? (
+              <p className="px-2.5 py-2 text-sm text-muted">正在扫描本机 CLI…</p>
+            ) : noAvailableProviders ? (
+              <p className="px-2.5 py-2 text-sm leading-relaxed text-muted">
+                PATH 中未发现可用 CLI，请在设置中安装后重新扫描。
+              </p>
+            ) : (
+              providerChannels.map((c) => {
+                const selected = c.key === agent;
+                return (
+                  <OptionRow
+                    key={c.key}
+                    selected={selected}
+                    onClick={() => pickAgent(c.key)}
+                    ariaLabel={c.label}
+                    leading={<ProviderLogo agent={c.key} />}
+                    subtitle={`本机 ${c.cli} CLI`}
+                  />
+                );
+              })
+            )}
           </Section>
 
           <Section title="模型" divider>
-            {catalog ? (
+            {agentUnavailable ? (
+              <p className="px-2.5 py-1.5 text-sm leading-relaxed text-muted">
+                当前供应商未检测到可用 CLI，请在设置中安装后重新扫描。
+              </p>
+            ) : catalog ? (
               <>
                 {catalog.models.length > 0 && (
                   <div className="mx-0.5 mb-1.5 flex h-8 items-center gap-2 rounded-lg border border-border bg-surface-warm px-2 text-muted focus-within:border-accent-border focus-within:bg-white">
@@ -186,7 +222,11 @@ export function AgentPicker({ control, notify }: AgentPickerProps) {
           </Section>
 
           <Section title="推理强度" divider>
-            {catalog ? (
+            {agentUnavailable ? (
+              <p className="px-2.5 py-1.5 text-sm leading-relaxed text-muted">
+                当前供应商未检测到可用 CLI，请在设置中安装后重新扫描。
+              </p>
+            ) : catalog ? (
               <div className="flex flex-wrap gap-1.5 px-1 pb-1">
                 {catalog.efforts.map((o) => {
                   const selected = selection.effort === o.id;

@@ -2,8 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { ProviderLogo } from "../../../components/AgentPicker";
 import { DialogShell, dlgClose } from "../../../components/DialogShell";
+import { ExternalLink } from "../../../components/ExternalLink";
 import { AGENT_CHANNELS, AVATAR_COLORS, CUSTOM_INSTRUCTIONS_MAX, DEFAULT_PREFS, FMT_LABEL, PALETTE_SWATCHES } from "../../../data";
 import { resolveSelection, useAgentCatalog, type CatalogStatus } from "../../../hooks/useAgentCatalog";
+import {
+  deepSeekHarnessNeedsSetup,
+  type AgentDetectionControl,
+} from "../../../hooks/useAgentDetection";
 import type { AppUpdater } from "../../../hooks/useUpdater";
 import { Icon, type IconName } from "../../../icons";
 import type { AgentCatalog, AgentChannel, AgentSelection, ExportFmt, PaletteKey, Prefs } from "../../../types";
@@ -28,6 +33,8 @@ interface SettingsDialogProps {
   onClose: () => void;
   /** 应用内更新状态（关于分区的手动检查与安装弹窗） */
   updater: AppUpdater;
+  /** 本机 CLI 探测状态（可用渠道 / 可安装折叠区 / 重新扫描） */
+  agentDetection: AgentDetectionControl;
 }
 
 const fieldCls = "flex flex-col gap-[5px]";
@@ -42,27 +49,32 @@ function catalogStatusLabel(status: CatalogStatus, catalog: AgentCatalog | null)
 }
 
 /** 设置弹窗：左侧分区导航 + 右侧内容区，更改自动保存 */
-export function SettingsDialog({ open, prefs, onChange, onClose, updater }: SettingsDialogProps) {
+export function SettingsDialog({ open, prefs, onChange, onClose, updater, agentDetection }: SettingsDialogProps) {
   const [section, setSection] = useState<SectionId>("general");
   const [savedFlash, setSavedFlash] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   // 只用于判断 prefs 是否真的发生了变化，避免打开弹窗时闪现「已保存」
   const initialPrefsRef = useRef(prefs);
 
-  // 各渠道的目录只在弹窗打开时读取；关闭后保留已读取的结果
-  const claudeCatalog = useAgentCatalog("claude", open);
-  const codebuddyCatalog = useAgentCatalog("codebuddy", open);
-  const codexCatalog = useAgentCatalog("codex", open);
-  const grokCatalog = useAgentCatalog("grok-build", open);
-  const opencodeCatalog = useAgentCatalog("opencode", open);
-  const qoderCatalog = useAgentCatalog("qoder", open);
-  const traeCliCatalog = useAgentCatalog("trae-cli", open);
-  const piCatalog = useAgentCatalog("pi", open);
-  const qwenCatalog = useAgentCatalog("qwen", open);
-  const kimiCatalog = useAgentCatalog("kimi", open);
-  const deepseekCatalog = useAgentCatalog("deepseek", open);
-  const deepseekHarnessCatalog = useAgentCatalog("deepseek-harness", open);
-  const mimoCatalog = useAgentCatalog("mimo", open);
+  // 各渠道的目录只在弹窗打开且该渠道可用时读取；浏览器预览不限制。关闭后保留已读取的结果
+  const catalogEnabled = (key: AgentChannel) =>
+    open && (agentDetection.detections === null || agentDetection.detections[key]?.available === true);
+  const claudeCatalog = useAgentCatalog("claude", catalogEnabled("claude"));
+  const codebuddyCatalog = useAgentCatalog("codebuddy", catalogEnabled("codebuddy"));
+  const codexCatalog = useAgentCatalog("codex", catalogEnabled("codex"));
+  const grokCatalog = useAgentCatalog("grok-build", catalogEnabled("grok-build"));
+  const opencodeCatalog = useAgentCatalog("opencode", catalogEnabled("opencode"));
+  const qoderCatalog = useAgentCatalog("qoder", catalogEnabled("qoder"));
+  const traeCliCatalog = useAgentCatalog("trae-cli", catalogEnabled("trae-cli"));
+  const piCatalog = useAgentCatalog("pi", catalogEnabled("pi"));
+  const qwenCatalog = useAgentCatalog("qwen", catalogEnabled("qwen"));
+  const kimiCatalog = useAgentCatalog("kimi", catalogEnabled("kimi"));
+  const deepseekCatalog = useAgentCatalog("deepseek", catalogEnabled("deepseek"));
+  const deepseekHarnessCatalog = useAgentCatalog(
+    "deepseek-harness",
+    catalogEnabled("deepseek-harness"),
+  );
+  const mimoCatalog = useAgentCatalog("mimo", catalogEnabled("mimo"));
   const catalogs: Record<AgentChannel, ReturnType<typeof useAgentCatalog>> = {
     claude: claudeCatalog,
     codebuddy: codebuddyCatalog,
@@ -197,6 +209,7 @@ export function SettingsDialog({ open, prefs, onChange, onClose, updater }: Sett
                 activeSelection={activeSelection}
                 onChange={update}
                 onSelectionChange={updateSelection}
+                agentDetection={agentDetection}
               />
             ) : null}
             {section === "instructions" ? <InstructionsSection prefs={prefs} onChange={update} /> : null}
@@ -358,15 +371,58 @@ function ModelsSection({
   activeSelection,
   onChange,
   onSelectionChange,
+  agentDetection,
 }: {
   prefs: Prefs;
   catalogs: Record<AgentChannel, ReturnType<typeof useAgentCatalog>>;
   activeSelection: AgentSelection;
   onChange: (patch: Partial<Prefs>) => void;
   onSelectionChange: (patch: Partial<AgentSelection>) => void;
+  agentDetection: AgentDetectionControl;
 }) {
   const activeInfo = catalogs[prefs.agent];
   const activeCatalog = activeInfo.catalog;
+  const desktop = agentDetection.detections !== null;
+  const detections = agentDetection.detections ?? {};
+  const activeDetection = detections[prefs.agent];
+  const activeLabel = AGENT_CHANNELS.find((c) => c.key === prefs.agent)?.label ?? prefs.agent;
+  const [rescanNotice, setRescanNotice] = useState<
+    { kind: "success"; count: number } | { kind: "error" } | null
+  >(null);
+
+  const handleRescan = async () => {
+    if (agentDetection.scanning) return;
+    setRescanNotice(null);
+    try {
+      const refreshed = await agentDetection.rescan();
+      if (!refreshed) return;
+      setRescanNotice({
+        kind: "success",
+        count: refreshed.filter((item) => item.available).length,
+      });
+    } catch {
+      setRescanNotice({ kind: "error" });
+    }
+  };
+
+  const initialScanning = desktop && agentDetection.scanning && !agentDetection.scanned;
+  // 对齐 OpenDesign：缺少 profile 的 DeepSeek Harness 归入「已检测到」并提示准备 profile，
+  // 但不可选择为默认渠道；其余未安装 / 不可调用的渠道放入可折叠的安装区。
+  const installedChannels = desktop
+    ? AGENT_CHANNELS.filter((channel) => {
+        const detection = detections[channel.key];
+        return Boolean(detection && (detection.available || deepSeekHarnessNeedsSetup(detection)));
+      })
+    : [];
+  const unavailableChannels = desktop
+    ? AGENT_CHANNELS.filter(
+        (channel) => !installedChannels.some((item) => item.key === channel.key),
+      )
+    : [];
+  const notice: { kind: "success"; count: number } | { kind: "error" } | null =
+    rescanNotice ??
+    (desktop && agentDetection.error && !agentDetection.scanning ? { kind: "error" } : null);
+  const activeBlocked = desktop && activeDetection?.available !== true;
 
   return (
     <>
@@ -381,51 +437,285 @@ function ModelsSection({
       </SettingsCard>
 
       <SettingsCard title="默认渠道" hint="新对话默认使用的代码代理 CLI；对话输入区仍可临时切换渠道。">
-        <div className="grid grid-cols-2 gap-2 max-[760px]:grid-cols-1">
-          {AGENT_CHANNELS.map((channel) => {
-            const info = catalogs[channel.key];
-            const selected = prefs.agent === channel.key;
-            return (
-              <button
-                key={channel.key}
-                type="button"
-                aria-pressed={selected}
-                onClick={() => onChange({ agent: channel.key })}
-                className={`flex flex-col gap-2 rounded-xl border p-3.5 text-left transition-[background-color,border-color] duration-[180ms] ease-out focus-visible:shadow-[0_0_0_3px_rgba(26,115,232,.22)] focus-visible:outline-none ${
-                  selected
-                    ? "border-accent bg-accent-soft-2 shadow-[inset_0_0_0_1px_var(--accent)]"
-                    : "border-border bg-white hover:bg-surface-warm"
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <ProviderLogo agent={channel.key} size={20} />
-                  <span className="flex min-w-0 flex-col leading-tight">
-                    <strong className="text-md font-semibold text-fg">{channel.label}</strong>
-                    <span className="text-xs text-muted">本机 {channel.cli} CLI</span>
-                  </span>
-                  {selected ? (
-                    <span className="ml-auto inline-flex h-5 w-5 flex-none items-center justify-center rounded-full bg-accent text-white">
-                      <Icon name="check" size={12} />
+        {!desktop ? (
+          <div className="grid grid-cols-2 gap-2 max-[760px]:grid-cols-1">
+            {AGENT_CHANNELS.map((channel) => {
+              const info = catalogs[channel.key];
+              const selected = prefs.agent === channel.key;
+              return (
+                <button
+                  key={channel.key}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => onChange({ agent: channel.key })}
+                  className={`flex flex-col gap-2 rounded-xl border p-3.5 text-left transition-[background-color,border-color] duration-[180ms] ease-out focus-visible:shadow-[0_0_0_3px_rgba(26,115,232,.22)] focus-visible:outline-none ${
+                    selected
+                      ? "border-accent bg-accent-soft-2 shadow-[inset_0_0_0_1px_var(--accent)]"
+                      : "border-border bg-white hover:bg-surface-warm"
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <ProviderLogo agent={channel.key} size={20} />
+                    <span className="flex min-w-0 flex-col leading-tight">
+                      <strong className="text-md font-semibold text-fg">{channel.label}</strong>
+                      <span className="text-xs text-muted">本机 {channel.cli} CLI</span>
                     </span>
-                  ) : null}
-                </span>
-                <span className={`text-xs ${info.status === "error" ? "text-danger" : "text-muted"}`}>
-                  {catalogStatusLabel(info.status, info.catalog)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                    {selected ? (
+                      <span className="ml-auto inline-flex h-5 w-5 flex-none items-center justify-center rounded-full bg-accent text-white">
+                        <Icon name="check" size={12} />
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className={`text-xs ${info.status === "error" ? "text-danger" : "text-muted"}`}>
+                    {catalogStatusLabel(info.status, info.catalog)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : initialScanning ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex flex-col gap-2 rounded-xl border border-border bg-surface-canvas p-4"
+          >
+            <span className="flex items-center gap-2 text-md font-semibold text-fg2">
+              <Icon name="refresh" size={14} className="animate-spin text-accent" />
+              正在扫描本机 CLI…
+            </span>
+            <p className="m-0 text-sm leading-relaxed text-muted">
+              正在检测 PATH 与常见工具链目录中的代码代理 CLI，完成后会自动选择可用的默认渠道。
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="m-0 text-sm font-semibold text-fg">
+                已检测到的 CLI（{installedChannels.length}）
+              </h4>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                {notice ? (
+                  <span
+                    role={notice.kind === "error" ? "alert" : "status"}
+                    className={`text-xs ${notice.kind === "error" ? "text-danger" : "text-muted"}`}
+                  >
+                    {notice.kind === "success"
+                      ? `扫描完成，${notice.count} 个可用。`
+                      : "扫描失败，请检查后台进程后重试。"}
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => void handleRescan()}
+                  disabled={agentDetection.scanning}
+                  title="重新扫描 PATH"
+                  className="inline-flex h-7 flex-none items-center gap-1.5 rounded-md border border-border bg-white px-2.5 text-sm font-medium text-fg2 transition-[background-color,border-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Icon
+                    name="refresh"
+                    size={12}
+                    className={agentDetection.scanning ? "animate-spin" : ""}
+                  />
+                  {agentDetection.scanning ? "扫描中..." : "重新扫描"}
+                </button>
+              </div>
+            </div>
+
+            {installedChannels.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-border-strong bg-surface-canvas px-3.5 py-4 text-sm leading-relaxed text-muted">
+                尚未检测到任何代码代理 CLI。请安装下方任一 CLI，或确认终端中可直接运行后点击「重新扫描」。
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2 max-[760px]:grid-cols-1">
+                {installedChannels.map((channel) => {
+                  const detection = detections[channel.key];
+                  if (deepSeekHarnessNeedsSetup(detection)) {
+                    return (
+                      <div
+                        key={channel.key}
+                        role="group"
+                        aria-label={`${channel.label} · 需要准备 profile`}
+                        className="flex flex-col gap-2 rounded-xl border border-dashed border-border-strong bg-surface-canvas p-3.5"
+                      >
+                        <span className="flex items-center gap-2">
+                          <ProviderLogo agent={channel.key} size={20} />
+                          <span className="flex min-w-0 flex-col leading-tight">
+                            <strong className="text-md font-semibold text-fg">{channel.label}</strong>
+                            <span className="truncate text-xs text-muted" title={detection?.path}>
+                              本机 {channel.cli} CLI
+                              {detection?.version ? ` · ${detection.version}` : ""}
+                            </span>
+                          </span>
+                        </span>
+                        <p className="m-0 text-xs leading-relaxed text-danger">
+                          {detection?.message ?? "已找到 CLI，但缺少所需的 open-design profile。"}
+                        </p>
+                        <span className="mt-auto flex flex-wrap items-center gap-2 pt-1">
+                          {detection?.docsUrl ? (
+                            <ExternalLink
+                              href={detection.docsUrl}
+                              title="查看文档"
+                              ariaLabel={`${channel.label} 文档`}
+                              className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-white px-2 text-xs font-medium text-fg2 no-underline transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm"
+                            >
+                              <Icon name="file-text" size={13} />
+                              查看文档
+                            </ExternalLink>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => void handleRescan()}
+                            disabled={agentDetection.scanning}
+                            title="重新扫描 PATH"
+                            aria-label={`重新扫描 ${channel.label}`}
+                            className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-white px-2 text-xs font-medium text-fg2 transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm disabled:opacity-50"
+                          >
+                            <Icon name="refresh" size={12} />
+                            重新扫描
+                          </button>
+                        </span>
+                      </div>
+                    );
+                  }
+                  const info = catalogs[channel.key];
+                  const selected = prefs.agent === channel.key;
+                  return (
+                    <button
+                      key={channel.key}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => onChange({ agent: channel.key })}
+                      title={detection?.path}
+                      className={`flex flex-col gap-2 rounded-xl border p-3.5 text-left transition-[background-color,border-color] duration-[180ms] ease-out focus-visible:shadow-[0_0_0_3px_rgba(26,115,232,.22)] focus-visible:outline-none ${
+                        selected
+                          ? "border-accent bg-accent-soft-2 shadow-[inset_0_0_0_1px_var(--accent)]"
+                          : "border-border bg-white hover:bg-surface-warm"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <ProviderLogo agent={channel.key} size={20} />
+                        <span className="flex min-w-0 flex-col leading-tight">
+                          <strong className="text-md font-semibold text-fg">{channel.label}</strong>
+                          <span className="truncate text-xs text-muted" title={detection?.path}>
+                            本机 {channel.cli} CLI
+                            {detection?.version ? ` · ${detection.version}` : ""}
+                          </span>
+                        </span>
+                        {selected ? (
+                          <span className="ml-auto inline-flex h-5 w-5 flex-none items-center justify-center rounded-full bg-accent text-white">
+                            <Icon name="check" size={12} />
+                          </span>
+                        ) : null}
+                      </span>
+                      <span
+                        className={`text-xs ${info.status === "error" ? "text-danger" : "text-muted"}`}
+                      >
+                        {catalogStatusLabel(info.status, info.catalog)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {unavailableChannels.length > 0 ? (
+              <details
+                className="rounded-xl border border-border bg-surface-canvas px-3 py-2"
+                open={installedChannels.length === 0 ? true : undefined}
+              >
+                <summary className="cursor-pointer select-none py-1 text-sm font-semibold text-fg2">
+                  可安装（{unavailableChannels.length}）
+                </summary>
+                <div className="mt-2 grid grid-cols-2 gap-2 max-[760px]:grid-cols-1">
+                  {unavailableChannels.map((channel) => {
+                    const detection = detections[channel.key];
+                    return (
+                      <div
+                        key={channel.key}
+                        role="group"
+                        aria-label={`${channel.label} · 未安装`}
+                        className="flex flex-col gap-2 rounded-xl border border-border bg-white p-3.5"
+                      >
+                        <div className="flex items-start gap-2">
+                          <span className="mt-0.5 flex-none">
+                            <ProviderLogo agent={channel.key} size={20} />
+                          </span>
+                          <span className="flex min-w-0 flex-col leading-tight">
+                            <strong className="text-md font-semibold text-fg">{channel.label}</strong>
+                            <span className="text-xs text-muted">本机 {channel.cli} CLI · 未安装</span>
+                          </span>
+                        </div>
+                        <p className="m-0 text-xs leading-relaxed text-muted">
+                          {detection?.message ?? "尚未检测到该 CLI。"}
+                        </p>
+                        {detection?.detail ? (
+                          <p className="m-0 break-all text-xs text-muted">{detection.detail}</p>
+                        ) : null}
+                        {detection?.searchedDirs?.length ? (
+                          <details className="text-xs text-muted">
+                            <summary className="cursor-pointer select-none">
+                              查看搜索目录（{detection.searchedDirs.length}）
+                            </summary>
+                            <ul className="m-0 mt-1 max-h-28 list-none overflow-y-auto p-0">
+                              {detection.searchedDirs.map((dir) => (
+                                <li key={dir} className="truncate font-mono" title={dir}>
+                                  {dir}
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        ) : null}
+                        <div className="mt-auto flex items-center gap-2 pt-1">
+                          {detection?.docsUrl ? (
+                            <ExternalLink
+                              href={detection.docsUrl}
+                              title="查看文档"
+                              ariaLabel={`${channel.label} 文档`}
+                              className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-white px-2 text-xs font-medium text-fg2 no-underline transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm"
+                            >
+                              <Icon name="file-text" size={13} />
+                              文档
+                            </ExternalLink>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => void handleRescan()}
+                            disabled={agentDetection.scanning}
+                            title="重新扫描 PATH"
+                            aria-label={`重新扫描 ${channel.label}`}
+                            className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-white px-2 text-xs font-medium text-fg2 transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm disabled:opacity-50"
+                          >
+                            <Icon name="refresh" size={12} />
+                          </button>
+                          {detection?.installUrl ? (
+                            <ExternalLink
+                              href={detection.installUrl}
+                              title={`安装 ${channel.label}`}
+                              ariaLabel={`安装 ${channel.label}`}
+                              className="ml-auto inline-flex h-7 items-center rounded-md border border-accent bg-accent-soft px-2.5 text-xs font-semibold text-accent no-underline transition-[background-color] duration-[180ms] ease-out hover:bg-accent-soft-2"
+                            >
+                              安装
+                            </ExternalLink>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </details>
+            ) : null}
+          </div>
+        )}
       </SettingsCard>
 
       <SettingsCard
         title="默认模型与推理强度"
-        hint={`为 ${AGENT_CHANNELS.find((c) => c.key === prefs.agent)?.label ?? prefs.agent} 保存默认值；每个渠道分别记住自己的选择，对话输入区仍可临时切换。`}
+        hint={`为 ${activeLabel} 保存默认值；每个渠道分别记住自己的选择，对话输入区仍可临时切换。`}
         action={
           <button
             type="button"
             onClick={activeInfo.reload}
-            disabled={activeInfo.status === "loading"}
+            disabled={activeInfo.status === "loading" || activeBlocked}
             className="inline-flex h-8 flex-none items-center gap-1.5 rounded-md border border-border bg-white px-2.5 text-sm font-medium text-fg2 transition-[background-color,border-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm disabled:opacity-50"
           >
             <Icon name="refresh" size={13} />
@@ -433,7 +723,17 @@ function ModelsSection({
           </button>
         }
       >
-        {activeCatalog ? (
+        {activeBlocked ? (
+          <p className={`${hintCls} ${activeDetection?.message ? "text-danger" : ""}`}>
+            {agentDetection.scanning
+              ? "正在扫描本机 CLI…"
+              : activeDetection?.message
+                ? activeDetection.message
+                : agentDetection.error
+                  ? "本机 CLI 扫描失败，请重新扫描后再选择默认渠道。"
+                  : `当前默认渠道（${activeLabel}）未检测到可用的 CLI，请先在上方选择已检测到的 CLI，或重新扫描。`}
+          </p>
+        ) : activeCatalog ? (
           <div className="flex flex-col gap-4">
             <div className={fieldCls}>
               <label htmlFor="settings-default-model" className={labelCls}>

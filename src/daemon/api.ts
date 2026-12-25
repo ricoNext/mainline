@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AgentCatalog,
   AgentChannel,
+  AgentDetection,
   ChatAttachment,
   ChatCommentAttachment,
   ChatMessage,
@@ -802,6 +803,16 @@ export function prototypeLint(projectId: string): Promise<ArtifactLintReport | n
 /** 读取某个渠道可选的模型与推理强度（daemon 实时读取本机 CLI，失败时回退内置列表） */
 export function agentCatalog(agent: AgentChannel): Promise<AgentCatalog> {
   return invoke<AgentCatalog>("agent_catalog", { agent });
+}
+
+/**
+ * 探测本机所有内置代码代理 CLI：每个渠道完成时经 Tauri `Channel` 实时回调，
+ * 整轮结束时返回按内置顺序排列的完整结果。
+ */
+export async function detectAgents(onAgent?: (detection: AgentDetection) => void): Promise<AgentDetection[]> {
+  const channel = new Channel<AgentDetection>();
+  channel.onmessage = (detection) => onAgent?.(detection);
+  return await invoke<AgentDetection[]>("detect_agents", { channel });
 }
 
 // ───────────────────────── 设计系统（Phase 4） ─────────────────────────

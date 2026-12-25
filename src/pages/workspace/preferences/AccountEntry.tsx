@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { AgentDetectionControl } from "../../../hooks/useAgentDetection";
 import type { AppUpdater } from "../../../hooks/useUpdater";
 import type { Prefs } from "../../../types";
 import { Icon } from "../../../icons";
@@ -8,10 +9,12 @@ interface AccountEntryProps {
   prefs: Prefs;
   onChange: (next: Prefs) => void;
   updater: AppUpdater;
+  /** 本机 CLI 探测状态（设置页的可用/可安装分组与重新扫描） */
+  agentDetection: AgentDetectionControl;
 }
 
 /** 账户入口：自己管理设置弹窗的开关；设置修改即时保存后交给页面处理 */
-export function AccountEntry({ prefs, onChange, updater }: AccountEntryProps) {
+export function AccountEntry({ prefs, onChange, updater, agentDetection }: AccountEntryProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   return (
@@ -42,6 +45,7 @@ export function AccountEntry({ prefs, onChange, updater }: AccountEntryProps) {
         onChange={onChange}
         onClose={() => setSettingsOpen(false)}
         updater={updater}
+        agentDetection={agentDetection}
       />
     </>
   );

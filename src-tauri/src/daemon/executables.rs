@@ -25,10 +25,27 @@ use tokio::process::Command;
 /// 2. 在「PATH + 常见用户工具链目录」中按 `names` 顺序查找可执行文件
 /// 3. 都找不到时返回首个名字，交给 spawn 报错（错误信息会给出排查提示）
 pub fn resolve_agent_bin(env_key: &str, names: &[&str]) -> String {
-    if let Ok(value) = std::env::var(env_key) {
-        let value = value.trim();
-        if !value.is_empty() {
-            return value.to_string();
+    resolve_agent_bin_multi(&[env_key], names)
+}
+
+/// 与 `resolve_agent_bin` 相同，但按顺序检查多个覆盖环境变量（如 DeepSeek 的
+/// `CODEWHALE_BIN` / `DEEPSEEK_BIN`）。
+pub fn resolve_agent_bin_multi(env_keys: &[&str], names: &[&str]) -> String {
+    for key in env_keys {
+        if let Ok(value) = std::env::var(key) {
+            let value = value.trim();
+            if !value.is_empty() {
+                let expanded = expand_user_path(value);
+                if Path::new(&expanded).is_absolute() || expanded.contains(['/', '\\']) {
+                    return expanded;
+                }
+                // 裸命令名：同样在合并搜索路径中解析为完整路径，避免 GUI 启动时
+                // 子进程 PATH 缺失导致探测成功但实际启动失败。
+                if let Some(path) = find_on_path(&expanded) {
+                    return path.to_string_lossy().into_owned();
+                }
+                return expanded;
+            }
         }
     }
     for name in names {
@@ -37,6 +54,20 @@ pub fn resolve_agent_bin(env_key: &str, names: &[&str]) -> String {
         }
     }
     names.first().copied().unwrap_or("").to_string()
+}
+
+/// 展开 `~` / `~/` 前缀（与探测时的覆盖值校验保持一致）。
+fn expand_user_path(raw: &str) -> String {
+    let Some(home) = home_dir() else {
+        return raw.to_string();
+    };
+    if raw == "~" {
+        return home.to_string_lossy().into_owned();
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return home.join(rest).to_string_lossy().into_owned();
+    }
+    raw.to_string()
 }
 
 /// 在合并后的搜索路径中查找可执行文件。
@@ -60,6 +91,11 @@ pub fn search_dirs() -> Vec<PathBuf> {
 
 /// 为 agent CLI 子进程设置环境：重建 PATH，确保 shebang 解释器也可找到。
 pub fn apply_child_env(cmd: &mut Command, bin: &str) {
+    apply_child_env_with_search(cmd, bin, &search_dirs());
+}
+
+/// 与 `apply_child_env` 相同，但由调用方传入搜索目录（探测时与解析使用同一组目录）。
+pub(crate) fn apply_child_env_with_search(cmd: &mut Command, bin: &str, search: &[PathBuf]) {
     let mut prepend: Vec<PathBuf> = Vec::new();
     let bin_path = Path::new(bin);
     if bin_path.is_absolute() {
@@ -67,12 +103,12 @@ pub fn apply_child_env(cmd: &mut Command, bin: &str) {
             prepend.push(parent.to_path_buf());
         }
     }
-    if let Some(interpreter) = shebang_interpreter(bin, &search_dirs()) {
+    if let Some(interpreter) = shebang_interpreter(bin, search) {
         if let Some(parent) = interpreter.parent() {
             prepend.push(parent.to_path_buf());
         }
     }
-    let path = build_child_path(&prepend, &search_dirs());
+    let path = build_child_path(&prepend, search);
     cmd.env("PATH", path);
 }
 
@@ -104,7 +140,7 @@ fn dedupe_paths(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
-fn find_executable_in_dirs(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn find_executable_in_dirs(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     for dir in dirs {
         let candidate = dir.join(name);
         if is_executable_file(&candidate) {
@@ -114,7 +150,7 @@ fn find_executable_in_dirs(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
-fn is_executable_file(path: &Path) -> bool {
+pub(crate) fn is_executable_file(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }

@@ -131,6 +131,37 @@ export type AgentChannel =
   | "deepseek"
   | "deepseek-harness"
   | "mimo";
+
+/** 本机 CLI 不可用的诊断原因（Rust `AgentDetection.reason` 的镜像） */
+export type AgentDetectionReason =
+  | "not-on-path"
+  | "configured-bin-invalid"
+  | "not-executable"
+  | "shim-broken"
+  | "runtime-profile-incompatible";
+
+/** daemon `detect_agents` 返回的单渠道探测结果（Rust `AgentDetection` 的镜像） */
+export interface AgentDetection {
+  id: AgentChannel;
+  name: string;
+  /** 展示用命令名 */
+  bin: string;
+  /** 是否可调用；启动 `--version` 成功、超时或普通非零退出都视为可用 */
+  available: boolean;
+  /** 解析到的可执行文件路径（找不到或配置无效时缺省） */
+  path?: string;
+  /** `--version` 首行；读不到时为缺省（仍算可用） */
+  version?: string | null;
+  reason?: AgentDetectionReason;
+  /** 可直接展示的中文诊断消息 */
+  message?: string;
+  /** 补充信息：无效的覆盖值、不可执行的路径等 */
+  detail?: string;
+  /** `not-on-path` 时已搜索的目录（最多 24 个） */
+  searchedDirs?: string[];
+  installUrl?: string;
+  docsUrl?: string;
+}
 /** 发送模式：普通对话，或按原型生成（输入区的「原型」开关决定） */
 export type ChatMode = "chat" | "prototype";
 

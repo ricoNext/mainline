@@ -35,15 +35,10 @@ use super::sessions::SessionPlan;
 /// `CODEWHALE_BIN` / `DEEPSEEK_BIN` 环境变量 → 合并搜索路径上的
 /// `codewhale` / `codew` / 旧 `deepseek` / `deepseek-tui`。
 pub fn deepseek_bin() -> String {
-    for key in ["CODEWHALE_BIN", "DEEPSEEK_BIN"] {
-        if let Ok(value) = std::env::var(key) {
-            let value = value.trim();
-            if !value.is_empty() {
-                return value.to_string();
-            }
-        }
-    }
-    executables::resolve_agent_bin("CODEWHALE_BIN", &["codewhale", "codew", "deepseek", "deepseek-tui"])
+    executables::resolve_agent_bin_multi(
+        &["CODEWHALE_BIN", "DEEPSEEK_BIN"],
+        &["codewhale", "codew", "deepseek", "deepseek-tui"],
+    )
 }
 
 /// 从 catalog 额外参数解析模型与推理强度（忽略 `--add-dir`，关联目录说明在提示词里）。
