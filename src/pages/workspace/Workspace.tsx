@@ -17,6 +17,7 @@ import {
 import { emitCommentStatus } from "../../comments";
 import { AGENT_CHANNELS, detectKind, makeProjectName } from "../../data";
 import { Icon } from "../../icons";
+import { playCompletionSound } from "../../sound";
 import type { AgentControl } from "../../components/AgentPicker";
 import { useAgentCatalog, resolveSelection } from "../../hooks/useAgentCatalog";
 import { availableAgentsOf, useAgentDetection } from "../../hooks/useAgentDetection";
@@ -167,6 +168,11 @@ export function Workspace() {
     onError: () => toast.show("请求 daemon 失败"),
     onArtifacts: (projectId) => {
       setArtifactRevisions((prev) => ({ ...prev, [projectId]: (prev[projectId] ?? 0) + 1 }));
+    },
+    // 一轮结束后的系统偏好提示音：停止的回合不播放，其余按成功 / 失败音色配置播放
+    onTurnComplete: (_projectId, outcome) => {
+      if (outcome === "cancelled") return;
+      playCompletionSound(prefs.notifications, outcome);
     },
     // 运行开始 / 结束（含重新接入进行中的回合）后刷新项目列表的「生成中」标记
     onRunChange: () => {

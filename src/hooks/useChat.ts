@@ -10,6 +10,7 @@ import {
 import type { DaemonEvent } from "../daemon/events";
 import { isTurnAnchor, pinPlan, settleNarration } from "../narration";
 import { hasQuestionFormContent } from "../questionForm";
+import { prepareCompletionSound } from "../sound";
 import { createToolCall } from "../toolDisplay";
 import type {
   AgentChannel,
@@ -48,6 +49,8 @@ interface UseChatOptions {
    * 原型预览据此判断是否需要重新加载 index.html。
    */
   onArtifacts?: (projectId: string, artifactPaths: string[]) => void;
+  /** 一轮结束后的结果通知（成功 / 失败 / 用户停止），供完成提示音使用 */
+  onTurnComplete?: (projectId: string, outcome: TurnOutcome) => void;
 }
 
 /** 一个项目自己的运行状态：只有该项目的回合在跑，其他项目仍可正常发送与切换 */
@@ -55,6 +58,9 @@ interface RunState {
   thinking: boolean;
   reasoning: boolean;
 }
+
+/** 一轮的最终结果：只用于提示音等收尾反馈 */
+export type TurnOutcome = "succeeded" | "failed" | "cancelled";
 
 /** 一轮的收尾信息：由事件顺序决定，实时接收与重新打开进行中的回合得到相同结果 */
 interface TurnState {
@@ -70,6 +76,13 @@ interface TurnState {
   replySeq?: number;
 }
 
+/** 由回合状态与结束事件状态判定最终结果：停止优先，其次是失败 */
+function resolveTurnOutcome(state: TurnState, status?: string): TurnOutcome {
+  if (status === "cancelled" || state.cancelled) return "cancelled";
+  if (status === "failed" || state.sawError) return "failed";
+  return "succeeded";
+}
+
 /** 对话状态：按项目维度保存消息与运行状态，并负责发送与流式接收（输入框内容由组件自己管理） */
 export function useChat({
   activeProjectId,
@@ -81,6 +94,7 @@ export function useChat({
   onError,
   onRunChange,
   onArtifacts,
+  onTurnComplete,
 }: UseChatOptions) {
   const [chats, setChats] = useState<Chats>({});
   /** 正在运行的项目及其思考状态（按项目隔离：切换项目时互不影响） */
@@ -95,6 +109,8 @@ export function useChat({
   onRunChangeRef.current = onRunChange;
   const onArtifactsRef = useRef(onArtifacts);
   onArtifactsRef.current = onArtifacts;
+  const onTurnCompleteRef = useRef(onTurnComplete);
+  onTurnCompleteRef.current = onTurnComplete;
 
   /** 开始一轮：标记该项目为运行中（思考中） */
   const startRun = useCallback((projectId: string) => {
@@ -296,7 +312,7 @@ export function useChat({
    * `onEnd` 在收到 end 事件时调用：重新打开的回合没有 invoke 的返回值可等，靠它收尾。
    */
   const createTurnHandler = useCallback(
-    (projectId: string, onEnd?: () => void) => {
+    (projectId: string, onEnd?: (status: "succeeded" | "failed" | "cancelled") => void) => {
       const state: TurnState = { sawAnyEvent: false, sawError: false, cancelled: false, doneSeen: false };
       // 本轮是否已出现过程消息（工具或思考）：之后、完成标记之前的文字都是过程叙述
       let processSeen = false;
@@ -447,7 +463,7 @@ export function useChat({
             // 本轮的产物（新增或改动的文件）：交给上层刷新原型预览
             const artifacts = event.data.artifactPaths ?? [];
             if (artifacts.length > 0) onArtifactsRef.current?.(projectId, artifacts);
-            onEnd?.();
+            onEnd?.(event.data.status);
             break;
         }
       };
@@ -476,10 +492,11 @@ export function useChat({
         // 回合仍在进行（例如页面重载后切回）：该项目恢复为运行中，回放已错过的事件，之后的事件实时处理
         startRun(pid);
         notifyRun(pid, true);
-        const handler = createTurnHandler(pid, () => {
+        const handler = createTurnHandler(pid, (status) => {
           clearRun(pid);
           notifyRun(pid, false);
           finishTurn(pid, handler.state.doneSeen, handler.state.replySeq);
+          onTurnCompleteRef.current?.(pid, resolveTurnOutcome(handler.state, status));
         });
         turn = handler;
         for (const event of [...liveEvents, ...queued.splice(0)]) handler.handle(event);
@@ -553,8 +570,11 @@ export function useChat({
         });
       }
 
+      // 在本轮提交的真实用户手势内预热 AudioContext，保证任务结束时可自动播放提示音
+      prepareCompletionSound();
       const turn = createTurnHandler(pid);
       let succeeded = false;
+      let outcome: TurnOutcome = "failed";
       try {
         const res = await requestChat(
           text,
@@ -578,8 +598,11 @@ export function useChat({
           append(pid, { role: "assistant", text: res.content, createdAt: Date.now() });
         }
         // 被停止的一轮不算成功，草稿项目不会因此转为已生成
-        succeeded = !turn.state.sawError && !turn.state.cancelled && res.status !== "cancelled";
+        outcome = resolveTurnOutcome(turn.state, res.status);
+        succeeded = outcome === "succeeded";
       } catch (err) {
+        // 用户主动停止时可能以异常收尾，不计为失败提示音
+        outcome = turn.state.cancelled ? "cancelled" : "failed";
         // 事件流已经在跑时，错误由 error 事件写入气泡；这里只处理命令在发事件前就失败的场景
         if (!turn.state.sawError) {
           const message = err instanceof Error ? err.message : String(err);
@@ -626,6 +649,7 @@ export function useChat({
         clearRun(pid);
         notifyRun(pid, false);
         finishTurn(pid, turn.state.doneSeen, turn.state.replySeq);
+        onTurnCompleteRef.current?.(pid, outcome);
       }
       return succeeded;
     },
