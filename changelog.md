@@ -2,6 +2,12 @@
 
 所有重要变更都会记录在这里。
 
+## [0.0.13] - 2026-12-25
+
+### 变更
+- docs(readme): 补充 macOS 未签名安装包打开说明 (4d5dde0)
+- feat(agent): 接入 Trae CLI、Pi、Qwen、Kimi、DeepSeek、DeepSeek Harness 与 MiMo Code (1eb19b3)
+
 ## [0.0.12] - 2026-12-25
 
 ### 变更
