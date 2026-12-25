@@ -147,7 +147,7 @@ where
 
     let mut child = cmd.spawn().map_err(|err| {
         format!(
-            "启动 `{bin}` 失败：{err}。已搜索当前 PATH 及常见用户工具链目录（~/.local/bin、Vite+、Homebrew、npm/pnpm、nvm/fnm/mise 等）。请确认已安装并登录对应 agent CLI（Claude Code / CodeBuddy / Codex / Grok Build），或设置环境变量 CLAUDE_BIN / CODEBUDDY_BIN / CODEX_BIN / GROK_BIN 指向可执行文件绝对路径"
+            "启动 `{bin}` 失败：{err}。已搜索当前 PATH 及常见用户工具链目录（~/.local/bin、Vite+、Homebrew、npm/pnpm、nvm/fnm/mise 等）。请确认已安装并登录对应 agent CLI（Claude Code / CodeBuddy / Codex / Grok Build / OpenCode），或设置环境变量 CLAUDE_BIN / CODEBUDDY_BIN / CODEX_BIN / GROK_BIN / OPENCODE_BIN 指向可执行文件绝对路径"
         )
     })?;
     let pid = child.id();

@@ -117,7 +117,7 @@ export interface ChatCommentAttachment {
   /** 随评论一起发送的图片 */
   imageAttachments?: PreviewCommentAttachment[];
 }
-export type AgentChannel = "claude" | "codebuddy" | "codex" | "grok-build";
+export type AgentChannel = "claude" | "codebuddy" | "codex" | "grok-build" | "opencode";
 /** 发送模式：普通对话，或按原型生成（输入区的「原型」开关决定） */
 export type ChatMode = "chat" | "prototype";
 

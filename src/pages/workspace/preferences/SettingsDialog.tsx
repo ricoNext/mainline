@@ -54,11 +54,13 @@ export function SettingsDialog({ open, prefs, onChange, onClose, updater }: Sett
   const codebuddyCatalog = useAgentCatalog("codebuddy", open);
   const codexCatalog = useAgentCatalog("codex", open);
   const grokCatalog = useAgentCatalog("grok-build", open);
+  const opencodeCatalog = useAgentCatalog("opencode", open);
   const catalogs: Record<AgentChannel, ReturnType<typeof useAgentCatalog>> = {
     claude: claudeCatalog,
     codebuddy: codebuddyCatalog,
     codex: codexCatalog,
     "grok-build": grokCatalog,
+    opencode: opencodeCatalog,
   };
 
   useEffect(() => {
@@ -97,6 +99,7 @@ export function SettingsDialog({ open, prefs, onChange, onClose, updater }: Sett
         codebuddy: { ...DEFAULT_PREFS.agentSelections.codebuddy },
         codex: { ...DEFAULT_PREFS.agentSelections.codex },
         "grok-build": { ...DEFAULT_PREFS.agentSelections["grok-build"] },
+        opencode: { ...DEFAULT_PREFS.agentSelections.opencode },
       },
       // 重置设置不丢弃本地用户身份，否则历史评论会失去作者归属
       profile: prefs.profile,

@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::process::Command;
 
-use super::{claude, codebuddy, codex, executables, grok};
+use super::{claude, codebuddy, codex, executables, grok, opencode};
 
 /// 与前端 `default` 哨兵一致：表示不传对应的 CLI 参数，交给 CLI 自己决定。
 pub const DEFAULT_ID: &str = "default";
@@ -40,6 +40,16 @@ const CODEX_FALLBACK_MODELS: &[&str] = &[
 /// Codex 推理档位的展示顺序（目录里出现的其它值按原顺序排在后面）
 const CODEX_EFFORT_ORDER: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 const GROK_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// OpenCode 推理档位的展示顺序（目录里出现的其它值按原顺序排在后面）
+const OPENCODE_EFFORT_ORDER: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// `opencode models` 不可用（未安装或读取失败）时的兜底模型列表
+const OPENCODE_FALLBACK_MODELS: &[&str] = &[
+    "opencode/big-pickle",
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/flint-v1.1-free",
+    "opencode/hy4-flash-free",
+    "opencode/iceman-free",
+];
 /// `grok models` 不可用（旧版 CLI）时的兜底模型列表
 const GROK_FALLBACK_MODELS: &[&str] = &[
     "grok-build",
@@ -213,6 +223,129 @@ pub fn parse_grok_models(stdout: &str) -> Option<Vec<String>> {
     if ids.is_empty() { None } else { Some(ids) }
 }
 
+/// 从一段混杂文本中扫描并解析所有顶层 JSON 对象（`opencode models --verbose` 的输出是
+/// 每行模型 ID + 一个多行 JSON 对象的拼接）。括号计数时跳过字符串内的内容。
+fn json_objects(text: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut start: Option<usize> = None;
+    for (index, ch) in text.char_indices() {
+        match start {
+            None => {
+                if ch == '{' {
+                    start = Some(index);
+                    depth = 1;
+                    in_string = false;
+                    escaped = false;
+                }
+            }
+            Some(_) => {
+                if in_string {
+                    if escaped {
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        in_string = false;
+                    }
+                } else if ch == '"' {
+                    in_string = true;
+                } else if ch == '{' {
+                    depth += 1;
+                } else if ch == '}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        let begin = start.take().unwrap_or(index);
+                        let end = index + ch.len_utf8();
+                        if let Ok(value) = serde_json::from_str::<Value>(&text[begin..end]) {
+                            out.push(value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 解析 `opencode models --verbose` 输出：每个模型对象含 `providerID` / `id` / `name` /
+/// `variants`。模型 ID 使用 `provider/model`（ACP 的 `set_config_option` 需要该格式）；
+/// 展示名取 `name`；推理档次汇总所有模型的 `variants` 键并按固定顺序排序。
+pub fn parse_opencode_catalog(stdout: &str) -> Option<(Vec<CatalogOption>, Vec<String>)> {
+    let mut models: Vec<CatalogOption> = Vec::new();
+    let mut variants: Vec<String> = Vec::new();
+    for value in json_objects(stdout) {
+        let Some(id) = value
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(provider) = value
+            .get("providerID")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let full_id = format!("{provider}/{id}");
+        if models.iter().any(|m| m.id == full_id) {
+            continue;
+        }
+        let label = value
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&full_id);
+        models.push(option(&full_id, label));
+        if let Some(map) = value.get("variants").and_then(Value::as_object) {
+            for key in map.keys() {
+                if !variants.iter().any(|existing| existing == key) {
+                    variants.push(key.clone());
+                }
+            }
+        }
+    }
+    if models.is_empty() {
+        return None;
+    }
+    variants.sort_by_key(|variant| {
+        OPENCODE_EFFORT_ORDER
+            .iter()
+            .position(|known| known == variant)
+            .unwrap_or(OPENCODE_EFFORT_ORDER.len())
+    });
+    Some((models, variants))
+}
+
+/// 解析 `opencode models` 的纯文本输出（每行一个 `provider/model`）：`--verbose` 失败时的降级路径。
+pub fn parse_opencode_models(stdout: &str) -> Vec<CatalogOption> {
+    let mut out: Vec<CatalogOption> = Vec::new();
+    for raw in stdout.lines() {
+        let id = raw.trim();
+        if id.is_empty()
+            || !id.contains('/')
+            || id.chars().any(char::is_whitespace)
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '@' | ':'))
+        {
+            continue;
+        }
+        if out.iter().any(|o| o.id == id) {
+            continue;
+        }
+        out.push(option(id, id));
+    }
+    out
+}
+
 fn with_default(ids: Vec<String>, default_label: &str, label_of: fn(&str) -> &str) -> Vec<CatalogOption> {
     let mut out = vec![default_option(default_label)];
     out.extend(ids.iter().map(|id| option(id, label_of(id))));
@@ -284,6 +417,17 @@ fn builtin_grok() -> AgentCatalog {
     AgentCatalog { models, efforts, live: false }
 }
 
+fn builtin_opencode() -> AgentCatalog {
+    let mut models = vec![default_option("默认（CLI 配置）")];
+    models.extend(OPENCODE_FALLBACK_MODELS.iter().map(|id| option(id, model_label(id))));
+    let efforts = with_default(
+        OPENCODE_EFFORT_ORDER.iter().map(|s| s.to_string()).collect(),
+        "默认",
+        effort_label,
+    );
+    AgentCatalog { models, efforts, live: false }
+}
+
 fn builtin_codex() -> AgentCatalog {
     let mut models = vec![default_option("默认（CLI 配置）")];
     models.extend(CODEX_FALLBACK_MODELS.iter().map(|id| option(id, model_label(id))));
@@ -337,6 +481,46 @@ pub async fn load(agent_id: &str) -> AgentCatalog {
                     live: true,
                 },
                 None => builtin_grok(),
+            }
+        }
+        "opencode" => {
+            let bin = opencode::opencode_bin();
+            if let Some((models, variants)) = read_output(&bin, &["models", "--verbose"])
+                .await
+                .as_deref()
+                .and_then(parse_opencode_catalog)
+            {
+                let mut out_models = vec![default_option("默认（CLI 配置）")];
+                out_models.extend(models);
+                let effort_ids = if variants.is_empty() {
+                    OPENCODE_EFFORT_ORDER.iter().map(|s| s.to_string()).collect()
+                } else {
+                    variants
+                };
+                AgentCatalog {
+                    models: out_models,
+                    efforts: with_default(effort_ids, "默认", effort_label),
+                    live: true,
+                }
+            } else if let Some(plain) = read_output(&bin, &["models"]).await {
+                let models = parse_opencode_models(&plain);
+                if models.is_empty() {
+                    builtin_opencode()
+                } else {
+                    let mut out_models = vec![default_option("默认（CLI 配置）")];
+                    out_models.extend(models);
+                    AgentCatalog {
+                        models: out_models,
+                        efforts: with_default(
+                            OPENCODE_EFFORT_ORDER.iter().map(|s| s.to_string()).collect(),
+                            "默认",
+                            effort_label,
+                        ),
+                        live: true,
+                    }
+                }
+            } else {
+                builtin_opencode()
             }
         }
         "codebuddy" => {
@@ -398,6 +582,10 @@ pub async fn cli_args(
             // Codex 没有 --effort 参数，推理强度是配置项
             args.push("-c".to_string());
             args.push(format!("model_reasoning_effort=\"{effort}\""));
+        } else if agent_id == "opencode" {
+            // OpenCode 把推理强度称为 variant（ACP 中对应 effort 配置项）
+            args.push("--variant".to_string());
+            args.push(effort.to_string());
         } else {
             args.push("--effort".to_string());
             args.push(effort.to_string());
@@ -520,8 +708,46 @@ Usage: codebuddy [options]
     }
 
     #[test]
+    fn parses_opencode_verbose_catalog_and_variants() {
+        let stdout = r#"opencode/deepseek-v4.1-flash-free
+{
+  "id": "deepseek-v4.1-flash-free",
+  "providerID": "opencode",
+  "name": "DeepSeek V4.1 Flash 1214 Free",
+  "variants": { "low": {}, "high": {}, "max": {} }
+}
+cursorapi/grok-4.5
+{
+  "id": "grok-4.5",
+  "providerID": "cursorapi",
+  "name": "Grok 4.5",
+  "variants": { "medium": {}, "high": {} }
+}
+"#;
+        let (models, variants) = parse_opencode_catalog(stdout).unwrap();
+        assert_eq!(
+            models.iter().map(|m| (m.id.as_str(), m.label.as_str())).collect::<Vec<_>>(),
+            vec![
+                ("opencode/deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash 1214 Free"),
+                ("cursorapi/grok-4.5", "Grok 4.5"),
+            ]
+        );
+        assert_eq!(variants, vec!["low", "medium", "high", "max"]);
+        assert!(parse_opencode_catalog("no json").is_none());
+    }
+
+    #[test]
+    fn parses_opencode_plain_model_ids() {
+        let models = parse_opencode_models("opencode/big-pickle\ncursorapi/grok-4.5\n\nbad line\nopencode/big-pickle\nno-slash\n");
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["opencode/big-pickle", "cursorapi/grok-4.5"]
+        );
+    }
+
+    #[test]
     fn builtin_catalogs_start_with_default() {
-        for c in [builtin_claude(), builtin_codebuddy(), builtin_codex(), builtin_grok()] {
+        for c in [builtin_claude(), builtin_codebuddy(), builtin_codex(), builtin_grok(), builtin_opencode()] {
             assert_eq!(c.models[0].id, DEFAULT_ID);
             assert_eq!(c.efforts[0].id, DEFAULT_ID);
             assert!(!c.live);

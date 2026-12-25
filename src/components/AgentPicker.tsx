@@ -7,6 +7,7 @@ import claudeLogo from "../assets/providers/claude.svg";
 import codebuddyLogo from "../assets/providers/codebuddy.svg";
 import codexLogo from "../assets/providers/codex.svg";
 import grokLogo from "../assets/providers/grok-build.svg";
+import opencodeLogo from "../assets/providers/opencode.svg";
 
 /** 模型供应商控件的全部输入（由工作区持有并逐层传入，控件本身无状态副作用） */
 export interface AgentControl {
@@ -217,6 +218,7 @@ const PROVIDER_LOGOS: Record<AgentChannel, string> = {
   codebuddy: codebuddyLogo,
   codex: codexLogo,
   "grok-build": grokLogo,
+  opencode: opencodeLogo,
 };
 
 export function ProviderLogo({ agent, size = 16 }: { agent: AgentChannel; size?: number }) {

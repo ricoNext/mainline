@@ -8,7 +8,7 @@
 //!   同一项目、同一 agent 的会话会被续传（见 `sessions` 模块）；
 //!   切换 agent 时补全它缺失的历史消息（见 `history` 模块）。
 //!   事件通过 `Channel<DaemonEvent>` 实时推送：start → agent* → (error) → end
-//!   `agent`：`claude`（默认，Claude Code）| `codebuddy`（CodeBuddy Code）| `codex`（Codex CLI）| `grok-build`（Grok Build）
+//!   `agent`：`claude`（默认，Claude Code）| `codebuddy`（CodeBuddy Code）| `codex`（Codex CLI）| `grok-build`（Grok Build）| `opencode`（OpenCode）
 
 pub(crate) mod attachments;
 pub(crate) mod comments;
@@ -22,6 +22,7 @@ mod codex;
 mod executables;
 mod events;
 mod grok;
+mod opencode;
 mod history;
 mod live;
 pub(crate) mod prototype;
@@ -133,7 +134,7 @@ pub(crate) fn workspace_dir_for(
     Ok(workspace)
 }
 
-/// 渠道归一化：claude（默认）| codebuddy（含短别名 cbc）| codex | grok-build（含别名 grok）
+/// 渠道归一化：claude（默认）| codebuddy（含短别名 cbc）| codex | grok-build（含别名 grok）| opencode
 fn resolve_agent_id(agent: Option<String>) -> Result<&'static str, String> {
     let agent_name = agent.unwrap_or_default().trim().to_ascii_lowercase();
     match agent_name.as_str() {
@@ -141,7 +142,8 @@ fn resolve_agent_id(agent: Option<String>) -> Result<&'static str, String> {
         "codebuddy" | "cbc" => Ok("codebuddy"),
         "codex" => Ok("codex"),
         "grok-build" | "grokbuild" | "grok" => Ok("grok-build"),
-        other => Err(format!("不支持的 agent 渠道：{other}（可选：claude、codebuddy、codex、grok-build）")),
+        "opencode" | "open-code" => Ok("opencode"),
+        other => Err(format!("不支持的 agent 渠道：{other}（可选：claude、codebuddy、codex、grok-build、opencode）")),
     }
 }
 
@@ -830,6 +832,18 @@ async fn run_agent(
         }
         "grok-build" => {
             grok::run_stream(
+                &message,
+                workspace,
+                plan,
+                extra_args,
+                system_prompt,
+                &emit,
+                cancel,
+            )
+            .await
+        }
+        "opencode" => {
+            opencode::run_stream(
                 &message,
                 workspace,
                 plan,

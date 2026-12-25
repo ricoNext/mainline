@@ -26,7 +26,7 @@ import type {
 interface UseChatOptions {
   /** 当前激活的项目 id，没有则为 null */
   activeProjectId: string | null;
-  /** 对话渠道：claude（默认）| codebuddy | codex | grok-build */
+  /** 对话渠道：claude（默认）| codebuddy | codex | grok-build | opencode */
   agent?: AgentChannel;
   /** 已解析为目录内的模型 ID（`default` 表示不指定） */
   model?: string;
