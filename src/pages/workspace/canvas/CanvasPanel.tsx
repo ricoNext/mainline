@@ -69,21 +69,25 @@ interface CanvasPanelProps {
 }
 
 const WORKSPACE_TABS_PREFIX = "mainline.workspaceTabs.";
+const WORKSPACE_TABS_VERSION = 2;
 
 interface SavedWorkspaceTabs {
   open: string[];
   active: string;
+  /** 旧版本未写入版本号：用于忽略旧版自动打开 brand-spec.md 等中间文件留下的标签状态 */
+  legacy?: boolean;
 }
 
 function readSavedTabs(projectId: string): SavedWorkspaceTabs | null {
   try {
     const raw = window.localStorage.getItem(`${WORKSPACE_TABS_PREFIX}${projectId}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SavedWorkspaceTabs>;
+    const parsed = JSON.parse(raw) as Partial<SavedWorkspaceTabs> & { version?: number };
     if (!parsed || !Array.isArray(parsed.open)) return null;
     return {
       open: parsed.open.filter((item): item is string => typeof item === "string"),
       active: typeof parsed.active === "string" ? parsed.active : DESIGN_FILES_TAB,
+      legacy: parsed.version !== WORKSPACE_TABS_VERSION,
     };
   } catch {
     return null;
@@ -213,10 +217,30 @@ export function CanvasPanel({
         if (activeTabRef.current !== DESIGN_FILES_TAB) setActiveTab(DESIGN_FILES_TAB);
         return;
       }
-      bootedProjectRef.current = projectId;
       const savedOpen = saved?.open.filter(exists) ?? [];
+      const savedHasHtml = savedOpen.some(
+        (path) => files.find((file) => file.relativePath === path)?.kind === "html",
+      );
+      // 生成早期可能只写出 brand-spec.md 等中间文件：不提前标记初始化完成，也不恢复旧的
+      // 仅中间文件标签状态，先停在 Design Files，等入口 HTML 出现后再自动打开入口。
+      if (!entryPath && !savedHasHtml && openFilesRef.current.filter(exists).length === 0) {
+        savedTabsRef.current = null;
+        setOpenFiles([]);
+        setActiveTab(DESIGN_FILES_TAB);
+        return;
+      }
+      bootedProjectRef.current = projectId;
       // 有保存状态但没有任何有效标签时，视为未保存过标签，回落到入口 HTML 默认打开
-      const savedTabs = saved && savedOpen.length > 0 ? saved : null;
+      let savedTabs = saved && savedOpen.length > 0 ? saved : null;
+      if (
+        savedTabs?.legacy &&
+        !savedHasHtml &&
+        savedTabs.active !== DESIGN_FILES_TAB &&
+        entryPath
+      ) {
+        // 旧版本会把 brand-spec.md 等中间文件默认打开并保存为活动标签；已有入口 HTML 时忽略该遗留状态
+        savedTabs = null;
+      }
       if (savedTabs) {
         const open = savedOpen;
         let active = savedTabs.active;
@@ -274,7 +298,7 @@ export function CanvasPanel({
     try {
       window.localStorage.setItem(
         `${WORKSPACE_TABS_PREFIX}${projectId}`,
-        JSON.stringify({ open: openFiles, active: activeTab }),
+        JSON.stringify({ version: WORKSPACE_TABS_VERSION, open: openFiles, active: activeTab }),
       );
     } catch {
       // 存储不可用时只影响下次打开时的标签恢复
