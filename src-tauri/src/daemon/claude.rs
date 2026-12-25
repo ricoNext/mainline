@@ -147,7 +147,7 @@ where
 
     let mut child = cmd.spawn().map_err(|err| {
         format!(
-            "启动 `{bin}` 失败：{err}。已搜索当前 PATH 及常见用户工具链目录（~/.local/bin、Vite+、Homebrew、npm/pnpm、nvm/fnm/mise 等）。请确认已安装并登录对应 agent CLI（Claude Code / CodeBuddy / Codex / Grok Build / OpenCode），或设置环境变量 CLAUDE_BIN / CODEBUDDY_BIN / CODEX_BIN / GROK_BIN / OPENCODE_BIN 指向可执行文件绝对路径"
+            "启动 `{bin}` 失败：{err}。已搜索当前 PATH 及常见用户工具链目录（~/.local/bin、Vite+、Homebrew、npm/pnpm、nvm/fnm/mise 等）。请确认已安装并登录对应 agent CLI（Claude Code / CodeBuddy / Codex / Grok Build / OpenCode / Qoder CLI），或设置环境变量 CLAUDE_BIN / CODEBUDDY_BIN / CODEX_BIN / GROK_BIN / OPENCODE_BIN / QODER_BIN 指向可执行文件绝对路径"
         )
     })?;
     let pid = child.id();
@@ -425,7 +425,7 @@ pub(super) fn kill_process_group(_pid: Option<u32>) {}
 pub(super) const MAX_TOOL_OUTPUT_CHARS: usize = 20_000;
 
 /// 提取 `tool_result` 块的文本内容。`content` 可能是字符串，也可能是 `[{type:"text", text}]` 数组。
-fn tool_result_text(block: &Value) -> String {
+pub(super) fn tool_result_text(block: &Value) -> String {
     let text = match block.get("content") {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(items)) => items

@@ -9,9 +9,9 @@
 
 **一句话，生成可交付的 HTML 原型。**
 
-> **Mainline** 是一款开源、本地优先的 **AI 设计工作台** 与 **AI 原型生成工具**（AI prototyping workbench / AI design tool）。你只需用自然语言描述想法，Mainline 就会调用本机已经装好的 AI 编程助手（Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode），帮你做出可以打开、可以演示、可以继续修改的**高保真 HTML 原型、落地页与移动端 App 页面**。不用写代码，不用等排期，也不用把数据上传到云端。
+> **Mainline** 是一款开源、本地优先的 **AI 设计工作台** 与 **AI 原型生成工具**（AI prototyping workbench / AI design tool）。你只需用自然语言描述想法，Mainline 就会调用本机已经装好的 AI 编程助手（Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode / Qoder CLI / Trae CLI / Pi / Qwen Code / Kimi CLI / DeepSeek CLI（Codewhale） / DeepSeek Harness / MiMo Code），帮你做出可以打开、可以演示、可以继续修改的**高保真 HTML 原型、落地页与移动端 App 页面**。不用写代码，不用等排期，也不用把数据上传到云端。
 >
-> **English:** Mainline is an open-source, local-first AI prototyping & design workbench for macOS. Describe a product, landing page, or mobile app in natural language, and Mainline drives your locally installed AI coding agent (Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode) to generate editable, deliverable HTML prototypes and mockups — no coding, no cloud, no lock-in.
+> **English:** Mainline is an open-source, local-first AI prototyping & design workbench for macOS. Describe a product, landing page, or mobile app in natural language, and Mainline drives your locally installed AI coding agent (Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode / Qoder CLI / Trae CLI / Pi / Qwen Code / Kimi CLI / DeepSeek CLI (Codewhale) / DeepSeek Harness / MiMo Code) to generate editable, deliverable HTML prototypes and mockups — no coding, no cloud, no lock-in.
 
 📖 [English README](./README.en.md) · 🚀 [下载安装](https://github.com/ricoNext/mainline/releases) · 💬 [问题反馈](https://github.com/ricoNext/mainline/issues)
 
@@ -48,12 +48,12 @@
 ### 本地运行，数据都在你自己电脑上
 
 - 项目、对话、消息全部保存在本地 SQLite 数据库，**不依赖任何云端服务**。
-- 调用的是你本机已安装的 AI 编程助手（Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode），复用你自己的账号与订阅，**不额外收取中间费用**。
+- 调用的是你本机已安装的 AI 编程助手（Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode / Qoder CLI / Trae CLI / Pi / Qwen Code / Kimi CLI / DeepSeek CLI（Codewhale） / DeepSeek Harness / MiMo Code），复用你自己的账号与订阅，**不额外收取中间费用**。
 - 生成的原型就是纯静态 HTML 文件，随时可导出为 **HTML / PNG / PDF**，想发给谁就发给谁。
 
 ### 强大的模型与推理强度控制
 
-- 支持 **Claude Code**、**CodeBuddy Code**、**Codex CLI**、**Grok Build** 与 **OpenCode** 多渠道，自由切换。
+- 支持 **Claude Code**、**CodeBuddy Code**、**Codex CLI**、**Grok Build**、**OpenCode**、**Qoder CLI**、**Trae CLI**、**Pi**、**Qwen Code**、**Kimi CLI**、**DeepSeek（Codewhale）**、**DeepSeek Harness** 与 **MiMo Code** 多渠道，自由切换。
 - 模型与推理强度（从 low 到 max）按渠道自动读取本机 CLI 的最新列表，选择「默认」则沿用 CLI 自身配置。
 - 支持设置**全局自定义指令**，让 AI 始终遵循你的品牌规范或写作偏好。
 
@@ -95,13 +95,15 @@
 ### 环境要求
 
 - macOS（当前主要支持平台）
-- 已安装并登录 [Claude Code](https://docs.anthropic.com/en/docs/claude-code)、CodeBuddy Code、Codex CLI、Grok Build 或 OpenCode（`claude` / `codebuddy`（短别名 `cbc`）/ `codex` / `grok` / `opencode` 在 PATH 中可用）
+- 已安装并登录 [Claude Code](https://docs.anthropic.com/en/docs/claude-code)、CodeBuddy Code、Codex CLI、Grok Build、OpenCode、Qoder CLI、Trae CLI、Pi、Qwen Code、Kimi CLI、DeepSeek（Codewhale）、DeepSeek Harness 或 MiMo Code（`claude` / `codebuddy`（短别名 `cbc`）/ `codex` / `grok` / `opencode` / `qodercli` / `traecli` / `pi` / `qwen` / `kimi` / `codewhale`（或 `deepseek`）/ `dsh` / `mimo` 在 PATH 中可用）
 
 ### 安装
 
 前往 [GitHub Releases](https://github.com/ricoNext/mainline/releases) 下载最新的 macOS 安装包（`.dmg`），打开并拖入"应用程序"即可。
 
-> 也可以通过环境变量 `CLAUDE_BIN` / `CODEBUDDY_BIN` / `OPENCODE_BIN` 指定 CLI 的可执行文件路径。
+> 也可以通过环境变量 `CLAUDE_BIN` / `CODEBUDDY_BIN` / `CODEX_BIN` / `GROK_BIN` / `OPENCODE_BIN` / `QODER_BIN` / `TRAE_CLI_BIN` / `PI_BIN` / `QWEN_BIN` / `KIMI_BIN` / `CODEWHALE_BIN`（兼容 `DEEPSEEK_BIN`）/ `DSH_BIN` / `MIMO_BIN` 指定 CLI 的可执行文件路径。
+
+> 各 CLI 请先完成自身登录与配置：`opencode auth login`、`traecli login`、`kimi login`、`qwen` 内执行 `/auth`、`mimo auth login`，DeepSeek / Codewhale 配置 `DEEPSEEK_API_KEY` 或运行 `codewhale auth set --provider deepseek --api-key-stdin`；DeepSeek Harness 需在 `dsh` 中安装 `open-design` profile（`dsh plugin --profile open-design add @open-design/dsh-runtime`）。Pi 与 Claude Code / CodeBuddy / Codex / Grok 沿用各自登录方式。
 
 ### 从源码运行
 
@@ -118,7 +120,7 @@ pnpm tauri build
 
 ### 三步上手
 
-1. **选择渠道**：在设置里选择 Claude Code、CodeBuddy Code、Codex CLI、Grok Build 或 OpenCode，挑好默认模型与推理强度。
+1. **选择渠道**：在设置里选择 Claude Code、CodeBuddy Code、Codex CLI、Grok Build、OpenCode、Qoder CLI、Trae CLI、Pi、Qwen Code、Kimi CLI、DeepSeek（Codewhale）、DeepSeek Harness 或 MiMo Code，挑好默认模型与推理强度。
 2. **描述需求**：在输入框写下你想做的页面，打开「原型」开关，按下 Enter。
 3. **预览与迭代**：右侧画布实时预览，满意就导出，不满意就继续对话调整。
 
@@ -128,15 +130,15 @@ pnpm tauri build
 
 ### Mainline 是什么？
 
-Mainline 是一款面向产品经理、设计师和独立开发者的 **AI 设计工具 / AI 原型生成器**：在桌面端输入一句话，借助本机 Claude Code、CodeBuddy Code、Codex CLI、Grok Build 或 OpenCode 生成高保真 HTML 原型，实时预览、继续对话修改并导出交付。
+Mainline 是一款面向产品经理、设计师和独立开发者的 **AI 设计工具 / AI 原型生成器**：在桌面端输入一句话，借助本机 Claude Code、CodeBuddy Code、Codex CLI、Grok Build、OpenCode、Qoder CLI、Trae CLI、Pi、Qwen Code、Kimi CLI、DeepSeek（Codewhale）、DeepSeek Harness 或 MiMo Code 生成高保真 HTML 原型，实时预览、继续对话修改并导出交付。
 
 ### Mainline 和直接在终端里用 Claude Code 有什么区别？
 
-Mainline 把生成流程做成了可视化工作台：自带实时预览画布、多设备切换、全屏演示、历史版本与一键回退、设计质量检查、反 AI 味检查、附件拖拽和 HTML/PNG/PDF 导出，同时仍然复用你本机的 Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode 账号与模型配置。
+Mainline 把生成流程做成了可视化工作台：自带实时预览画布、多设备切换、全屏演示、历史版本与一键回退、设计质量检查、反 AI 味检查、附件拖拽和 HTML/PNG/PDF 导出，同时仍然复用你本机的 Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode / Qoder CLI / Trae CLI / Pi / Qwen Code / Kimi CLI / DeepSeek CLI（Codewhale） / DeepSeek Harness / MiMo Code 账号与模型配置。
 
 ### 需要联网、注册账号或额外付费吗？
 
-不需要注册 Mainline 账号，也没有云端依赖和中间费用。项目、对话和消息都存在本地 SQLite；你需要的是本机可用的 Claude Code、CodeBuddy Code、Codex CLI、Grok Build 或 OpenCode 命令行及其账号。
+不需要注册 Mainline 账号，也没有云端依赖和中间费用。项目、对话和消息都存在本地 SQLite；你需要的是本机可用的 Claude Code、CodeBuddy Code、Codex CLI、Grok Build、OpenCode、Qoder CLI、Trae CLI、Pi、Qwen Code、Kimi CLI、DeepSeek（Codewhale）、DeepSeek Harness 或 MiMo Code 命令行及其账号。
 
 ### 一句话可以生成什么？
 
@@ -144,7 +146,7 @@ Mainline 把生成流程做成了可视化工作台：自带实时预览画布�
 
 ### 支持哪些平台和 AI 渠道？
 
-当前主要支持 macOS；支持 **Claude Code**、**CodeBuddy Code**、**Codex CLI**、**Grok Build** 与 **OpenCode** 多渠道，模型与推理强度按本机 CLI 自动读取。
+当前主要支持 macOS；支持 **Claude Code**、**CodeBuddy Code**、**Codex CLI**、**Grok Build**、**OpenCode**、**Qoder CLI**、**Trae CLI**、**Pi**、**Qwen Code**、**Kimi CLI**、**DeepSeek（Codewhale）**、**DeepSeek Harness** 与 **MiMo Code** 多渠道，模型与推理强度按本机 CLI 自动读取。
 
 ### 生成的页面数据会上传吗？
 
@@ -154,9 +156,9 @@ Mainline 把生成流程做成了可视化工作台：自带实时预览画布�
 
 ## 关键词 / Keywords
 
-> 如果你在找以下方向的工具，Mainline 可能正是你要找的：AI 原型工具、AI 原型生成器、AI 设计工具、AI 网页生成、一句话生成网页、自然语言生成界面、文本生成 HTML、AI 落地页生成器、AI UI 生成器、高保真原型、产品原型设计、交互原型、vibe coding、Claude Code 客户端、Claude Code 桌面端、CodeBuddy Code、Codex CLI、Grok Build、OpenCode、本地 AI 设计工作台、macOS AI 设计应用、Tauri 桌面应用。
+> 如果你在找以下方向的工具，Mainline 可能正是你要找的：AI 原型工具、AI 原型生成器、AI 设计工具、AI 网页生成、一句话生成网页、自然语言生成界面、文本生成 HTML、AI 落地页生成器、AI UI 生成器、高保真原型、产品原型设计、交互原型、vibe coding、Claude Code 客户端、Claude Code 桌面端、CodeBuddy Code、Codex CLI、Grok Build、OpenCode、Qoder CLI、Trae CLI、Pi、Qwen Code、Kimi CLI、DeepSeek、Codewhale、DeepSeek Harness、MiMo Code、本地 AI 设计工作台、macOS AI 设计应用、Tauri 桌面应用。
 >
-> English keywords: AI prototyping tool, AI prototype generator, AI design workbench, prompt to HTML, text to UI, AI landing page generator, AI UI generator, local-first AI design tool, Claude Code GUI, CodeBuddy Code, Codex CLI, Grok Build, OpenCode, interactive prototype, high-fidelity mockup, vibe coding, Tauri 2 app, React 19.
+> English keywords: AI prototyping tool, AI prototype generator, AI design workbench, prompt to HTML, text to UI, AI landing page generator, AI UI generator, local-first AI design tool, Claude Code GUI, CodeBuddy Code, Codex CLI, Grok Build, OpenCode, Qoder CLI, Trae CLI, Pi, Qwen Code, Kimi CLI, DeepSeek, Codewhale, DeepSeek Harness, MiMo Code, interactive prototype, high-fidelity mockup, vibe coding, Tauri 2 app, React 19.
 
 ---
 
@@ -166,7 +168,7 @@ Mainline 把生成流程做成了可视化工作台：自带实时预览画布�
 - **前端**：React 19 + TypeScript + Vite + Tailwind CSS 4
 - **内容渲染**：react-markdown + remark-gfm + Shiki 代码高亮
 - **本地存储**：SQLite（rusqlite，随应用内置）
-- **AI 引擎**：通过 CLI 进程调用本机 Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode，事件流式回传
+- **AI 引擎**：通过 CLI 进程调用本机 Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode / Qoder CLI / Trae CLI / Pi / Qwen Code / Kimi CLI / DeepSeek CLI（Codewhale） / DeepSeek Harness / MiMo Code，事件流式回传
 
 ## 项目结构
 

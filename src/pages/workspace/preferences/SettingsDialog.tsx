@@ -55,12 +55,28 @@ export function SettingsDialog({ open, prefs, onChange, onClose, updater }: Sett
   const codexCatalog = useAgentCatalog("codex", open);
   const grokCatalog = useAgentCatalog("grok-build", open);
   const opencodeCatalog = useAgentCatalog("opencode", open);
+  const qoderCatalog = useAgentCatalog("qoder", open);
+  const traeCliCatalog = useAgentCatalog("trae-cli", open);
+  const piCatalog = useAgentCatalog("pi", open);
+  const qwenCatalog = useAgentCatalog("qwen", open);
+  const kimiCatalog = useAgentCatalog("kimi", open);
+  const deepseekCatalog = useAgentCatalog("deepseek", open);
+  const deepseekHarnessCatalog = useAgentCatalog("deepseek-harness", open);
+  const mimoCatalog = useAgentCatalog("mimo", open);
   const catalogs: Record<AgentChannel, ReturnType<typeof useAgentCatalog>> = {
     claude: claudeCatalog,
     codebuddy: codebuddyCatalog,
     codex: codexCatalog,
     "grok-build": grokCatalog,
     opencode: opencodeCatalog,
+    qoder: qoderCatalog,
+    "trae-cli": traeCliCatalog,
+    pi: piCatalog,
+    qwen: qwenCatalog,
+    kimi: kimiCatalog,
+    deepseek: deepseekCatalog,
+    "deepseek-harness": deepseekHarnessCatalog,
+    mimo: mimoCatalog,
   };
 
   useEffect(() => {
@@ -100,6 +116,14 @@ export function SettingsDialog({ open, prefs, onChange, onClose, updater }: Sett
         codex: { ...DEFAULT_PREFS.agentSelections.codex },
         "grok-build": { ...DEFAULT_PREFS.agentSelections["grok-build"] },
         opencode: { ...DEFAULT_PREFS.agentSelections.opencode },
+        qoder: { ...DEFAULT_PREFS.agentSelections.qoder },
+        "trae-cli": { ...DEFAULT_PREFS.agentSelections["trae-cli"] },
+        pi: { ...DEFAULT_PREFS.agentSelections.pi },
+        qwen: { ...DEFAULT_PREFS.agentSelections.qwen },
+        kimi: { ...DEFAULT_PREFS.agentSelections.kimi },
+        deepseek: { ...DEFAULT_PREFS.agentSelections.deepseek },
+        "deepseek-harness": { ...DEFAULT_PREFS.agentSelections["deepseek-harness"] },
+        mimo: { ...DEFAULT_PREFS.agentSelections.mimo },
       },
       // 重置设置不丢弃本地用户身份，否则历史评论会失去作者归属
       profile: prefs.profile,

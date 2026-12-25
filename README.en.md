@@ -9,7 +9,7 @@
 
 **One sentence in. A deliverable HTML prototype out.**
 
-> **Mainline** is an open-source, **local-first AI prototyping and design workbench** for macOS. Describe a product, landing page, or mobile app in natural language, and Mainline drives your locally installed AI coding agent (**Claude Code**, **CodeBuddy Code**, **Codex CLI**, **Grok Build**, or **OpenCode**) to build high-fidelity, editable **HTML prototypes**, landing pages, and app mockups that you can preview live, iterate on in chat, and export.
+> **Mainline** is an open-source, **local-first AI prototyping and design workbench** for macOS. Describe a product, landing page, or mobile app in natural language, and Mainline drives your locally installed AI coding agent (**Claude Code**, **CodeBuddy Code**, **Codex CLI**, **Grok Build**, **OpenCode**, **Qoder CLI**, **Trae CLI**, **Pi**, **Qwen Code**, **Kimi CLI**, **DeepSeek CLI (Codewhale)**, **DeepSeek Harness**, or **MiMo Code**) to build high-fidelity, editable **HTML prototypes**, landing pages, and app mockups that you can preview live, iterate on in chat, and export.
 >
 > No coding, no cloud, no lock-in, no extra fees — just your existing AI CLI and a conversation.
 
@@ -46,12 +46,12 @@ Bind a local working directory to each project so the agent can read your existi
 ### Local-first and private
 
 - Projects, chats, and messages are stored in a local **SQLite** database — no cloud service required.
-- Reuses your installed **Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode** CLI, account, and subscription — no middleman fees.
+- Reuses your installed **Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode / Qoder CLI / Trae CLI / Pi / Qwen Code / Kimi CLI / DeepSeek CLI (Codewhale) / DeepSeek Harness / MiMo Code** CLI, account, and subscription — no middleman fees.
 - Generated prototypes are plain static HTML — export to **HTML / PNG / PDF** and share with anyone.
 
 ### Model and reasoning control
 
-- Switch between **Claude Code**, **CodeBuddy Code**, **Codex CLI**, **Grok Build**, and **OpenCode** channels.
+- Switch between **Claude Code**, **CodeBuddy Code**, **Codex CLI**, **Grok Build**, **OpenCode**, **Qoder CLI**, **Trae CLI**, **Pi**, **Qwen Code**, **Kimi CLI**, **DeepSeek CLI (Codewhale)**, **DeepSeek Harness**, and **MiMo Code** channels.
 - Models and reasoning effort (low → max) are read from your local CLI; choose "default" to inherit CLI config.
 - Set **global custom instructions** so every generation follows your brand or writing guidelines.
 
@@ -93,13 +93,15 @@ Bind a local working directory to each project so the agent can read your existi
 ### Requirements
 
 - macOS (primary supported platform)
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code), CodeBuddy Code, Codex CLI, Grok Build, or OpenCode installed and logged in (`claude` / `codebuddy` or alias `cbc` / `codex` / `grok` / `opencode` available in `PATH`)
+- [Claude Code](https://docs.anthropic.com/en/docs/claude-code), CodeBuddy Code, Codex CLI, Grok Build, OpenCode, Qoder CLI, Trae CLI, Pi, Qwen Code, Kimi CLI, DeepSeek CLI (Codewhale), DeepSeek Harness, or MiMo Code installed and logged in (`claude` / `codebuddy` or alias `cbc` / `codex` / `grok` / `opencode` / `qodercli` / `traecli` / `pi` / `qwen` / `kimi` / `codewhale` (or `deepseek`) / `dsh` / `mimo` available in `PATH`)
 
 ### Install
 
 Download the latest macOS `.dmg` from [GitHub Releases](https://github.com/ricoNext/mainline/releases), open it, and drag Mainline into Applications.
 
-> You can override CLI paths with the `CLAUDE_BIN` / `CODEBUDDY_BIN` / `OPENCODE_BIN` environment variables.
+> You can override CLI paths with the `CLAUDE_BIN` / `CODEBUDDY_BIN` / `CODEX_BIN` / `GROK_BIN` / `OPENCODE_BIN` / `QODER_BIN` / `TRAE_CLI_BIN` / `PI_BIN` / `QWEN_BIN` / `KIMI_BIN` / `CODEWHALE_BIN` (or `DEEPSEEK_BIN`) / `DSH_BIN` / `MIMO_BIN` environment variables.
+
+> Sign in to each CLI first: `opencode auth login`, `traecli login`, `kimi login`, `/auth` inside `qwen`, `mimo auth login`; for DeepSeek / Codewhale set `DEEPSEEK_API_KEY` or run `codewhale auth set --provider deepseek --api-key-stdin`. DeepSeek Harness requires the `open-design` profile installed in `dsh` (`dsh plugin --profile open-design add @open-design/dsh-runtime`). Pi, Claude Code, CodeBuddy, Codex, and Grok keep their existing login flows.
 
 ### Run from source
 
@@ -111,7 +113,7 @@ pnpm tauri build   # build installer
 
 ### Three steps
 
-1. **Pick a channel**: choose Claude Code, CodeBuddy Code, Codex CLI, Grok Build, or OpenCode in Settings, and a default model / reasoning effort.
+1. **Pick a channel**: choose Claude Code, CodeBuddy Code, Codex CLI, Grok Build, OpenCode, Qoder CLI, Trae CLI, Pi, Qwen Code, Kimi CLI, DeepSeek CLI (Codewhale), DeepSeek Harness, or MiMo Code in Settings, and a default model / reasoning effort.
 2. **Describe your idea**: type what you want, turn on the Prototype toggle, press Enter.
 3. **Preview and iterate**: watch the live canvas, export when happy, or keep chatting to refine.
 
@@ -121,7 +123,7 @@ pnpm tauri build   # build installer
 
 ### What is Mainline?
 
-Mainline is an **AI prototyping tool and design workbench** for macOS that turns natural-language prompts into deliverable **HTML prototypes**, landing pages, and mobile app mockups using your local Claude Code, CodeBuddy Code, Codex CLI, Grok Build, or OpenCode.
+Mainline is an **AI prototyping tool and design workbench** for macOS that turns natural-language prompts into deliverable **HTML prototypes**, landing pages, and mobile app mockups using your local Claude Code, CodeBuddy Code, Codex CLI, Grok Build, OpenCode, Qoder CLI, Trae CLI, Pi, Qwen Code, Kimi CLI, DeepSeek CLI (Codewhale), DeepSeek Harness, or MiMo Code.
 
 ### How is it different from using Claude Code in a terminal?
 
@@ -129,7 +131,7 @@ Mainline wraps the generation flow in a visual desktop workspace: live preview c
 
 ### Is it free? Do I need an account or cloud service?
 
-Mainline is licensed under GPL-3.0 and has no account system, cloud dependency, or extra fees. Data lives in local SQLite. You only need a working Claude Code, CodeBuddy Code, Codex CLI, Grok Build, or OpenCode and its account. If you redistribute Mainline or a modified version, you must provide the corresponding source under GPL-3.0.
+Mainline is licensed under GPL-3.0 and has no account system, cloud dependency, or extra fees. Data lives in local SQLite. You only need a working Claude Code, CodeBuddy Code, Codex CLI, Grok Build, OpenCode, Qoder CLI, Trae CLI, Pi, Qwen Code, Kimi CLI, DeepSeek CLI (Codewhale), DeepSeek Harness, or MiMo Code and its account. If you redistribute Mainline or a modified version, you must provide the corresponding source under GPL-3.0.
 
 ### What can it generate?
 
@@ -147,7 +149,7 @@ No. Mainline is a local-first desktop app. Projects, chats, and generated protot
 - **Frontend**: React 19 + TypeScript + Vite + Tailwind CSS 4
 - **Content rendering**: react-markdown + remark-gfm + Shiki
 - **Local storage**: SQLite (rusqlite, bundled)
-- **AI engine**: invokes local Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode with streaming events
+- **AI engine**: invokes local Claude Code / CodeBuddy Code / Codex CLI / Grok Build / OpenCode / Qoder CLI / Trae CLI / Pi / Qwen Code / Kimi CLI / DeepSeek CLI (Codewhale) / DeepSeek Harness / MiMo Code with streaming events
 
 ## Project structure
 
@@ -169,7 +171,7 @@ scripts/                   Release scripts
 
 ## Keywords
 
-AI prototyping tool, AI prototype generator, AI design workbench, AI design tool, prompt to HTML, text to UI, AI landing page generator, AI UI generator, natural language UI builder, local-first AI design tool, Claude Code GUI, Claude Code desktop app, CodeBuddy Code, Codex CLI, Grok Build, OpenCode, interactive prototype, high-fidelity mockup, vibe coding, Tauri 2, React 19, macOS desktop app.
+AI prototyping tool, AI prototype generator, AI design workbench, AI design tool, prompt to HTML, text to UI, AI landing page generator, AI UI generator, natural language UI builder, local-first AI design tool, Claude Code GUI, Claude Code desktop app, CodeBuddy Code, Codex CLI, Grok Build, OpenCode, Qoder CLI, Trae CLI, Pi, Qwen Code, Kimi CLI, DeepSeek, Codewhale, DeepSeek Harness, MiMo Code, interactive prototype, high-fidelity mockup, vibe coding, Tauri 2, React 19, macOS desktop app.
 
 ## Changelog
 

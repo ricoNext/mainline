@@ -8,27 +8,36 @@
 //!   同一项目、同一 agent 的会话会被续传（见 `sessions` 模块）；
 //!   切换 agent 时补全它缺失的历史消息（见 `history` 模块）。
 //!   事件通过 `Channel<DaemonEvent>` 实时推送：start → agent* → (error) → end
-//!   `agent`：`claude`（默认，Claude Code）| `codebuddy`（CodeBuddy Code）| `codex`（Codex CLI）| `grok-build`（Grok Build）| `opencode`（OpenCode）
+//!   `agent`：`claude`（默认，Claude Code）| `codebuddy`（CodeBuddy Code）| `codex`（Codex CLI）| `grok-build`（Grok Build）| `opencode`（OpenCode）| `qoder`（Qoder CLI）| `trae-cli`（Trae CLI）| `pi`（Pi）| `qwen`（Qwen Code）| `kimi`（Kimi CLI）| `deepseek`（DeepSeek）| `deepseek-harness`（DeepSeek Harness）| `mimo`（MiMo Code）
 
 pub(crate) mod attachments;
 pub(crate) mod comments;
 mod catalog;
 pub(crate) mod file_versions;
+mod acp;
 mod chat_mode;
 mod chat_protocol;
 mod claude;
 mod codebuddy;
 mod codex;
+mod deepseek;
+mod deepseek_harness;
 mod executables;
 mod events;
 mod grok;
+mod kimi;
+mod mimo;
 mod opencode;
+mod pi;
+mod qoder;
+mod trae_cli;
 mod history;
 mod live;
 pub(crate) mod prototype;
 pub(crate) mod export;
 mod lint_artifact;
 mod prompts;
+mod qwen;
 mod sessions;
 
 pub use live::LiveRuns;
@@ -134,7 +143,7 @@ pub(crate) fn workspace_dir_for(
     Ok(workspace)
 }
 
-/// 渠道归一化：claude（默认）| codebuddy（含短别名 cbc）| codex | grok-build（含别名 grok）| opencode
+/// 渠道归一化：claude（默认）| codebuddy（含短别名 cbc）| codex | grok-build（含别名 grok）| opencode | qoder（含别名 qodercli）
 fn resolve_agent_id(agent: Option<String>) -> Result<&'static str, String> {
     let agent_name = agent.unwrap_or_default().trim().to_ascii_lowercase();
     match agent_name.as_str() {
@@ -143,7 +152,15 @@ fn resolve_agent_id(agent: Option<String>) -> Result<&'static str, String> {
         "codex" => Ok("codex"),
         "grok-build" | "grokbuild" | "grok" => Ok("grok-build"),
         "opencode" | "open-code" => Ok("opencode"),
-        other => Err(format!("不支持的 agent 渠道：{other}（可选：claude、codebuddy、codex、grok-build、opencode）")),
+        "qoder" | "qoder-cli" | "qodercli" => Ok("qoder"),
+        "trae-cli" | "trae" | "traecli" => Ok("trae-cli"),
+        "pi" => Ok("pi"),
+        "qwen" | "qwen-code" | "qwencode" => Ok("qwen"),
+        "kimi" | "kimi-cli" | "kimicli" => Ok("kimi"),
+        "deepseek" | "deepseek-cli" | "deepseekcli" => Ok("deepseek"),
+        "deepseek-harness" | "deepseekharness" | "dsh" => Ok("deepseek-harness"),
+        "mimo" | "mimo-code" | "mimocode" => Ok("mimo"),
+        other => Err(format!("不支持的 agent 渠道：{other}（可选：claude、codebuddy、codex、grok-build、opencode、qoder、trae-cli、pi、qwen、kimi、deepseek、deepseek-harness、mimo）")),
     }
 }
 
@@ -844,6 +861,102 @@ async fn run_agent(
         }
         "opencode" => {
             opencode::run_stream(
+                &message,
+                workspace,
+                plan,
+                extra_args,
+                system_prompt,
+                &emit,
+                cancel,
+            )
+            .await
+        }
+        "qoder" => {
+            qoder::run_stream(
+                &message,
+                workspace,
+                plan,
+                extra_args,
+                system_prompt,
+                &emit,
+                cancel,
+            )
+            .await
+        }
+        "trae-cli" => {
+            trae_cli::run_stream(
+                &message,
+                workspace,
+                plan,
+                extra_args,
+                system_prompt,
+                &emit,
+                cancel,
+            )
+            .await
+        }
+        "kimi" => {
+            kimi::run_stream(
+                &message,
+                workspace,
+                plan,
+                extra_args,
+                system_prompt,
+                &emit,
+                cancel,
+            )
+            .await
+        }
+        "pi" => {
+            pi::run_stream(
+                &message,
+                workspace,
+                plan,
+                extra_args,
+                system_prompt,
+                &emit,
+                cancel,
+            )
+            .await
+        }
+        "qwen" => {
+            qwen::run_stream(
+                &message,
+                workspace,
+                plan,
+                extra_args,
+                system_prompt,
+                &emit,
+                cancel,
+            )
+            .await
+        }
+        "mimo" => {
+            mimo::run_stream(
+                &message,
+                workspace,
+                plan,
+                extra_args,
+                system_prompt,
+                &emit,
+                cancel,
+            )
+            .await
+        }
+        "deepseek" => {
+            deepseek::run_stream(
+                &message,
+                workspace,
+                plan,
+                extra_args,
+                system_prompt,
+                &emit,
+                cancel,
+            )
+            .await
+        }
+        "deepseek-harness" => {
+            deepseek_harness::run_stream(
                 &message,
                 workspace,
                 plan,

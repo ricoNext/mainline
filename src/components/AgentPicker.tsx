@@ -8,6 +8,13 @@ import codebuddyLogo from "../assets/providers/codebuddy.svg";
 import codexLogo from "../assets/providers/codex.svg";
 import grokLogo from "../assets/providers/grok-build.svg";
 import opencodeLogo from "../assets/providers/opencode.svg";
+import qoderLogo from "../assets/providers/qoder.svg";
+import traeCliLogo from "../assets/providers/trae-cli.png";
+import piLogo from "../assets/providers/pi.svg";
+import qwenLogo from "../assets/providers/qwen.svg";
+import kimiLogo from "../assets/providers/kimi.svg";
+import deepseekLogo from "../assets/providers/deepseek.svg";
+import mimoLogo from "../assets/providers/mimo.svg";
 
 /** 模型供应商控件的全部输入（由工作区持有并逐层传入，控件本身无状态副作用） */
 export interface AgentControl {
@@ -219,6 +226,14 @@ const PROVIDER_LOGOS: Record<AgentChannel, string> = {
   codex: codexLogo,
   "grok-build": grokLogo,
   opencode: opencodeLogo,
+  qoder: qoderLogo,
+  "trae-cli": traeCliLogo,
+  pi: piLogo,
+  qwen: qwenLogo,
+  kimi: kimiLogo,
+  deepseek: deepseekLogo,
+  "deepseek-harness": deepseekLogo,
+  mimo: mimoLogo,
 };
 
 export function ProviderLogo({ agent, size = 16 }: { agent: AgentChannel; size?: number }) {
