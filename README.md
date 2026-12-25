@@ -101,6 +101,17 @@
 
 前往 [GitHub Releases](https://github.com/ricoNext/mainline/releases) 下载最新的 macOS 安装包（`.dmg`），打开并拖入"应用程序"即可。
 
+当前安装包默认未签名。若系统提示无法验证开发者，
+
+Intel 系统：在访达中右键打开，或到「系统设置 → 隐私与安全性」中允许本次打开。
+
+Apple Silicon 系统：在终端中运行：  
+
+```shell
+sudo xattr -dr com.apple.quarantine /Applications/Mainline.app/
+
+```
+
 > 也可以通过环境变量 `CLAUDE_BIN` / `CODEBUDDY_BIN` / `CODEX_BIN` / `GROK_BIN` / `OPENCODE_BIN` / `QODER_BIN` / `TRAE_CLI_BIN` / `PI_BIN` / `QWEN_BIN` / `KIMI_BIN` / `CODEWHALE_BIN`（兼容 `DEEPSEEK_BIN`）/ `DSH_BIN` / `MIMO_BIN` 指定 CLI 的可执行文件路径。
 
 > 各 CLI 请先完成自身登录与配置：`opencode auth login`、`traecli login`、`kimi login`、`qwen` 内执行 `/auth`、`mimo auth login`，DeepSeek / Codewhale 配置 `DEEPSEEK_API_KEY` 或运行 `codewhale auth set --provider deepseek --api-key-stdin`；DeepSeek Harness 需在 `dsh` 中安装 `open-design` profile（`dsh plugin --profile open-design add @open-design/dsh-runtime`）。Pi 与 Claude Code / CodeBuddy / Codex / Grok 沿用各自登录方式。
