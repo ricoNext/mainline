@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
-import { AGENT_CHANNELS, CUSTOM_INSTRUCTIONS_MAX, DEFAULT_PREFS, DEFAULT_PROFILE, PALETTES } from "../data";
-import type { LocalUserProfile, PaletteKey, Prefs } from "../types";
+import {
+  AGENT_CHANNELS,
+  CUSTOM_INSTRUCTIONS_MAX,
+  DEFAULT_NOTIFICATIONS,
+  DEFAULT_PREFS,
+  DEFAULT_PROFILE,
+  PALETTES,
+} from "../data";
+import { FAILURE_SOUNDS, SUCCESS_SOUNDS } from "../sound";
+import type { LocalUserProfile, NotificationPrefs, PaletteKey, Prefs } from "../types";
 
 const STORAGE_KEY = "mainline.prefs";
 
@@ -27,6 +35,19 @@ function normalizeProfile(raw: Partial<LocalUserProfile> | undefined): LocalUser
   return { id, name: name || DEFAULT_PROFILE.name, color };
 }
 
+/** 把系统偏好里的提示音配置归一化；缺失字段沿用默认值，未知音色回退默认音色 */
+function normalizeNotifications(raw: Partial<NotificationPrefs> | undefined): NotificationPrefs {
+  const soundEnabled =
+    typeof raw?.soundEnabled === "boolean" ? raw.soundEnabled : DEFAULT_NOTIFICATIONS.soundEnabled;
+  const successSoundId = SUCCESS_SOUNDS.some((sound) => sound.id === raw?.successSoundId)
+    ? raw!.successSoundId!
+    : DEFAULT_NOTIFICATIONS.successSoundId;
+  const failureSoundId = FAILURE_SOUNDS.some((sound) => sound.id === raw?.failureSoundId)
+    ? raw!.failureSoundId!
+    : DEFAULT_NOTIFICATIONS.failureSoundId;
+  return { soundEnabled, successSoundId, failureSoundId };
+}
+
 /** 把配色写入 CSS 变量（与原型 applyPalette 一致） */
 function applyPalette(key: PaletteKey): void {
   const p = PALETTES[key] ?? PALETTES.blue;
@@ -44,7 +65,13 @@ function applyPalette(key: PaletteKey): void {
 function loadPrefs(): Prefs {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_PREFS, profile: normalizeProfile(undefined) };
+    if (!raw) {
+      return {
+        ...DEFAULT_PREFS,
+        profile: normalizeProfile(undefined),
+        notifications: normalizeNotifications(undefined),
+      };
+    }
     const saved = JSON.parse(raw) as Partial<Prefs>;
     const agent = AGENT_CHANNELS.some((c) => c.key === saved.agent) ? saved.agent! : DEFAULT_PREFS.agent;
     const palette = saved.palette && saved.palette in PALETTES ? saved.palette : DEFAULT_PREFS.palette;
@@ -71,9 +98,14 @@ function loadPrefs(): Prefs {
         ...saved.agentSelections,
       },
       profile: normalizeProfile(saved.profile),
+      notifications: normalizeNotifications(saved.notifications),
     };
   } catch {
-    return { ...DEFAULT_PREFS, profile: normalizeProfile(undefined) };
+    return {
+      ...DEFAULT_PREFS,
+      profile: normalizeProfile(undefined),
+      notifications: normalizeNotifications(undefined),
+    };
   }
 }
 

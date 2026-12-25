@@ -1,4 +1,5 @@
 import type { IconName } from "./icons";
+import { DEFAULT_FAILURE_SOUND_ID, DEFAULT_SUCCESS_SOUND_ID } from "./sound";
 import type {
   AgentChannel,
   AgentSelection,
@@ -7,6 +8,7 @@ import type {
   Histories,
   KindMeta,
   LocalUserProfile,
+  NotificationPrefs,
   PaletteKey,
   Prefs,
   ProjectKind,
@@ -113,6 +115,13 @@ export const DEFAULT_PROFILE: LocalUserProfile = {
   color: AVATAR_COLORS[0],
 };
 
+/** 系统偏好默认值：完成提示音开启，成功用「叮」、失败用「蜂鸣」（对齐 OpenDesign 默认值） */
+export const DEFAULT_NOTIFICATIONS: NotificationPrefs = {
+  soundEnabled: true,
+  successSoundId: DEFAULT_SUCCESS_SOUND_ID,
+  failureSoundId: DEFAULT_FAILURE_SOUND_ID,
+};
+
 export const DEFAULT_PREFS: Prefs = {
   agent: "claude",
   palette: "blue",
@@ -134,6 +143,7 @@ export const DEFAULT_PREFS: Prefs = {
   },
   customInstructions: "",
   profile: DEFAULT_PROFILE,
+  notifications: DEFAULT_NOTIFICATIONS,
 };
 
 export interface DeviceMeta {

@@ -11,7 +11,22 @@ import {
 } from "../../../hooks/useAgentDetection";
 import type { AppUpdater } from "../../../hooks/useUpdater";
 import { Icon, type IconName } from "../../../icons";
-import type { AgentCatalog, AgentChannel, AgentSelection, ExportFmt, PaletteKey, Prefs } from "../../../types";
+import {
+  FAILURE_SOUNDS,
+  SUCCESS_SOUNDS,
+  playSound,
+  type SoundOption,
+} from "../../../sound";
+import type {
+  AgentCatalog,
+  AgentChannel,
+  AgentSelection,
+  ExportFmt,
+  NotificationPrefs,
+  PaletteKey,
+  Prefs,
+  SoundId,
+} from "../../../types";
 import { LogsSection } from "./LogsSection";
 import { SettingsCard } from "./SettingsCard";
 
@@ -40,6 +55,14 @@ interface SettingsDialogProps {
 const fieldCls = "flex flex-col gap-[5px]";
 const labelCls = "text-sm font-semibold text-fg";
 const hintCls = "m-0 text-sm text-muted";
+
+/** 对齐 OpenDesign 的分段控件：无边框胶囊轨道 + 白色浮起选中块 */
+const segControlCls = "grid gap-[2px] rounded-full bg-surface-warm p-[3px]";
+const segBtnCls =
+  "inline-flex min-w-0 items-center justify-center rounded-full border-0 bg-transparent px-3 py-1 text-sm font-semibold leading-none text-fg2 transition-[background-color,color,box-shadow] duration-150 ease-out hover:text-fg focus-visible:shadow-[0_0_0_3px_rgba(26,115,232,.22)] focus-visible:outline-none";
+const segBtnActiveCls = "bg-white text-fg shadow-card";
+const segBtnToggleActiveCls = "bg-success-bg text-success shadow-card";
+const segTitleCls = "truncate";
 
 function catalogStatusLabel(status: CatalogStatus, catalog: AgentCatalog | null): string {
   if (status === "loading") return "正在读取模型目录…";
@@ -301,6 +324,10 @@ function GeneralSection({
         </div>
       </SettingsCard>
 
+      <SettingsCard title="系统偏好" hint="任务完成与失败时的提示音。">
+        <NotificationsSection prefs={prefs} onChange={onChange} />
+      </SettingsCard>
+
       <SettingsCard title="默认配色" hint="用作新生成设计的强调色与主色。">
         <div className="flex flex-wrap gap-2" role="group" aria-label="默认配色">
           {PALETTE_SWATCHES.map((swatch) => {
@@ -362,6 +389,128 @@ function GeneralSection({
         </div>
       </SettingsCard>
     </>
+  );
+}
+
+/** 单组音色选择：分段控件，选中即切换并试听 */
+function SoundChoice({
+  ariaLabel,
+  options,
+  value,
+  onSelect,
+}: {
+  ariaLabel: string;
+  options: SoundOption[];
+  value: SoundId;
+  onSelect: (id: SoundId) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={ariaLabel}
+      className={`${segControlCls} min-h-[42px]`}
+      style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
+    >
+      {options.map((sound) => {
+        const selected = value === sound.id;
+        return (
+          <button
+            key={sound.id}
+            type="button"
+            aria-pressed={selected}
+            onClick={() => onSelect(sound.id)}
+            className={`${segBtnCls} min-h-[36px] ${selected ? segBtnActiveCls : ""}`}
+          >
+            <span className={segTitleCls}>{sound.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 系统偏好：完成提示音总开关与成功 / 失败音色（交互对齐 OpenDesign） */
+function NotificationsSection({
+  prefs,
+  onChange,
+}: {
+  prefs: Prefs;
+  onChange: (patch: Partial<Prefs>) => void;
+}) {
+  const notif = prefs.notifications;
+  const update = (patch: Partial<NotificationPrefs>) => {
+    onChange({ notifications: { ...notif, ...patch } });
+  };
+  const toggleSound = () => {
+    const next = !notif.soundEnabled;
+    update({ soundEnabled: next });
+    // 打开总开关时立即试听当前成功音色，同时借这次用户手势解锁后续自动播放
+    if (next) playSound(notif.successSoundId);
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between gap-3 rounded-lg bg-surface-warm px-3 py-2.5">
+        <h4 className="m-0 text-md font-semibold text-fg">完成提示音</h4>
+        <div
+          role="group"
+          aria-label="完成提示音"
+          className="inline-grid gap-[2px] rounded-full bg-[#e9ecf1] p-[3px]"
+          style={{ gridTemplateColumns: "repeat(2, auto)" }}
+        >
+          <button
+            type="button"
+            aria-pressed={notif.soundEnabled}
+            onClick={() => {
+              if (!notif.soundEnabled) toggleSound();
+            }}
+            className={`${segBtnCls} ${notif.soundEnabled ? segBtnToggleActiveCls : ""}`}
+          >
+            <span className={segTitleCls}>开启</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={!notif.soundEnabled}
+            onClick={() => {
+              if (notif.soundEnabled) toggleSound();
+            }}
+            className={`${segBtnCls} ${!notif.soundEnabled ? segBtnActiveCls : ""}`}
+          >
+            <span className={segTitleCls}>关闭</span>
+          </button>
+        </div>
+      </div>
+
+      {notif.soundEnabled ? (
+        <>
+          <div className={fieldCls}>
+            <span className={labelCls}>成功音色</span>
+            <SoundChoice
+              ariaLabel="成功音色"
+              options={SUCCESS_SOUNDS}
+              value={notif.successSoundId}
+              onSelect={(id) => {
+                update({ successSoundId: id });
+                playSound(id);
+              }}
+            />
+          </div>
+
+          <div className={fieldCls}>
+            <span className={labelCls}>失败音色</span>
+            <SoundChoice
+              ariaLabel="失败音色"
+              options={FAILURE_SOUNDS}
+              value={notif.failureSoundId}
+              onSelect={(id) => {
+                update({ failureSoundId: id });
+                playSound(id);
+              }}
+            />
+          </div>
+        </>
+      ) : null}
+    </div>
   );
 }
 
@@ -923,7 +1072,7 @@ function AboutSection({
         </p>
       </SettingsCard>
 
-      <SettingsCard title="重置设置" hint="恢复默认渠道、默认配色、默认导出格式、各渠道默认模型与推理强度，并清空全局规则。">
+      <SettingsCard title="重置设置" hint="恢复默认渠道、默认配色、默认导出格式、提示音偏好、各渠道默认模型与推理强度，并清空全局规则。">
         {confirmReset ? (
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-md text-fg2">确定恢复默认设置？</span>

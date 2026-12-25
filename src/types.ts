@@ -425,6 +425,24 @@ export interface AgentCatalog {
   live: boolean;
 }
 
+/** 可选的完成提示音音色（与 OpenDesign 的提示音集合一致） */
+export type SoundId =
+  | "ding"
+  | "chime"
+  | "two-tone-up"
+  | "pluck"
+  | "buzz"
+  | "two-tone-down"
+  | "thud";
+
+/** 系统偏好里的通知与提示音配置 */
+export interface NotificationPrefs {
+  /** 完成提示音总开关：一轮任务结束时播放 */
+  soundEnabled: boolean;
+  successSoundId: SoundId;
+  failureSoundId: SoundId;
+}
+
 export interface Prefs {
   agent: AgentChannel;
   palette: PaletteKey;
@@ -435,4 +453,6 @@ export interface Prefs {
   customInstructions: string;
   /** 本地用户档案：用于评论作者展示与后续「我的评论」筛选 */
   profile: LocalUserProfile;
+  /** 系统偏好：完成提示音开关与成功 / 失败音色 */
+  notifications: NotificationPrefs;
 }
