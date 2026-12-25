@@ -645,6 +645,7 @@ function PromptComposer({
 
   return (
     <div className="flex-none border-t border-border-soft bg-white px-5 pb-5 pt-4 max-[760px]:p-3">
+      <div className="mx-auto w-full max-w-[800px]">
       <QueuedSendStack
         items={queued}
         onSendNow={onSendQueuedNow}
@@ -837,6 +838,7 @@ function PromptComposer({
             </button>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

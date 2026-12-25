@@ -5,6 +5,8 @@ import type { AgentCatalog, AgentChannel, AgentSelection } from "../types";
 import type { CatalogStatus } from "../hooks/useAgentCatalog";
 import claudeLogo from "../assets/providers/claude.svg";
 import codebuddyLogo from "../assets/providers/codebuddy.svg";
+import codexLogo from "../assets/providers/codex.svg";
+import grokLogo from "../assets/providers/grok-build.svg";
 
 /** 模型供应商控件的全部输入（由工作区持有并逐层传入，控件本身无状态副作用） */
 export interface AgentControl {
@@ -30,12 +32,22 @@ interface AgentPickerProps {
  */
 export function AgentPicker({ control, notify }: AgentPickerProps) {
   const [open, setOpen] = useState(false);
+  const [modelQuery, setModelQuery] = useState("");
   const rootRef = useRef<HTMLSpanElement>(null);
   const { agent, selection, catalog, catalogStatus, onAgentChange, onSelectionChange } = control;
 
   const channel = AGENT_CHANNELS.find((c) => c.key === agent) ?? AGENT_CHANNELS[0];
   const modelLabel =
     selection.model !== CHOICE_DEFAULT ? catalog?.models.find((o) => o.id === selection.model)?.label : undefined;
+
+  const modelTokens = modelQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const visibleModels =
+    modelTokens.length === 0
+      ? catalog?.models ?? []
+      : (catalog?.models ?? []).filter((o) => {
+          const haystack = `${o.label} ${o.id}`.toLowerCase();
+          return modelTokens.every((token) => haystack.includes(token));
+        });
 
   useEffect(() => {
     if (!open) return;
@@ -46,11 +58,22 @@ export function AgentPicker({ control, notify }: AgentPickerProps) {
     return () => document.removeEventListener("mousedown", handleDocDown);
   }, [open]);
 
+  // 每次收起（或切换供应商）都清空模型搜索词，避免下次打开仍停留在旧过滤条件
+  useEffect(() => {
+    if (!open) setModelQuery("");
+  }, [open]);
+
   const pickAgent = (key: AgentChannel) => {
     if (key === agent) return;
+    setModelQuery("");
     onAgentChange(key);
     const label = AGENT_CHANNELS.find((c) => c.key === key)?.label ?? key;
     notify(`已切换到 ${label}`);
+  };
+
+  const pickFirstMatch = () => {
+    const first = visibleModels[0];
+    if (first) onSelectionChange({ model: first.id });
   };
 
   return (
@@ -97,16 +120,58 @@ export function AgentPicker({ control, notify }: AgentPickerProps) {
 
           <Section title="模型" divider>
             {catalog ? (
-              <div className="max-h-[196px] overflow-y-auto">
-                {catalog.models.map((o) => (
-                  <OptionRow
-                    key={o.id}
-                    selected={selection.model === o.id}
-                    onClick={() => onSelectionChange({ model: o.id })}
-                    title={o.label}
-                  />
-                ))}
-              </div>
+              <>
+                {catalog.models.length > 0 && (
+                  <div className="mx-0.5 mb-1.5 flex h-8 items-center gap-2 rounded-lg border border-border bg-surface-warm px-2 text-muted focus-within:border-accent-border focus-within:bg-white">
+                    <Icon name="search" size={14} />
+                    <input
+                      type="search"
+                      autoFocus
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={modelQuery}
+                      onChange={(event) => setModelQuery(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape" && modelQuery) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setModelQuery("");
+                        } else if (event.key === "Enter" && modelTokens.length > 0) {
+                          event.preventDefault();
+                          pickFirstMatch();
+                        }
+                      }}
+                      placeholder="搜索模型…"
+                      aria-label="搜索模型"
+                      className="min-w-0 flex-1 border-0 bg-transparent text-sm text-fg outline-none placeholder:text-meta"
+                    />
+                    {modelQuery && (
+                      <button
+                        type="button"
+                        aria-label="清空模型搜索"
+                        onClick={() => setModelQuery("")}
+                        className="inline-flex size-5 flex-none items-center justify-center rounded-md border-0 bg-transparent p-0 text-muted hover:text-fg"
+                      >
+                        <Icon name="x" size={13} />
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div className="max-h-[196px] overflow-y-auto">
+                  {visibleModels.length === 0 && modelTokens.length > 0 ? (
+                    <p className="px-2.5 py-2.5 text-sm text-muted">没有匹配「{modelQuery.trim()}」的模型</p>
+                  ) : (
+                    visibleModels.map((o) => (
+                      <OptionRow
+                        key={o.id}
+                        selected={selection.model === o.id}
+                        onClick={() => onSelectionChange({ model: o.id })}
+                        title={o.label}
+                      />
+                    ))
+                  )}
+                </div>
+              </>
             ) : (
               <StatusHint status={catalogStatus} />
             )}
@@ -150,6 +215,8 @@ export function AgentPicker({ control, notify }: AgentPickerProps) {
 const PROVIDER_LOGOS: Record<AgentChannel, string> = {
   claude: claudeLogo,
   codebuddy: codebuddyLogo,
+  codex: codexLogo,
+  "grok-build": grokLogo,
 };
 
 export function ProviderLogo({ agent, size = 16 }: { agent: AgentChannel; size?: number }) {

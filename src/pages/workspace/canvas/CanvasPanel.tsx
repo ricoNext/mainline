@@ -152,7 +152,6 @@ export function CanvasPanel({
   editModeRef.current = editMode;
 
   const projectId = current?.id ?? null;
-  const projectMode = current?.mode;
   const isPrototype = current?.mode === "prototype";
   const baseDir = current?.metadata?.baseDir ?? null;
   const revision = artifactRevision + refreshCount;
@@ -199,11 +198,11 @@ export function CanvasPanel({
   useEffect(() => {
     if (!projectId || info === undefined) return;
     const exists = (path: string) => files.some((file) => file.relativePath === path);
+    // 默认打开的是入口 HTML，没有 HTML 时停在 Design Files，不随便打开非预览文件
     const entryPath =
       entry?.relativePath && exists(entry.relativePath)
         ? entry.relativePath
         : files.find((file) => file.kind === "html")?.relativePath ??
-          files[0]?.relativePath ??
           null;
 
     if (bootedProjectRef.current !== projectId) {
@@ -215,11 +214,18 @@ export function CanvasPanel({
         return;
       }
       bootedProjectRef.current = projectId;
-      if (saved) {
-        const open = saved.open.filter(exists);
-        let active = saved.active;
+      const savedOpen = saved?.open.filter(exists) ?? [];
+      // 有保存状态但没有任何有效标签时，视为未保存过标签，回落到入口 HTML 默认打开
+      const savedTabs = saved && savedOpen.length > 0 ? saved : null;
+      if (savedTabs) {
+        const open = savedOpen;
+        let active = savedTabs.active;
         if (active !== DESIGN_FILES_TAB && !exists(active)) {
           active = open[0] ?? DESIGN_FILES_TAB;
+        }
+        if (active === DESIGN_FILES_TAB && entryPath && !open.includes(entryPath)) {
+          // 恢复状态停在 Design Files 时，仍把入口 HTML 预打开在标签栏中
+          open.push(entryPath);
         }
         if (active !== DESIGN_FILES_TAB && !open.includes(active)) open.unshift(active);
         setOpenFiles(open);
@@ -235,7 +241,7 @@ export function CanvasPanel({
               ? activeCandidate
               : existingOpen[existingOpen.length - 1],
           );
-        } else if (projectMode === "prototype" && entryPath) {
+        } else if (entryPath) {
           setOpenFiles([entryPath]);
           setActiveTab(entryPath);
         } else {
@@ -260,7 +266,7 @@ export function CanvasPanel({
     }
     // filesKey 只在文件路径集合变化时更新；files 通过当前闭包读取
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, info, filesKey, entry?.relativePath, projectMode]);
+  }, [projectId, info, filesKey, entry?.relativePath]);
 
   // 保存当前项目的标签状态
   useEffect(() => {

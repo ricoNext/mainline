@@ -146,7 +146,7 @@ function isFinalReply(messages: ChatMessage[], index: number): boolean {
 
 /**
  * 把消息列表切成回合：每轮用户消息之后是一组助手内容（角色行 + 执行壳 / 结论 / 报错卡 / 完成行）。
- * 对齐 OpenDesign 的角色行与无头像全宽流：助手回合最大宽度 620px，用户消息右对齐。
+ * 整列对话有最大宽度并居中。列宽按四等分：助手回合占左侧三份，用户消息占右侧三份，中间两份重叠。
  * 带发送时刻的用户消息之后，即使还没有任何过程消息，也会先放一个执行壳（思考中 / 用时）。
  */
 function renderRows(
@@ -168,7 +168,7 @@ function renderRows(
     rows.push(
       <div
         key={`assistant-turn-${turnId++}`}
-        className="chat-turn mt-3 flex min-w-0 max-w-[min(100%,620px)] flex-col first:mt-0"
+        className="chat-turn mt-3 flex w-3/4 min-w-0 flex-col self-start first:mt-0"
       >
         <RoleRow agent={agent} />
         <div className="flex min-w-0 flex-col gap-3">{turnRows}</div>
@@ -417,16 +417,18 @@ export function MessageList({
         onScroll={handleScroll}
         onWheel={handleWheel}
         aria-live="polite"
-        className="flex min-h-0 flex-[1_1_0px] flex-col gap-3 overflow-y-auto overscroll-contain px-5 pb-4 pt-5"
+        className="flex min-h-0 flex-[1_1_0px] flex-col overflow-y-auto overscroll-contain px-5 pb-4 pt-5"
       >
-        {messages.length === 0 && !thinking && <EmptyHint agent={agent} />}
-        <SentProjectContext.Provider value={projectId}>
-          <SentOpenFileContext.Provider value={onOpenFile ?? null}>
-            {renderRows(messages, busy, agent, onRetry, onSubmitQuestionForm, onResendFailed, onFeedback)}
-          </SentOpenFileContext.Provider>
-        </SentProjectContext.Provider>
-        {thinking && !shellOwnsWait && <ThinkingHint />}
-        {reasoning && !shellOwnsWait && <ReasoningHint />}
+        <div className="mx-auto flex w-full max-w-[800px] flex-col gap-3">
+          {messages.length === 0 && !thinking && <EmptyHint agent={agent} />}
+          <SentProjectContext.Provider value={projectId}>
+            <SentOpenFileContext.Provider value={onOpenFile ?? null}>
+              {renderRows(messages, busy, agent, onRetry, onSubmitQuestionForm, onResendFailed, onFeedback)}
+            </SentOpenFileContext.Provider>
+          </SentProjectContext.Provider>
+          {thinking && !shellOwnsWait && <ThinkingHint />}
+          {reasoning && !shellOwnsWait && <ReasoningHint />}
+        </div>
       </div>
       <button
         type="button"
@@ -541,7 +543,7 @@ function CopyButton({
 }
 
 /**
- * 用户消息：右对齐气泡（深底白字，右下缺口），附件在上、随消息右对齐。
+ * 用户消息：靠右的气泡（深底白字，右下缺口），宽度最多占对话列的右侧三份；附件在上、随消息右对齐。
  * 正文超过 6 行时折叠，文末留「…」并在气泡下方给出「查看全部 / 收起」；
  * 悬停或键盘聚焦时在气泡下方显示发送时间与复制（触屏常驻）。
  */
@@ -597,10 +599,10 @@ function UserMessage({
     ) : null;
   return (
     <div
-      className="chat-msg-user mt-3 flex min-w-0 max-w-[min(88%,520px)] flex-col items-end self-end first:mt-0"
+      className="chat-msg-user mt-3 flex w-3/4 min-w-0 flex-col items-end self-end first:mt-0"
       data-testid="user-message"
     >
-      <div className="flex min-w-0 max-w-[min(100%,412px)] flex-col items-end gap-1">
+      <div className="flex w-full min-w-0 flex-col items-end gap-1">
         {attachments.length > 0 && (
           <SentAttachments projectId={projectId} attachments={attachments} onOpenFile={onOpenFile ?? undefined} />
         )}

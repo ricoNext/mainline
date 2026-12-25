@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <clipPath id="grok-tile">
+      <rect width="256" height="256" rx="56"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#grok-tile)">
+    <rect width="256" height="256" fill="#000"/>
+    <circle cx="108.6" cy="190.3" r="145.6" fill="#fff"/>
+    <rect x="83.6" y="123.75" width="80" height="36.7" rx="18.35" fill="#000" transform="rotate(54.7 123.6 142.1)"/>
+    <rect x="152.1" y="98.2" width="80" height="24.6" rx="12.3" fill="#000" transform="rotate(54.2 192.1 110.5)"/>
+  </g>
+</svg>

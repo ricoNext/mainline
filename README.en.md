@@ -9,7 +9,7 @@
 
 **One sentence in. A deliverable HTML prototype out.**
 
-> **Mainline** is an open-source, **local-first AI prototyping and design workbench** for macOS. Describe a product, landing page, or mobile app in natural language, and Mainline drives your locally installed AI coding agent (**Claude Code** or **CodeBuddy Code**) to build high-fidelity, editable **HTML prototypes**, landing pages, and app mockups that you can preview live, iterate on in chat, and export.
+> **Mainline** is an open-source, **local-first AI prototyping and design workbench** for macOS. Describe a product, landing page, or mobile app in natural language, and Mainline drives your locally installed AI coding agent (**Claude Code**, **CodeBuddy Code**, **Codex CLI**, or **Grok Build**) to build high-fidelity, editable **HTML prototypes**, landing pages, and app mockups that you can preview live, iterate on in chat, and export.
 >
 > No coding, no cloud, no lock-in, no extra fees — just your existing AI CLI and a conversation.
 
@@ -46,12 +46,12 @@ Bind a local working directory to each project so the agent can read your existi
 ### Local-first and private
 
 - Projects, chats, and messages are stored in a local **SQLite** database — no cloud service required.
-- Reuses your installed **Claude Code / CodeBuddy Code** CLI, account, and subscription — no middleman fees.
+- Reuses your installed **Claude Code / CodeBuddy Code / Codex CLI / Grok Build** CLI, account, and subscription — no middleman fees.
 - Generated prototypes are plain static HTML — export to **HTML / PNG / PDF** and share with anyone.
 
 ### Model and reasoning control
 
-- Switch between **Claude Code** and **CodeBuddy Code** channels.
+- Switch between **Claude Code**, **CodeBuddy Code**, **Codex CLI**, and **Grok Build** channels.
 - Models and reasoning effort (low → max) are read from your local CLI; choose "default" to inherit CLI config.
 - Set **global custom instructions** so every generation follows your brand or writing guidelines.
 
@@ -93,7 +93,7 @@ Bind a local working directory to each project so the agent can read your existi
 ### Requirements
 
 - macOS (primary supported platform)
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or CodeBuddy Code CLI installed and logged in (`claude` / `codebuddy` or alias `cbc` available in `PATH`)
+- [Claude Code](https://docs.anthropic.com/en/docs/claude-code), CodeBuddy Code, Codex CLI, or Grok Build installed and logged in (`claude` / `codebuddy` or alias `cbc` / `codex` / `grok` available in `PATH`)
 
 ### Install
 
@@ -111,7 +111,7 @@ pnpm tauri build   # build installer
 
 ### Three steps
 
-1. **Pick a channel**: choose Claude Code or CodeBuddy Code in Settings, and a default model / reasoning effort.
+1. **Pick a channel**: choose Claude Code, CodeBuddy Code, Codex CLI, or Grok Build in Settings, and a default model / reasoning effort.
 2. **Describe your idea**: type what you want, turn on the Prototype toggle, press Enter.
 3. **Preview and iterate**: watch the live canvas, export when happy, or keep chatting to refine.
 
@@ -121,7 +121,7 @@ pnpm tauri build   # build installer
 
 ### What is Mainline?
 
-Mainline is an **AI prototyping tool and design workbench** for macOS that turns natural-language prompts into deliverable **HTML prototypes**, landing pages, and mobile app mockups using your local Claude Code or CodeBuddy Code CLI.
+Mainline is an **AI prototyping tool and design workbench** for macOS that turns natural-language prompts into deliverable **HTML prototypes**, landing pages, and mobile app mockups using your local Claude Code, CodeBuddy Code, Codex CLI, or Grok Build.
 
 ### How is it different from using Claude Code in a terminal?
 
@@ -129,7 +129,7 @@ Mainline wraps the generation flow in a visual desktop workspace: live preview c
 
 ### Is it free? Do I need an account or cloud service?
 
-Mainline is licensed under GPL-3.0 and has no account system, cloud dependency, or extra fees. Data lives in local SQLite. You only need a working Claude Code or CodeBuddy Code CLI and its account. If you redistribute Mainline or a modified version, you must provide the corresponding source under GPL-3.0.
+Mainline is licensed under GPL-3.0 and has no account system, cloud dependency, or extra fees. Data lives in local SQLite. You only need a working Claude Code, CodeBuddy Code, Codex CLI, or Grok Build and its account. If you redistribute Mainline or a modified version, you must provide the corresponding source under GPL-3.0.
 
 ### What can it generate?
 
@@ -147,7 +147,7 @@ No. Mainline is a local-first desktop app. Projects, chats, and generated protot
 - **Frontend**: React 19 + TypeScript + Vite + Tailwind CSS 4
 - **Content rendering**: react-markdown + remark-gfm + Shiki
 - **Local storage**: SQLite (rusqlite, bundled)
-- **AI engine**: invokes local Claude Code / CodeBuddy Code CLI with streaming events
+- **AI engine**: invokes local Claude Code / CodeBuddy Code / Codex CLI / Grok Build with streaming events
 
 ## Project structure
 
@@ -169,7 +169,7 @@ scripts/                   Release scripts
 
 ## Keywords
 
-AI prototyping tool, AI prototype generator, AI design workbench, AI design tool, prompt to HTML, text to UI, AI landing page generator, AI UI generator, natural language UI builder, local-first AI design tool, Claude Code GUI, Claude Code desktop app, CodeBuddy Code, interactive prototype, high-fidelity mockup, vibe coding, Tauri 2, React 19, macOS desktop app.
+AI prototyping tool, AI prototype generator, AI design workbench, AI design tool, prompt to HTML, text to UI, AI landing page generator, AI UI generator, natural language UI builder, local-first AI design tool, Claude Code GUI, Claude Code desktop app, CodeBuddy Code, Codex CLI, Grok Build, interactive prototype, high-fidelity mockup, vibe coding, Tauri 2, React 19, macOS desktop app.
 
 ## Changelog
 

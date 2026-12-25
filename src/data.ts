@@ -83,6 +83,8 @@ export const PALETTE_SWATCHES: { key: PaletteKey; label: string; color: string }
 export const AGENT_CHANNELS: { key: AgentChannel; label: string; cli: string }[] = [
   { key: "claude", label: "Claude Code", cli: "claude" },
   { key: "codebuddy", label: "CodeBuddy Code", cli: "codebuddy" },
+  { key: "codex", label: "Codex CLI", cli: "codex" },
+  { key: "grok-build", label: "Grok Build", cli: "grok" },
 ];
 
 /** 模型 / 推理强度的「不指定」哨兵值，与 daemon 的 DEFAULT_ID 一致 */
@@ -109,6 +111,8 @@ export const DEFAULT_PREFS: Prefs = {
   agentSelections: {
     claude: DEFAULT_SELECTION,
     codebuddy: DEFAULT_SELECTION,
+    codex: DEFAULT_SELECTION,
+    "grok-build": DEFAULT_SELECTION,
   },
   customInstructions: "",
   profile: DEFAULT_PROFILE,

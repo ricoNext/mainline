@@ -147,7 +147,7 @@ where
 
     let mut child = cmd.spawn().map_err(|err| {
         format!(
-            "启动 `{bin}` 失败：{err}。已搜索当前 PATH 及常见用户工具链目录（~/.local/bin、Vite+、Homebrew、npm/pnpm、nvm/fnm/mise 等）。请确认已安装并登录对应 agent CLI（Claude Code / CodeBuddy），或设置环境变量 CLAUDE_BIN / CODEBUDDY_BIN 指向可执行文件绝对路径"
+            "启动 `{bin}` 失败：{err}。已搜索当前 PATH 及常见用户工具链目录（~/.local/bin、Vite+、Homebrew、npm/pnpm、nvm/fnm/mise 等）。请确认已安装并登录对应 agent CLI（Claude Code / CodeBuddy / Codex / Grok Build），或设置环境变量 CLAUDE_BIN / CODEBUDDY_BIN / CODEX_BIN / GROK_BIN 指向可执行文件绝对路径"
         )
     })?;
     let pid = child.id();
@@ -409,7 +409,7 @@ where
 
 /// 杀掉子进程所在的进程组。启动时已 `process_group(0)`，所以 pid 就是进程组 ID。
 #[cfg(unix)]
-fn kill_process_group(pid: Option<u32>) {
+pub(super) fn kill_process_group(pid: Option<u32>) {
     if let Some(pid) = pid {
         // SAFETY: kill(2) 只发送信号；负数 pid 表示进程组，组 ID 来自本模块自己启动的子进程
         unsafe {
@@ -419,10 +419,10 @@ fn kill_process_group(pid: Option<u32>) {
 }
 
 #[cfg(not(unix))]
-fn kill_process_group(_pid: Option<u32>) {}
+pub(super) fn kill_process_group(_pid: Option<u32>) {}
 
 /// 单次工具输出最多保留的字符数，超出部分截断，避免大输出撑大事件流
-const MAX_TOOL_OUTPUT_CHARS: usize = 20_000;
+pub(super) const MAX_TOOL_OUTPUT_CHARS: usize = 20_000;
 
 /// 提取 `tool_result` 块的文本内容。`content` 可能是字符串，也可能是 `[{type:"text", text}]` 数组。
 fn tool_result_text(block: &Value) -> String {
@@ -438,7 +438,7 @@ fn tool_result_text(block: &Value) -> String {
     truncate_chars(&text, MAX_TOOL_OUTPUT_CHARS)
 }
 
-fn truncate_chars(text: &str, max: usize) -> String {
+pub(super) fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
@@ -446,9 +446,9 @@ fn truncate_chars(text: &str, max: usize) -> String {
     format!("{kept}\n… (输出过长，已截断)")
 }
 
-type Snapshot = HashMap<String, (u128, u64)>;
+pub(super) type Snapshot = HashMap<String, (u128, u64)>;
 
-fn snapshot(root: &Path) -> Snapshot {
+pub(super) fn snapshot(root: &Path) -> Snapshot {
     let mut out = HashMap::new();
     walk(root, root, 0, &mut out);
     out
@@ -487,7 +487,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Snapshot) {
     }
 }
 
-fn diff_artifacts(before: &Snapshot, after: &Snapshot) -> Vec<String> {
+pub(super) fn diff_artifacts(before: &Snapshot, after: &Snapshot) -> Vec<String> {
     let mut paths: Vec<String> = after
         .iter()
         .filter(|(path, meta)| before.get(*path).map(|b| b != *meta).unwrap_or(true))

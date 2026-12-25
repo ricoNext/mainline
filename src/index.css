@@ -792,11 +792,11 @@
   margin-bottom: 0;
 }
 
-/* 用户气泡：深底白字、右下缺口、6 行折叠与「查看全部」 */
+/* 用户气泡：深底白字、右下缺口、6 行折叠与「查看全部」。宽度随内容收缩，上限是右侧三份。 */
 .chat-user-bubble {
   position: relative;
   width: max-content;
-  max-width: min(100%, 380px);
+  max-width: 100%;
   white-space: pre-wrap;
   color: #fff;
   background: #121212;

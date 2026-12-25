@@ -49,12 +49,16 @@ export function SettingsDialog({ open, prefs, onChange, onClose, updater }: Sett
   // 只用于判断 prefs 是否真的发生了变化，避免打开弹窗时闪现「已保存」
   const initialPrefsRef = useRef(prefs);
 
-  // 两个渠道的目录只在弹窗打开时读取；关闭后保留已读取的结果
+  // 各渠道的目录只在弹窗打开时读取；关闭后保留已读取的结果
   const claudeCatalog = useAgentCatalog("claude", open);
   const codebuddyCatalog = useAgentCatalog("codebuddy", open);
+  const codexCatalog = useAgentCatalog("codex", open);
+  const grokCatalog = useAgentCatalog("grok-build", open);
   const catalogs: Record<AgentChannel, ReturnType<typeof useAgentCatalog>> = {
     claude: claudeCatalog,
     codebuddy: codebuddyCatalog,
+    codex: codexCatalog,
+    "grok-build": grokCatalog,
   };
 
   useEffect(() => {
@@ -91,6 +95,8 @@ export function SettingsDialog({ open, prefs, onChange, onClose, updater }: Sett
       agentSelections: {
         claude: { ...DEFAULT_PREFS.agentSelections.claude },
         codebuddy: { ...DEFAULT_PREFS.agentSelections.codebuddy },
+        codex: { ...DEFAULT_PREFS.agentSelections.codex },
+        "grok-build": { ...DEFAULT_PREFS.agentSelections["grok-build"] },
       },
       // 重置设置不丢弃本地用户身份，否则历史评论会失去作者归属
       profile: prefs.profile,
@@ -348,7 +354,7 @@ function ModelsSection({
       </SettingsCard>
 
       <SettingsCard title="默认渠道" hint="新对话默认使用的代码代理 CLI；对话输入区仍可临时切换渠道。">
-        <div className="grid grid-cols-2 gap-2 max-[640px]:grid-cols-1">
+        <div className="grid grid-cols-2 gap-2 max-[760px]:grid-cols-1">
           {AGENT_CHANNELS.map((channel) => {
             const info = catalogs[channel.key];
             const selected = prefs.agent === channel.key;

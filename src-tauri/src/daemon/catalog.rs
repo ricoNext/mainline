@@ -1,8 +1,10 @@
-//! 供应商目录：每个对话渠道（Claude Code / CodeBuddy Code）可选的模型与推理强度。
+//! 供应商目录：每个对话渠道（Claude Code / CodeBuddy Code / Codex CLI / Grok Build）可选的模型与推理强度。
 //!
 //! - 模型：CodeBuddy 的 `--help` 会列出 `Currently supported: (...)`，直接解析（随 CLI 版本更新）；
+//!   Codex 的 `debug models` 输出 JSON 目录（含每个模型的推理档位），直接解析；
 //!   Claude Code 没有列表命令，使用别名兜底。
-//! - 推理强度：从 `--help` 的 `--effort` 段落解析；解析失败时使用内置列表。
+//! - 推理强度：Claude / CodeBuddy 从 `--help` 的 `--effort` 段落解析；Codex 从模型目录的
+//!   `supported_reasoning_levels` 汇总；解析失败时使用内置列表。
 //! - 校验：`chat` 收到的 model / effort 必须在目录内，否则拒绝，避免任意值被当作 CLI 参数注入。
 //!
 //! 目录每次按需读取（约 1 秒），由前端按供应商缓存。
@@ -10,9 +12,10 @@
 use std::time::Duration;
 
 use serde::Serialize;
+use serde_json::Value;
 use tokio::process::Command;
 
-use super::{claude, codebuddy, executables};
+use super::{claude, codebuddy, codex, executables, grok};
 
 /// 与前端 `default` 哨兵一致：表示不传对应的 CLI 参数，交给 CLI 自己决定。
 pub const DEFAULT_ID: &str = "default";
@@ -21,6 +24,30 @@ pub const DEFAULT_ID: &str = "default";
 const CLAUDE_MODELS: &[(&str, &str)] = &[("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")];
 const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const CODEBUDDY_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+const CODEX_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// `codex debug models` 不可用（旧版 CLI）时的兜底模型列表
+const CODEX_FALLBACK_MODELS: &[&str] = &[
+    "gpt-5.5",
+    "gpt-5.4",
+    "gpt-5.4-mini",
+    "gpt-5.3-codex",
+    "gpt-5.1",
+    "gpt-5-codex",
+    "gpt-5",
+    "o3",
+    "o4-mini",
+];
+/// Codex 推理档位的展示顺序（目录里出现的其它值按原顺序排在后面）
+const CODEX_EFFORT_ORDER: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+const GROK_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// `grok models` 不可用（旧版 CLI）时的兜底模型列表
+const GROK_FALLBACK_MODELS: &[&str] = &[
+    "grok-build",
+    "grok-4.3",
+    "grok-4.20-reasoning",
+    "grok-4.20-non-reasoning",
+    "grok-4.20-multi-agent",
+];
 const HELP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -88,6 +115,104 @@ pub fn parse_effort_levels(help: &str) -> Option<Vec<String>> {
     parse_paren_list_after(help, "--effort <level>")
 }
 
+/// 解析 Codex `debug models` 输出的 JSON 目录：返回 (模型列表, 推理档位列表)。
+/// 跳过 `visibility: hidden` 的条目；模型 ID 取 `slug`（兼容 `id`），展示名取 `display_name`（兼容 `name`）。
+/// 推理档位汇总自每个模型的 `supported_reasoning_levels`（元素可以是字符串或 `{ effort }`），
+/// 并按 `CODEX_EFFORT_ORDER` 排序。解析不到任何模型时返回 None。
+pub fn parse_codex_catalog(json: &str) -> Option<(Vec<CatalogOption>, Vec<String>)> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    let entries = value
+        .get("models")
+        .and_then(Value::as_array)
+        .or_else(|| value.as_array())?;
+    let mut models: Vec<CatalogOption> = Vec::new();
+    let mut efforts: Vec<String> = Vec::new();
+    for entry in entries {
+        if entry.get("visibility").and_then(Value::as_str) == Some("hidden") {
+            continue;
+        }
+        let id = entry
+            .get("slug")
+            .and_then(Value::as_str)
+            .or_else(|| entry.get("id").and_then(Value::as_str))
+            .map(str::trim)
+            .unwrap_or("");
+        if id.is_empty() || models.iter().any(|m| m.id == id) {
+            continue;
+        }
+        let label = entry
+            .get("display_name")
+            .and_then(Value::as_str)
+            .or_else(|| entry.get("name").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        models.push(option(id, label));
+        if let Some(levels) = entry.get("supported_reasoning_levels").and_then(Value::as_array) {
+            for level in levels {
+                let effort = level
+                    .as_str()
+                    .or_else(|| level.get("effort").and_then(Value::as_str))
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !effort.is_empty() && !efforts.iter().any(|e| e == effort) {
+                    efforts.push(effort.to_string());
+                }
+            }
+        }
+    }
+    if models.is_empty() {
+        return None;
+    }
+    efforts.sort_by_key(|effort| {
+        CODEX_EFFORT_ORDER
+            .iter()
+            .position(|known| known == effort)
+            .unwrap_or(CODEX_EFFORT_ORDER.len())
+    });
+    Some((models, efforts))
+}
+
+/// 解析 `grok models` 输出中的模型列表：`Available models:` 段内以 `-` / `*` 开头的行，
+/// 去掉 `(default)` 后缀后取第一个空白分隔的 token（可能是 `grok-4.6` 或 `magpie/grok/grok-4.7`）。
+/// 没有该段标题时扫描全部 bullet 行；解析不到任何模型时返回 None。
+pub fn parse_grok_models(stdout: &str) -> Option<Vec<String>> {
+    let has_section = stdout
+        .lines()
+        .any(|line| line.trim().starts_with("Available models:"));
+    let mut in_section = !has_section;
+    let mut ids: Vec<String> = Vec::new();
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.starts_with("Available models:") {
+            in_section = true;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let Some(item) = line.strip_prefix("* ").or_else(|| line.strip_prefix("- ")) else {
+            continue;
+        };
+        let item = item.trim();
+        let item = item.strip_suffix("(default)").map(str::trim).unwrap_or(item);
+        let id = item.split_whitespace().next().unwrap_or("");
+        if id.is_empty() || id == DEFAULT_ID {
+            continue;
+        }
+        if !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '@'))
+        {
+            continue;
+        }
+        if !ids.iter().any(|existing| existing == id) {
+            ids.push(id.to_string());
+        }
+    }
+    if ids.is_empty() { None } else { Some(ids) }
+}
+
 fn with_default(ids: Vec<String>, default_label: &str, label_of: fn(&str) -> &str) -> Vec<CatalogOption> {
     let mut out = vec![default_option(default_label)];
     out.extend(ids.iter().map(|id| option(id, label_of(id))));
@@ -110,14 +235,22 @@ fn model_label(id: &str) -> &str {
     id
 }
 
-/// 读取某个 CLI 的 `--help`，超时或失败返回 None。
-async fn read_help(bin: &str) -> Option<String> {
+/// 读取某个 CLI 的命令输出（如 `--help` / `debug models`），超时或失败返回 None。
+async fn read_output(bin: &str, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(bin);
     executables::apply_child_env(&mut cmd, bin);
-    cmd.arg("--help").kill_on_drop(true);
+    cmd.args(args).kill_on_drop(true);
     let output = tokio::time::timeout(HELP_TIMEOUT, cmd.output()).await.ok()?.ok()?;
+    if !output.status.success() {
+        return None;
+    }
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     if text.trim().is_empty() { None } else { Some(text) }
+}
+
+/// 读取某个 CLI 的 `--help`，超时或失败返回 None。
+async fn read_help(bin: &str) -> Option<String> {
+    read_output(bin, &["--help"]).await
 }
 
 fn builtin_claude() -> AgentCatalog {
@@ -140,9 +273,72 @@ fn builtin_codebuddy() -> AgentCatalog {
     AgentCatalog { models: vec![default_option("默认（CLI 配置）")], efforts, live: false }
 }
 
+fn builtin_grok() -> AgentCatalog {
+    let mut models = vec![default_option("默认（CLI 配置）")];
+    models.extend(GROK_FALLBACK_MODELS.iter().map(|id| option(id, model_label(id))));
+    let efforts = with_default(
+        GROK_EFFORTS.iter().map(|s| s.to_string()).collect(),
+        "默认",
+        effort_label,
+    );
+    AgentCatalog { models, efforts, live: false }
+}
+
+fn builtin_codex() -> AgentCatalog {
+    let mut models = vec![default_option("默认（CLI 配置）")];
+    models.extend(CODEX_FALLBACK_MODELS.iter().map(|id| option(id, model_label(id))));
+    let efforts = with_default(
+        CODEX_EFFORTS.iter().map(|s| s.to_string()).collect(),
+        "默认",
+        effort_label,
+    );
+    AgentCatalog { models, efforts, live: false }
+}
+
 /// 加载某个渠道的目录：优先读取本机 CLI，失败则回退到内置列表。
 pub async fn load(agent_id: &str) -> AgentCatalog {
     match agent_id {
+        "codex" => {
+            let bin = codex::codex_bin();
+            let Some(json) = read_output(&bin, &["debug", "models"]).await else {
+                return builtin_codex();
+            };
+            match parse_codex_catalog(&json) {
+                Some((models, efforts)) => {
+                    let mut out_models = vec![default_option("默认（CLI 配置）")];
+                    out_models.extend(models);
+                    let effort_ids = if efforts.is_empty() {
+                        CODEX_EFFORTS.iter().map(|s| s.to_string()).collect()
+                    } else {
+                        efforts
+                    };
+                    AgentCatalog {
+                        models: out_models,
+                        efforts: with_default(effort_ids, "默认", effort_label),
+                        live: true,
+                    }
+                }
+                None => builtin_codex(),
+            }
+        }
+        "grok-build" => {
+            let bin = grok::grok_bin();
+            let Some(stdout) = read_output(&bin, &["models"]).await else {
+                return builtin_grok();
+            };
+            match parse_grok_models(&stdout) {
+                Some(ids) => AgentCatalog {
+                    models: with_default(ids, "默认（CLI 配置）", model_label),
+                    efforts: with_default(
+                        GROK_EFFORTS.iter().map(|s| s.to_string()).collect(),
+                        "默认",
+                        effort_label,
+                    ),
+                    live: true,
+                },
+                None => builtin_grok(),
+            }
+        }
         "codebuddy" => {
             let bin = codebuddy::codebuddy_bin();
             let Some(help) = read_help(&bin).await else { return builtin_codebuddy() };
@@ -198,8 +394,14 @@ pub async fn cli_args(
         if !catalog.efforts.iter().any(|o| o.id == effort) {
             return Err(format!("当前渠道不支持推理强度：{effort}"));
         }
-        args.push("--effort".to_string());
-        args.push(effort.to_string());
+        if agent_id == "codex" {
+            // Codex 没有 --effort 参数，推理强度是配置项
+            args.push("-c".to_string());
+            args.push(format!("model_reasoning_effort=\"{effort}\""));
+        } else {
+            args.push("--effort".to_string());
+            args.push(effort.to_string());
+        }
     }
     Ok(args)
 }
@@ -280,8 +482,46 @@ Usage: codebuddy [options]
     }
 
     #[test]
+    fn parses_codex_catalog_and_efforts() {
+        let json = r#"{"models":[
+            {"slug":"gpt-5.5","display_name":"GPT-5.5","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"max"}]},
+            {"slug":"hidden-one","display_name":"Hidden","visibility":"hidden","supported_reasoning_levels":[{"effort":"minimal"}]},
+            {"slug":"gpt-5.4","name":"GPT-5.4","visibility":"list","supported_reasoning_levels":["medium","low"]}
+        ]}"#;
+        let (models, efforts) = parse_codex_catalog(json).unwrap();
+        assert_eq!(
+            models.iter().map(|m| (m.id.as_str(), m.label.as_str())).collect::<Vec<_>>(),
+            vec![("gpt-5.5", "GPT-5.5"), ("gpt-5.4", "GPT-5.4")]
+        );
+        // 汇总并去重、按固定顺序排序
+        assert_eq!(efforts, vec!["low", "medium", "high", "max"]);
+    }
+
+    #[test]
+    fn rejects_empty_codex_catalog() {
+        assert!(parse_codex_catalog("not json").is_none());
+        assert!(parse_codex_catalog("{\"models\":[]}").is_none());
+    }
+
+    #[tokio::test]
+    async fn codex_effort_uses_config_override() {
+        let args = cli_args("codex", Some("default"), Some("high")).await.unwrap();
+        assert_eq!(args, vec!["-c".to_string(), "model_reasoning_effort=\"high\"".to_string()]);
+    }
+
+    #[test]
+    fn parses_grok_models_from_cli_output() {
+        let stdout = "Model 'grok-4.6' is using its own API key.\n\nDefault model: magpie/grok/grok-4.7\n\nAvailable models:\n  - grok-4.6\n  - magpie/auto/glm-5.4\n  * magpie/grok/grok-4.7 (default)\n  - grok-4.6\n";
+        assert_eq!(
+            parse_grok_models(stdout).unwrap(),
+            vec!["grok-4.6", "magpie/auto/glm-5.4", "magpie/grok/grok-4.7"]
+        );
+        assert!(parse_grok_models("no models here").is_none());
+    }
+
+    #[test]
     fn builtin_catalogs_start_with_default() {
-        for c in [builtin_claude(), builtin_codebuddy()] {
+        for c in [builtin_claude(), builtin_codebuddy(), builtin_codex(), builtin_grok()] {
             assert_eq!(c.models[0].id, DEFAULT_ID);
             assert_eq!(c.efforts[0].id, DEFAULT_ID);
             assert!(!c.live);
