@@ -10,6 +10,7 @@ import {
   type AgentDetectionControl,
 } from "../../../hooks/useAgentDetection";
 import type { AppUpdater } from "../../../hooks/useUpdater";
+import type { CloudAuthControl } from "../../../hooks/useAuth";
 import { Icon, type IconName } from "../../../icons";
 import {
   FAILURE_SOUNDS,
@@ -27,12 +28,14 @@ import type {
   Prefs,
   SoundId,
 } from "../../../types";
+import { AccountSection } from "./AccountSection";
 import { LogsSection } from "./LogsSection";
 import { SettingsCard } from "./SettingsCard";
 
-type SectionId = "general" | "models" | "instructions" | "logs" | "about";
+export type SectionId = "account" | "general" | "models" | "instructions" | "logs" | "about";
 
 const SECTIONS: { id: SectionId; label: string; hint: string; icon: IconName }[] = [
+  { id: "account", label: "账号", hint: "云账号登录与退出", icon: "user" },
   { id: "general", label: "通用", hint: "配色与默认导出", icon: "settings" },
   { id: "models", label: "模型与提供商", hint: "本机 CLI / 模型与推理强度", icon: "sliders" },
   { id: "instructions", label: "指令与规则", hint: "全局自定义指令", icon: "pen" },
@@ -50,6 +53,10 @@ interface SettingsDialogProps {
   updater: AppUpdater;
   /** 本机 CLI 探测状态（可用渠道 / 可安装折叠区 / 重新扫描） */
   agentDetection: AgentDetectionControl;
+  /** 云账号登录状态与操作 */
+  auth: CloudAuthControl;
+  /** 打开时定位到的分区（默认「通用」） */
+  initialSection?: SectionId;
 }
 
 const fieldCls = "flex flex-col gap-[5px]";
@@ -72,8 +79,17 @@ function catalogStatusLabel(status: CatalogStatus, catalog: AgentCatalog | null)
 }
 
 /** 设置弹窗：左侧分区导航 + 右侧内容区，更改自动保存 */
-export function SettingsDialog({ open, prefs, onChange, onClose, updater, agentDetection }: SettingsDialogProps) {
-  const [section, setSection] = useState<SectionId>("general");
+export function SettingsDialog({
+  open,
+  prefs,
+  onChange,
+  onClose,
+  updater,
+  agentDetection,
+  auth,
+  initialSection,
+}: SettingsDialogProps) {
+  const [section, setSection] = useState<SectionId>(initialSection ?? "general");
   const [savedFlash, setSavedFlash] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   // 只用于判断 prefs 是否真的发生了变化，避免打开弹窗时闪现「已保存」
@@ -117,7 +133,8 @@ export function SettingsDialog({ open, prefs, onChange, onClose, updater, agentD
   useEffect(() => {
     if (!open) return;
     setConfirmReset(false);
-  }, [open]);
+    if (initialSection) setSection(initialSection);
+  }, [open, initialSection]);
 
   useEffect(() => {
     if (initialPrefsRef.current === prefs) return;
@@ -224,6 +241,7 @@ export function SettingsDialog({ open, prefs, onChange, onClose, updater, agentD
           </nav>
 
           <div className="min-w-0 flex-1 overflow-y-auto p-5">
+            {section === "account" ? <AccountSection auth={auth} /> : null}
             {section === "general" ? <GeneralSection prefs={prefs} onChange={update} /> : null}
             {section === "models" ? (
               <ModelsSection

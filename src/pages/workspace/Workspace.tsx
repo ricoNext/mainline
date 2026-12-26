@@ -21,6 +21,7 @@ import { playCompletionSound } from "../../sound";
 import type { AgentControl } from "../../components/AgentPicker";
 import { useAgentCatalog, resolveSelection } from "../../hooks/useAgentCatalog";
 import { availableAgentsOf, useAgentDetection } from "../../hooks/useAgentDetection";
+import { useAuth } from "../../hooks/useAuth";
 import { useChat } from "../../hooks/useChat";
 import { COLUMN_LIMITS, defaultSidebarWidth, useColumnWidths } from "../../hooks/useColumnWidths";
 import { usePreferences } from "../../hooks/usePreferences";
@@ -74,6 +75,7 @@ export function Workspace() {
   const projects = useProjects({ onError: () => toast.show("项目保存失败，请检查本地数据库") });
   const { prefs, savePrefs } = usePreferences();
   const updater = useUpdater();
+  const auth = useAuth();
 
   // 本地用户修改昵称 / 头像后，把历史评论里的作者快照同步成新资料
   const profile = prefs.profile;
@@ -818,6 +820,7 @@ export function Workspace() {
                     onChange={savePrefs}
                     updater={updater}
                     agentDetection={agentDetection}
+                    auth={auth}
                   />
                 }
               />

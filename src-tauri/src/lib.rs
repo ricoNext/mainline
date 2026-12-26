@@ -1,5 +1,6 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 mod app_icon;
+mod auth;
 mod daemon;
 mod design_systems;
 mod linked_dirs;
@@ -30,6 +31,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
+            auth::auth_status,
+            auth::auth_start_login,
+            auth::auth_poll_login,
+            auth::auth_logout,
             webview_capture::capture_webview,
             daemon::health,
             runtime_logs::log_frontend,
