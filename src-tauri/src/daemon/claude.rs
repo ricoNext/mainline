@@ -136,6 +136,7 @@ where
     // 所在目录、shebang 解释器目录（如 `#!/usr/bin/env node` 的 node）
     // 以及常见用户工具链目录，避免「找到了脚本却找不到解释器」。
     super::executables::apply_child_env(&mut cmd, bin);
+    super::browser_sessions::apply_env(&mut cmd, cwd);
     cmd.args(build_args(session, extra_args, system_prompt))
         .current_dir(cwd)
         .stdin(Stdio::piped())

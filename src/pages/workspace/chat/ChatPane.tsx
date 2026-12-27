@@ -88,6 +88,9 @@ interface ChatPaneProps {
   /** 发送模式（普通对话 / 原型），欢迎区与输入区共用 */
   chatMode: ChatMode;
   onChatModeChange: (mode: ChatMode) => void;
+  /** 是否选中网站复刻（欢迎区模式选择） */
+  webClone: boolean;
+  onWebCloneChange: (selected: boolean) => void;
   /** 文件查看器当前打开的文件（C-40）：自动作为下一条消息的上下文附件 */
   activeFileContext?: ChatAttachment | null;
   /** 点击已发送附件卡打开项目文件（C-37） */
@@ -122,6 +125,8 @@ export function ChatPane({
   workingDir,
   chatMode,
   onChatModeChange,
+  webClone,
+  onWebCloneChange,
   activeFileContext = null,
   onOpenFile,
   onResendFailed,
@@ -173,6 +178,8 @@ export function ChatPane({
             notify={notify}
             chatMode={chatMode}
             onChatModeChange={onChatModeChange}
+            webClone={webClone}
+            onWebCloneChange={onWebCloneChange}
             activeFileContext={activeFileContext}
           />
         ) : (

@@ -175,6 +175,7 @@ where
     let mut cmd = Command::new(bin);
     // 与 claude/codebuddy 共用同一套子进程 PATH 修复（GUI 启动时 PATH 缺失）
     executables::apply_child_env(&mut cmd, bin);
+    super::browser_sessions::apply_env(&mut cmd, cwd);
     cmd.args(&args.cli_args)
         .current_dir(cwd)
         .stdin(Stdio::piped())

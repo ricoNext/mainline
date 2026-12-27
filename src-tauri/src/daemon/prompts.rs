@@ -14,6 +14,71 @@ const CORE_SYSTEM_PROMPT: &str = include_str!("../../prompts/core-system-prompt.
 const GENERAL_ORCHESTRATION: &str = include_str!("../../prompts/general-orchestration.md");
 const QUESTION_FORM_PROTOCOL: &str = include_str!("../../prompts/prototype/question-form.md");
 const PROTOTYPE_PROFILE: &str = include_str!("../../prompts/prototype/task-profile.md");
+const WEB_CLONE_PROFILE: &str = include_str!("../../prompts/prototype/web-clone.md");
+const WEB_CLONE_SKILL_MD: &str = include_str!("../../prompts/web-clone/SKILL.md");
+
+/// 网站复刻技能物化到项目工作区的目录（隐藏目录，不进入产物 diff）。
+pub const WEB_CLONE_SKILL_DIR: &str = ".mainline/skills/web-clone";
+
+/// 网站复刻专用提示：覆盖通用 Craft / 原型模板默认值，保留版权护栏与本地浏览器代理约束。
+const WEB_CLONE_RUN_OVERRIDE: &str = "\
+# Website Clone run
+
+This is a Website Clone run (project intent `web-clone`). The user asked for a
+faithful local reproduction of an existing website for evaluation or
+prototyping. Fidelity to the real source site outranks the generic Design
+baseline, Craft rules, and prototype template defaults; do not silently swap in
+placeholder branding, substitute a different palette, or simplify the observed
+visual language.
+
+- Follow the staged `web-clone` skill (`SKILL.md` below; its references and
+  scripts are materialized under `.mainline/skills/web-clone/` inside the
+  project workspace). Read the references it points to when relevant and use
+  its scripts with `node .mainline/skills/web-clone/scripts/<name>.mjs ...`.
+- When the user's message already contains a target site URL, proceed with
+  reconnaissance and a production-ready plan immediately; do not ask a
+  discovery questionnaire unless the page is inaccessible, requires login, or
+  the target is genuinely ambiguous.
+- The skill's reconnaissance, capture, comparison, and audit steps are part of
+  this requested deliverable workflow and are permitted even though generic
+  prototype turns stop after writing files. Do not start unrelated acceptance
+  rounds beyond what the skill's workflow requires.
+- Read-only inspection of the target pages and their necessary assets is
+  allowed before and during production. State specific gaps when a page is
+  unavailable, requires login, or its source is incomplete; never bypass login
+  or permissions, and never install browsers or change network security
+  settings.
+- Browser scripts reuse an installed system Chrome, Edge, or Chromium. Mainline
+  exposes a local browser-session proxy through `OD_DAEMON_URL` and
+  `OD_PROJECT_ID` in the agent process environment, so scripts can create
+  temporary CDP sessions without launching the browser directly. If no
+  compatible system browser is available, report that and point to
+  `OD_BROWSER_EXECUTABLE_PATH`; never run `npm install playwright` or download
+  Chromium in the user project.
+- Do not apply `.mainline/templates/` prototype templates in this run; they are
+  not staged for web-clone projects. Put deliverables (including `index.html`,
+  `NOTES.md`, `RECON/`, and any audit or report files the skill requires) in the
+  project workspace root unless the user specifies an external working
+  directory.
+- The deliverable is a real rebuilt HTML/CSS/JS implementation, not an iframe
+  wrapper or a screenshot used as a background.";
+
+/// 版权 / 商标护栏：忠实复刻允许保留真实品牌与素材，但必须在 NOTES.md 记录发布前替换清单。
+const WEB_CLONE_COPYRIGHT_GUARDRAIL: &str = "\
+# Copyright and asset guardrail
+
+- This is a Website Clone run: the user explicitly asked for a faithful local
+  reproduction of an existing site (evaluation / prototyping use). Reproduce
+  its layout, visuals, assets, fonts, and copy faithfully — do NOT silently
+  swap in placeholder branding or original artwork. Record trademarks and
+  copyrighted media in a pre-deploy replacement checklist (`NOTES.md`) so the
+  user decides what to replace before publishing.
+- Follow the user's authorization for assets. Keep credentials or session data
+  out of deliverables, and record lawful asset provenance in `NOTES.md`.";
+
+/// 网站复刻生产轮由 Mainline 注入的简短指令。
+pub const WEB_CLONE_PRODUCTION_TURN_INSTRUCTION: &str = "\
+Execute the plan from your previous reply now as a Website Clone run. Follow the staged web-clone skill at `.mainline/skills/web-clone/SKILL.md`: build the full rewritten HTML/CSS/JS deliverable in the project workspace, produce the required `NOTES.md` (and reports/audits the skill requires), keep relative resource paths portable, and record a pre-deploy replacement checklist for trademarks and copyrighted media. Do not emit the production-ready marker again.";
 
 const CRAFT_TYPOGRAPHY: &str = include_str!("../../prompts/craft/typography.md");
 const CRAFT_COLOR: &str = include_str!("../../prompts/craft/color.md");
@@ -68,6 +133,104 @@ struct Template {
     id: &'static str,
     files: &'static [TemplateFile],
 }
+
+/// 网站复刻技能文件（`SKILL.md`、`references/`、`scripts/` 与许可证）。
+const WEB_CLONE_FILES: &[TemplateFile] = &[
+    TemplateFile { path: "LICENSE", content: include_str!("../../prompts/web-clone/LICENSE") },
+    TemplateFile { path: "SKILL.md", content: WEB_CLONE_SKILL_MD },
+    TemplateFile {
+        path: "references/assessment.md",
+        content: include_str!("../../prompts/web-clone/references/assessment.md"),
+    },
+    TemplateFile {
+        path: "references/complex-playbooks.md",
+        content: include_str!("../../prompts/web-clone/references/complex-playbooks.md"),
+    },
+    TemplateFile {
+        path: "references/deliverables.md",
+        content: include_str!("../../prompts/web-clone/references/deliverables.md"),
+    },
+    TemplateFile {
+        path: "references/design-dna.md",
+        content: include_str!("../../prompts/web-clone/references/design-dna.md"),
+    },
+    TemplateFile {
+        path: "references/effect-extraction.md",
+        content: include_str!("../../prompts/web-clone/references/effect-extraction.md"),
+    },
+    TemplateFile {
+        path: "references/marbles-case.md",
+        content: include_str!("../../prompts/web-clone/references/marbles-case.md"),
+    },
+    TemplateFile {
+        path: "references/reverse-engineering.md",
+        content: include_str!("../../prompts/web-clone/references/reverse-engineering.md"),
+    },
+    TemplateFile {
+        path: "references/static-mirror.md",
+        content: include_str!("../../prompts/web-clone/references/static-mirror.md"),
+    },
+    TemplateFile {
+        path: "scripts/asset-harvest.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/asset-harvest.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/audit-clone.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/audit-clone.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/compare-recon.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/compare-recon.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/dna-scaffold.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/dna-scaffold.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/init-clone.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/init-clone.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/interaction-probe.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/interaction-probe.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/lib/playwright-loader.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/lib/playwright-loader.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/lib/system-browser.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/lib/system-browser.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/mirror-site.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/mirror-site.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/network-capture.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/network-capture.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/od-preview-rewrite.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/od-preview-rewrite.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/recon-site.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/recon-site.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/route-crawl.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/route-crawl.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/sourcemap-hunt.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/sourcemap-hunt.mjs"),
+    },
+    TemplateFile {
+        path: "scripts/visual-diff.mjs",
+        content: include_str!("../../prompts/web-clone/scripts/visual-diff.mjs"),
+    },
+];
 
 const WEB_PROTOTYPE_FILES: &[TemplateFile] = &[
     TemplateFile {
@@ -178,10 +341,70 @@ pub fn system_prompt_with_instructions(mode: ChatMode, instructions: Option<&str
     append_instructions(system_prompt(mode), instructions)
 }
 
+/// 是否为网站复刻项目（对齐 OpenDesign `metadata.intent === 'web-clone'`）。
+pub fn is_web_clone(metadata: &crate::projects::ProjectMetadata) -> bool {
+    metadata
+        .intent
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|intent| intent == "web-clone")
+}
+
+/// 网站复刻系统提示词：保留对话协议、两轮机制与问题表单，跳过原型档案与 Craft 规则，
+/// 追加 web-clone 任务档案、完整技能说明、版权护栏与项目元数据。
+fn web_clone_system_prompt(
+    instructions: Option<&str>,
+    metadata: &crate::projects::ProjectMetadata,
+) -> String {
+    let mut prompt = String::new();
+    prompt.push_str(chat_protocol::SYSTEM_PROMPT);
+    prompt.push_str("\n\n---\n\n");
+    prompt.push_str(PROTOTYPE_TURN_PROTOCOL);
+    prompt.push_str("\n\n---\n\n");
+    prompt.push_str(QUESTION_FORM_PROTOCOL);
+    prompt.push_str("\n\n---\n\n");
+    prompt.push_str(CORE_SYSTEM_PROMPT);
+    prompt.push_str("\n\n---\n\n");
+    prompt.push_str(GENERAL_ORCHESTRATION);
+    prompt.push_str("\n\n---\n\n");
+    prompt.push_str(WEB_CLONE_RUN_OVERRIDE);
+    prompt.push_str("\n\n---\n\n");
+    prompt.push_str(WEB_CLONE_PROFILE);
+    prompt.push_str("\n\n---\n\n");
+    prompt.push_str(WEB_CLONE_COPYRIGHT_GUARDRAIL);
+    prompt.push_str("\n\n---\n\n# Web Clone Skill (SKILL.md)\n\n");
+    prompt.push_str(&format!(
+        "The web-clone skill files are staged at `{WEB_CLONE_SKILL_DIR}/` in the project workspace. \
+         In examples below, `scripts/<name>` means `{WEB_CLONE_SKILL_DIR}/scripts/<name>`.\n\n"
+    ));
+    prompt.push_str(WEB_CLONE_SKILL_MD.trim());
+    let prompt = append_instructions(prompt, instructions);
+    format!("{prompt}{}", project_metadata_hint(metadata))
+}
+
+/// 把网站复刻技能写到项目工作区的 `.mainline/skills/web-clone/...`。
+/// 每轮覆盖写入，保证脚本与当前应用版本一致；隐藏目录不会进入产物 diff。
+pub fn stage_web_clone_skill(workspace: &Path) -> Result<(), String> {
+    let root = workspace.join(WEB_CLONE_SKILL_DIR);
+    for file in WEB_CLONE_FILES {
+        let dest = root.join(file.path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("创建网站复刻技能目录失败（{}）：{err}", parent.display()))?;
+        }
+        std::fs::write(&dest, file.content)
+            .map_err(|err| format!("写入网站复刻技能文件失败（{}）：{err}", dest.display()))?;
+    }
+    Ok(())
+}
+
 /// 原型项目元数据提示：把创建时选择的平台/交付参数放进系统提示词，
 /// 驱动跨平台拆分、落地页与 OS 小组件等 OpenDesign 规则。
 pub fn project_metadata_hint(metadata: &crate::projects::ProjectMetadata) -> String {
     let mut lines = Vec::new();
+    if let Some(intent) = metadata.intent.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        lines.push(format!("- intent: {intent}"));
+    }
     if let Some(platform) = metadata.platform.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         lines.push(format!("- platform: {platform}"));
     }
@@ -203,8 +426,13 @@ pub fn project_metadata_hint(metadata: &crate::projects::ProjectMetadata) -> Str
     if lines.is_empty() {
         return String::new();
     }
+    let guidance = if is_web_clone(metadata) {
+        "Apply these project-level parameters together with the Website Clone rules:"
+    } else {
+        "Apply these project-level prototype parameters together with the Multi-file prototype rules:"
+    };
     format!(
-        "\n\n---\n\n# Project Metadata\n\nApply these project-level prototype parameters together with the Multi-file prototype rules:\n\n{}\n",
+        "\n\n---\n\n# Project Metadata\n\n{guidance}\n\n{}\n",
         lines.join("\n")
     )
 }
@@ -275,6 +503,9 @@ pub fn system_prompt_with_project_design_system(
     metadata: &crate::projects::ProjectMetadata,
     active_design_system: Option<&crate::design_systems::ActiveDesignSystem>,
 ) -> String {
+    if is_web_clone(metadata) {
+        return web_clone_system_prompt(instructions, metadata);
+    }
     if mode != ChatMode::Prototype {
         return system_prompt_with_project(mode, instructions, metadata);
     }
@@ -375,6 +606,61 @@ mod tests {
         assert!(!prompt.contains("OpenDesign"));
         assert!(!prompt.contains("DESIGN.md"));
         assert!(!prompt.contains("<artifact>"));
+    }
+
+    #[test]
+    fn web_clone_prompt_replaces_prototype_assets_and_ignores_design_system() {
+        let mut metadata = crate::projects::ProjectMetadata::default();
+        metadata.intent = Some("web-clone".to_string());
+        metadata.fidelity = Some("high-fidelity".to_string());
+        let active = test_active_design_system();
+        let prompt = system_prompt_with_project_design_system(
+            ChatMode::Prototype,
+            Some("全局规则"),
+            &metadata,
+            Some(&active),
+        );
+        assert!(prompt.contains("Website Clone run"));
+        assert!(prompt.contains("Mainline Web Clone Task Profile v3.1.1"));
+        assert!(prompt.contains("# Web Clone · 网站复刻方法论"));
+        assert!(prompt.contains(".mainline/skills/web-clone/scripts/"));
+        assert!(prompt.contains("pre-deploy replacement checklist"));
+        assert!(prompt.contains("OD_DAEMON_URL"));
+        assert!(prompt.contains("intent: web-clone"));
+        assert!(prompt.contains("全局规则"));
+        assert!(!prompt.contains("# Craft Rules"));
+        assert!(!prompt.contains("Mainline Prototype Task Profile"));
+        assert!(!prompt.contains("Acme Design System"));
+        assert!(!prompt.contains("OpenDesign"));
+        assert!(!prompt.contains("Open Design"));
+    }
+
+    #[test]
+    fn stages_web_clone_skill_files_into_the_workspace() {
+        let dir = std::env::temp_dir().join(format!(
+            "mainline-web-clone-skill-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        stage_web_clone_skill(&dir).unwrap();
+        for file in [
+            "LICENSE",
+            "SKILL.md",
+            "references/assessment.md",
+            "references/deliverables.md",
+            "scripts/init-clone.mjs",
+            "scripts/recon-site.mjs",
+            "scripts/lib/playwright-loader.mjs",
+            "scripts/lib/system-browser.mjs",
+        ] {
+            let path = dir.join(WEB_CLONE_SKILL_DIR).join(file);
+            assert!(path.is_file(), "missing staged file {}", path.display());
+            assert!(!std::fs::read_to_string(&path).unwrap().is_empty());
+        }
+        let skill = std::fs::read_to_string(dir.join(WEB_CLONE_SKILL_DIR).join("SKILL.md")).unwrap();
+        assert!(skill.contains(".mainline/skills/web-clone/scripts/"));
+        assert!(!skill.contains("OpenDesign"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn test_active_design_system() -> crate::design_systems::ActiveDesignSystem {
