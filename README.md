@@ -17,6 +17,8 @@
 
 ---
 
+[友情连接 LinuxDo](https://linux.do)
+
 ## 为什么选择 Mainline？
 
 ### 对话即设计，一句话就能开工
