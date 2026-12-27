@@ -104,7 +104,11 @@ export function Workspace() {
     agentDetection.detections === null ||
     agentDetection.detections[prefs.agent]?.available === true;
   // 供应商控件：当前渠道的目录与选择（选择先对齐到目录，失效值回退为「默认」）
-  const { catalog, status: catalogStatus } = useAgentCatalog(prefs.agent, currentAgentAvailable);
+  const {
+    catalog,
+    status: catalogStatus,
+    reload: reloadCatalog,
+  } = useAgentCatalog(prefs.agent, currentAgentAvailable);
   const selection = resolveSelection(catalog, prefs.agentSelections[prefs.agent]);
 
   // 对齐 OpenDesign：探测完成后若保存的默认渠道不可用，自动切到首个可用渠道
@@ -129,12 +133,18 @@ export function Workspace() {
 
   // 发送模式：输入区的「原型」开关，欢迎区与对话区共用同一份状态；首页默认选中原型
   const [chatMode, setChatMode] = useState<ChatMode>("prototype");
+  // 网站复刻：欢迎区模式选择，创建项目时写入 metadata.intent；已有项目按 metadata 回显
+  const [webClone, setWebClone] = useState(false);
   // 切换项目时，发送模式对齐该项目的类型（原型项目默认原型模式，普通对话项目默认普通对话）；
   // 尚无项目（首页）时默认原型模式；同一项目内用户仍可手动切换，切换不会改动项目类型
   const activeProjectMode = projects.current?.mode;
+  const activeProjectIntent = projects.current?.metadata.intent;
   useEffect(() => {
     setChatMode(activeProjectMode ?? "prototype");
   }, [projects.activeId, activeProjectMode]);
+  useEffect(() => {
+    setWebClone(activeProjectIntent === "web-clone");
+  }, [projects.activeId, activeProjectIntent]);
 
   // 产物版本：每个项目在一轮结束且有文件新增或改动时递增，画布据此重新加载原型
   const [artifactRevisions, setArtifactRevisions] = useState<Record<string, number>>({});
@@ -257,7 +267,12 @@ export function Workspace() {
         item.text ||
         item.attachments.map((attachment) => attachment.name).join(" ") ||
         (item.commentAttachments ?? []).map((item) => item.label).join(" ");
-      const kind: ProjectKind = project.mode === "prototype" ? detectKind(basis) : "landing";
+      const kind: ProjectKind =
+        project.metadata.intent === "web-clone"
+          ? "landing"
+          : project.mode === "prototype"
+            ? detectKind(basis)
+            : "landing";
       const name = makeProjectName(basis, kind);
       await updateCommentStatuses(project.id, item.commentAttachments, "applying");
       const ok = await chat.send(item.text, {
@@ -346,6 +361,7 @@ export function Workspace() {
           [prefs.agent]: { ...selection, ...patch },
         },
       }),
+    reloadCatalog,
   };
   const promptRef = useRef<HTMLTextAreaElement>(null);
 
@@ -593,8 +609,14 @@ export function Workspace() {
       text ||
       attachments.map((item) => item.name).join(" ") ||
       commentAttachments.map((item) => item.label).join(" ");
-    // 普通对话项目不做原型类型识别，避免被归成移动端/幻灯片而误入原型预览
-    const kind: ProjectKind = current?.mode === "prototype" ? detectKind(basis) : "landing";
+    // 普通对话项目不做原型类型识别，避免被归成移动端/幻灯片而误入原型预览；
+    // 网站复刻固定为桌面落地页预览
+    const kind: ProjectKind =
+      current?.metadata.intent === "web-clone"
+        ? "landing"
+        : current?.mode === "prototype"
+          ? detectKind(basis)
+          : "landing";
     const name = makeProjectName(basis, kind);
     const ok = await chat.send(text, { attachments, commentAttachments });
     if (!ok) return false;
@@ -668,13 +690,24 @@ export function Workspace() {
   ): Promise<boolean> => {
     if (chat.busy) return false;
     const basis = text || attachmentNames.join(" ");
-    // 项目类型由首次发送时的发送模式决定：普通对话项目不做原型类型识别
-    const kind: ProjectKind = chatMode === "prototype" ? detectKind(basis) : "landing";
+    // 项目类型由首次发送时的发送模式决定：普通对话项目不做原型类型识别；
+    // 网站复刻项目沿用原型流程并写入 intent 元数据（桌面落地页预览）
+    const creatingWebClone = webClone;
+    const kind: ProjectKind = creatingWebClone
+      ? "landing"
+      : chatMode === "prototype"
+        ? detectKind(basis)
+        : "landing";
     const name = makeProjectName(basis, kind);
 
     let project;
     try {
-      project = await projects.createDraft(name, chatMode, pendingLinkedContexts, {});
+      project = await projects.createDraft(
+        name,
+        creatingWebClone ? "prototype" : chatMode,
+        pendingLinkedContexts,
+        creatingWebClone ? { intent: "web-clone", fidelity: "high-fidelity" } : {},
+      );
     } catch (err) {
       console.error("[projects] 新建项目失败：", err);
       toast.show("新建项目失败");
@@ -715,7 +748,12 @@ export function Workspace() {
     if (!id) return;
     const wasDraft = !!current?.draft;
     const basis = message.text || (message.attachments ?? []).map((item) => item.name).join(" ");
-    const kind: ProjectKind = current?.mode === "prototype" ? detectKind(basis) : "landing";
+    const kind: ProjectKind =
+      current?.metadata.intent === "web-clone"
+        ? "landing"
+        : current?.mode === "prototype"
+          ? detectKind(basis)
+          : "landing";
     const name = makeProjectName(basis, kind);
     const ok = await chat.resendFailed(message);
     if (!ok) return;
@@ -729,7 +767,12 @@ export function Workspace() {
     const user = [...chat.messages].reverse().find((m) => m.role === "user");
     if (!id || !user) return;
     const wasDraft = !!current?.draft;
-    const kind: ProjectKind = current?.mode === "prototype" ? detectKind(user.text) : "landing";
+    const kind: ProjectKind =
+      current?.metadata.intent === "web-clone"
+        ? "landing"
+        : current?.mode === "prototype"
+          ? detectKind(user.text)
+          : "landing";
     const name = makeProjectName(user.text, kind);
     const ok = await chat.retry();
     if (!ok) return;
@@ -865,6 +908,8 @@ export function Workspace() {
             workingDir={workingDir}
             chatMode={chatMode}
             onChatModeChange={setChatMode}
+            webClone={webClone}
+            onWebCloneChange={setWebClone}
             activeFileContext={current ? (activeFileContexts[current.id] ?? null) : null}
             onOpenFile={handleOpenFile}
             onResendFailed={handleResendFailed}

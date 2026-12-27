@@ -15,7 +15,7 @@ fn greet(name: &str) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
@@ -25,6 +25,7 @@ pub fn run() {
         .setup(|app| {
             storage::init(app)?;
             runtime_logs::init(app)?;
+            daemon::browser_sessions::init(app)?;
             app_icon::apply(app)?;
             Ok(())
         })
@@ -84,6 +85,14 @@ pub fn run() {
             design_systems::delete_design_system,
             design_systems::audit_design_system,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            use tauri::Manager;
+            if let Some(service) = app_handle.try_state::<daemon::browser_sessions::BrowserSessionService>() {
+                service.shutdown_active();
+            }
+        }
+    });
 }

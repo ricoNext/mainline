@@ -22,6 +22,54 @@ const homeIcoCls =
 /** 未发送的新项目文字草稿保存在本机：刷新或切换页面后仍在，发送成功后清除 */
 const NEW_PROJECT_DRAFT_KEY = "mainline.newProjectDraft";
 
+/** 网站复刻模式本地化预填文案（与 OpenDesign 对齐：以冒号结尾，由宿主自动写入/收回） */
+const WEB_CLONE_SEED = "想要复刻的网站链接：";
+const WEB_CLONE_URL_RE = /https?:\/\/\S+/i;
+
+/** 网站复刻示例站点（对应 OpenDesign 欢迎区站点示例卡片） */
+const WEB_CLONE_EXAMPLES = [
+  { domain: "stripe.com", url: "https://stripe.com" },
+  { domain: "linear.app", url: "https://linear.app" },
+  { domain: "vercel.com", url: "https://vercel.com" },
+  { domain: "tailwindcss.com", url: "https://tailwindcss.com" },
+];
+
+function WebCloneExampleCard({
+  domain,
+  url,
+  onPick,
+}: {
+  domain: string;
+  url: string;
+  onPick: (url: string) => void;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={() => onPick(url)}
+      title={domain}
+      className="flex min-w-0 items-center gap-2.5 rounded-xl border border-border-soft bg-white px-3 py-2.5 text-left transition-[border-color,background-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm active:bg-accent-soft"
+    >
+      <span className="inline-flex h-11 w-11 flex-none items-center justify-center overflow-hidden rounded-lg border border-border-soft bg-surface-warm text-base font-semibold text-fg2">
+        {imgFailed ? (
+          domain.charAt(0).toUpperCase()
+        ) : (
+          <img
+            src={`https://www.google.com/s2/favicons?sz=128&domain=${encodeURIComponent(domain)}`}
+            alt=""
+            width={28}
+            height={28}
+            className="h-7 w-7 rounded"
+            onError={() => setImgFailed(true)}
+          />
+        )}
+      </span>
+      <span className="min-w-0 truncate text-sm font-medium text-fg">{domain}</span>
+    </button>
+  );
+}
+
 function readDraft(): string {
   try {
     return window.localStorage.getItem(NEW_PROJECT_DRAFT_KEY) ?? "";
@@ -68,6 +116,9 @@ interface WelcomeHomeProps {
   /** 发送模式（普通对话 / 原型），与项目对话输入区共用 */
   chatMode: ChatMode;
   onChatModeChange: (mode: ChatMode) => void;
+  /** 是否选中网站复刻（与原型模式互斥，沿用原型的两轮流程与画布） */
+  webClone: boolean;
+  onWebCloneChange: (selected: boolean) => void;
   /** 文件查看器当前打开的文件（C-40）：自动作为下一条消息的上下文附件 */
   activeFileContext?: ChatAttachment | null;
 }
@@ -86,12 +137,31 @@ export function WelcomeHome({
   notify,
   chatMode,
   onChatModeChange,
+  webClone,
+  onWebCloneChange,
   activeFileContext = null,
 }: WelcomeHomeProps) {
   const isNewProject = projectId === null;
   const [value, setValue] = useState(() => (isNewProject ? readDraft() : ""));
   const [sending, setSending] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // 网站复刻：选中且输入为空时写入本地化 scaffold；切走时若用户未修改则自动收回
+  const webCloneScaffoldRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (webClone) {
+      setValue((prev) => {
+        if (prev.trim().length > 0) return prev;
+        webCloneScaffoldRef.current = WEB_CLONE_SEED;
+        return WEB_CLONE_SEED;
+      });
+    } else {
+      const scaffold = webCloneScaffoldRef.current;
+      if (scaffold !== null) {
+        webCloneScaffoldRef.current = null;
+        setValue((prev) => (prev === scaffold ? "" : prev));
+      }
+    }
+  }, [webClone]);
   const staging = useAttachments(projectId);
   // 文件树「添加到对话上下文」按钮把文件放进当前输入区的托盘（C-40）
   useContextAttachmentEvents(projectId, staging.restore);
@@ -134,6 +204,10 @@ export function WelcomeHome({
   const submit = async () => {
     const text = value.trim();
     if (!canSubmit) return;
+    if (webClone && !WEB_CLONE_URL_RE.test(text)) {
+      notify("请输入想要复刻的网站链接（以 http:// 或 https:// 开头）");
+      return;
+    }
     setSending(true);
     try {
       const consumed = staging.consume();
@@ -147,6 +221,7 @@ export function WelcomeHome({
           );
       // 只有受理后才清空；失败时文字与附件保留，便于直接重试
       if (accepted) {
+        webCloneScaffoldRef.current = null;
         setValue("");
         writeDraft("");
       } else if (projectId && consumed.length > 0) {
@@ -195,7 +270,11 @@ export function WelcomeHome({
     >
       {/* 上下用 auto 外边距居中：内容超出视口时自动退为顶对齐，不会被裁掉顶部 */}
       <h1 className="m-0 mt-auto text-center font-serif text-[clamp(28px,3.4vw,40px)] font-semibold leading-[1.2] tracking-[-.01em] text-fg max-[560px]:text-[26px]">
-        {chatMode === "prototype" ? "让我们创建原型" : "你想创作什么？"}
+        {webClone
+          ? "让我们创建网站复刻"
+          : chatMode === "prototype"
+            ? "让我们创建原型"
+            : "你想创作什么？"}
       </h1>
       <p className="mb-0 mt-2.5 text-center text-sm text-muted">好的作品，从这里开始</p>
 
@@ -229,7 +308,9 @@ export function WelcomeHome({
           placeholder={
             hasActiveFile
               ? `让 Mainline 修改 ${activeFileContext?.name ?? activeFileContext?.path ?? ""}...`
-              : "把我的笔记变成演示文稿"
+              : webClone
+                ? "粘贴想要复刻的网站链接，例如 https://example.com"
+                : "把我的笔记变成演示文稿"
           }
           className={`block w-full resize-none border-0 bg-transparent px-5 pb-2 pt-[18px] text-lg leading-[1.55] text-fg outline-none placeholder:text-meta max-[560px]:px-4 max-[560px]:pb-1.5 max-[560px]:pt-3.5 max-[560px]:text-base ${
             hasActiveFile
@@ -246,7 +327,12 @@ export function WelcomeHome({
             notify={notify}
             triggerClassName={homeIcoCls}
           />
-          <ModeChip value={chatMode} onChange={onChatModeChange} />
+          <ModeChip
+            value={chatMode}
+            webClone={webClone}
+            onChange={onChatModeChange}
+            onWebCloneChange={onWebCloneChange}
+          />
           <span className="min-w-0 flex-1" aria-hidden="true" />
           <AgentPicker control={agentControl} notify={notify} />
 
@@ -264,9 +350,36 @@ export function WelcomeHome({
 
         <WorkingDirPicker control={workingDir} notify={notify} variant="strip" />
       </div>
-      {/* 选中原型后这里为空（示例列表暂不展示），占位仍保留以维持居中 */}
-      <div className="mb-auto flex w-full justify-center">
-        {chatMode === "chat" && <ModePillRow onPick={() => onChatModeChange("prototype")} />}
+      {/* 未选网站复刻时展示模式胶囊（原型 / 网站复刻）；选中网站复刻时展示示例站点卡片 */}
+      <div className="mb-auto flex w-full flex-col items-center">
+        {!webClone && (
+          <ModePillRow
+            onPickPrototype={() => onChatModeChange("prototype")}
+            onPickWebClone={() => {
+              onChatModeChange("prototype");
+              onWebCloneChange(true);
+            }}
+          />
+        )}
+        {webClone && (
+          <div className="mt-7 w-[min(680px,100%)]" data-testid="web-clone-examples">
+            <p className="mb-2.5 text-center text-xs font-medium text-muted">试试复刻这些网站</p>
+            <div className="grid grid-cols-4 gap-2.5 max-[560px]:grid-cols-2">
+              {WEB_CLONE_EXAMPLES.map((example) => (
+                <WebCloneExampleCard
+                  key={example.domain}
+                  domain={example.domain}
+                  url={example.url}
+                  onPick={(url) => {
+                    webCloneScaffoldRef.current = null;
+                    setValue(`${WEB_CLONE_SEED}${url}`);
+                    textareaRef.current?.focus();
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

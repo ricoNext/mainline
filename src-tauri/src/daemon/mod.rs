@@ -13,6 +13,7 @@
 //!   `agent`：`claude`（默认，Claude Code）| `codebuddy`（CodeBuddy Code）| `codex`（Codex CLI）| `grok-build`（Grok Build）| `opencode`（OpenCode）| `qoder`（Qoder CLI）| `trae-cli`（Trae CLI）| `pi`（Pi）| `qwen`（Qwen Code）| `kimi`（Kimi CLI）| `deepseek`（DeepSeek）| `deepseek-harness`（DeepSeek Harness）| `mimo`（MiMo Code）
 
 pub(crate) mod attachments;
+pub mod browser_sessions;
 pub(crate) mod comments;
 mod catalog;
 pub(crate) mod file_versions;
@@ -332,16 +333,29 @@ pub async fn chat(
     let conversation_id = project_id.as_str();
 
     // 按项目隔离的工作目录：同一项目的会话才能续传；项目设置 baseDir 时以外部目录为准
-    let workspace = {
+    let (workspace, metadata) = {
         let conn = db.connection();
-        workspace_dir_for(&app, &conn, &project_id)?
+        let workspace = workspace_dir_for(&app, &conn, &project_id)?;
+        let metadata = projects::load_metadata(&conn, &project_id);
+        (workspace, metadata)
     };
-    // 原型模式：把两套只读模板物化到工作区的 `.mainline/templates/`（隐藏目录，不进入产物 diff）
-    if mode == ChatMode::Prototype {
+    let web_clone = prompts::is_web_clone(&metadata);
+    // 网站复刻：物化 web-clone 技能到 `.mainline/skills/web-clone/`；
+    // 其它原型模式：把两套只读模板物化到 `.mainline/templates/`（隐藏目录，不进入产物 diff）
+    if web_clone {
+        prompts::stage_web_clone_skill(&workspace)?;
+    } else if mode == ChatMode::Prototype {
         prompts::stage_templates(&workspace)?;
     }
-    // 下一轮原型对话前检查上一条产物：存在 P0 问题时把 `<artifact-lint>` 提醒附给本轮 agent
-    let lint_hint = if mode == ChatMode::Prototype { lint_feedback_hint(&workspace) } else { String::new() };
+    // 浏览器会话代理：登记工作区对应的项目，供 CLI 子进程注入 OD_DAEMON_URL / OD_PROJECT_ID
+    browser_sessions::register_workspace(&workspace, &project_id);
+    // 下一轮原型对话前检查上一条产物：存在 P0 问题时把 `<artifact-lint>` 提醒附给本轮 agent；
+    // 网站复刻以真实站点保真为准，不套用通用原型 lint
+    let lint_hint = if mode == ChatMode::Prototype && !web_clone {
+        lint_feedback_hint(&workspace)
+    } else {
+        String::new()
+    };
     let cwd_key = workspace.display().to_string();
     eprintln!("[mainline-daemon] chat workspace: {cwd_key} (agent={agent_id})");
 
@@ -458,16 +472,15 @@ pub async fn chat(
     let saw_text = AtomicBool::new(false);
     let recorded = Mutex::new(Vec::<StoredEvent>::new());
     // 稳定的系统提示词：普通对话只用 UI 协议；原型模式追加裁剪资产、模板指引与 Craft 规则；
+    // 网站复刻跳过设计系统与 Craft，注入 web-clone 任务档案、技能与版权护栏；
     // 用户设置的全局规则（来自设置弹窗）追加在末尾
-    let (metadata, active_design_system) = {
+    let active_design_system = {
         let conn = db.connection();
-        let metadata = projects::load_metadata(&conn, &project_id);
-        let active = if mode == ChatMode::Prototype {
+        if mode == ChatMode::Prototype && !web_clone {
             crate::design_systems::load_active_design_system(&app, &conn, &metadata)
         } else {
             None
-        };
-        (metadata, active)
+        }
     };
     let system_prompt = prompts::system_prompt_with_project_design_system(
         mode,
@@ -552,9 +565,14 @@ pub async fn chat(
                         .unwrap_or_else(|| plan.id().to_string());
                     let production_plan = SessionPlan::Resume(planning_session);
                     let production_turn_key = chat_protocol::new_turn_key();
+                    let production_instruction = if web_clone {
+                        prompts::WEB_CLONE_PRODUCTION_TURN_INSTRUCTION
+                    } else {
+                        prompts::PRODUCTION_TURN_INSTRUCTION
+                    };
                     let second = run_agent(
                         agent_id,
-                        prompts::PRODUCTION_TURN_INSTRUCTION,
+                        production_instruction,
                         &workspace,
                         &production_plan,
                         &extra_args,

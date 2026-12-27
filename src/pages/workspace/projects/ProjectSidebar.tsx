@@ -112,14 +112,19 @@ export function ProjectSidebar({
     });
   };
   const q = query.trim().toLowerCase();
-  const modeLabel = (mode: Project["mode"]) => (mode === "prototype" ? "原型" : "对话");
+  const modeLabel = (project: Project) =>
+    project.metadata.intent === "web-clone"
+      ? "网站复刻"
+      : project.mode === "prototype"
+        ? "原型"
+        : "对话";
   const list = projects.filter((p) => {
     const meta = KIND_META[p.kind] || KIND_META.landing;
     return (
       !q ||
       p.name.toLowerCase().includes(q) ||
       meta.label.toLowerCase().includes(q) ||
-      modeLabel(p.mode).includes(q) ||
+      modeLabel(p).includes(q) ||
       p.linkedDirs.some(
         (dir) => dir.toLowerCase().includes(q) || folderName(dir).toLowerCase().includes(q),
       )

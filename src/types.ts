@@ -179,6 +179,8 @@ export interface ProjectMetadata {
   baseDir?: string;
   /** 绑定的设计系统包 ID */
   designSystemId?: string;
+  /** 项目意图：`web-clone` 表示网站复刻 */
+  intent?: string;
 }
 
 /** 关联目录来源：引用其它项目，或关联本地代码目录 */

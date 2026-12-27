@@ -183,6 +183,7 @@ where
 
     let mut cmd = Command::new(bin);
     executables::apply_child_env(&mut cmd, bin);
+    super::browser_sessions::apply_env(&mut cmd, cwd);
     cmd.args(build_args(cwd, session, extra_args))
         .current_dir(cwd)
         .stdin(Stdio::piped())

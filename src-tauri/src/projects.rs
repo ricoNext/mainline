@@ -118,6 +118,9 @@ pub struct ProjectMetadata {
     /// 绑定的设计系统包 ID（按固定顺序注入该系统的 DESIGN.md / tokens.css 等）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design_system_id: Option<String>,
+    /// 项目意图：目前支持 `web-clone`（网站复刻），空表示普通原型
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
 }
 
 /// 校验并规范化项目主目录（对齐 OpenDesign metadata.baseDir），
@@ -147,6 +150,14 @@ fn validate_metadata(mut metadata: ProjectMetadata) -> Result<ProjectMetadata, S
             None
         } else {
             Some(trimmed.to_string())
+        };
+    }
+    if let Some(raw) = metadata.intent.take() {
+        let value = raw.trim().to_ascii_lowercase();
+        metadata.intent = match value.as_str() {
+            "" => None,
+            "web-clone" => Some(value),
+            other => return Err(format!("不支持的项目 intent：{other}（可选：web-clone）")),
         };
     }
     Ok(metadata)
@@ -1158,5 +1169,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(copy_conversations, 0);
+    }
+
+    #[test]
+    fn metadata_intent_accepts_only_web_clone() {
+        let mut metadata = ProjectMetadata::default();
+        metadata.intent = Some(" Web-Clone ".to_string());
+        let normalized = validate_metadata(metadata).unwrap();
+        assert_eq!(normalized.intent.as_deref(), Some("web-clone"));
+
+        let mut blank = ProjectMetadata::default();
+        blank.intent = Some("   ".to_string());
+        assert_eq!(validate_metadata(blank).unwrap().intent, None);
+
+        let mut unknown = ProjectMetadata::default();
+        unknown.intent = Some("unknown-intent".to_string());
+        assert!(validate_metadata(unknown).is_err());
     }
 }
