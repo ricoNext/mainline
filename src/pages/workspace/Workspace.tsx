@@ -104,7 +104,11 @@ export function Workspace() {
     agentDetection.detections === null ||
     agentDetection.detections[prefs.agent]?.available === true;
   // 供应商控件：当前渠道的目录与选择（选择先对齐到目录，失效值回退为「默认」）
-  const { catalog, status: catalogStatus } = useAgentCatalog(prefs.agent, currentAgentAvailable);
+  const {
+    catalog,
+    status: catalogStatus,
+    reload: reloadCatalog,
+  } = useAgentCatalog(prefs.agent, currentAgentAvailable);
   const selection = resolveSelection(catalog, prefs.agentSelections[prefs.agent]);
 
   // 对齐 OpenDesign：探测完成后若保存的默认渠道不可用，自动切到首个可用渠道
@@ -357,6 +361,7 @@ export function Workspace() {
           [prefs.agent]: { ...selection, ...patch },
         },
       }),
+    reloadCatalog,
   };
   const promptRef = useRef<HTMLTextAreaElement>(null);
 
