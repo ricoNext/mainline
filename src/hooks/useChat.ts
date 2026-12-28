@@ -35,7 +35,7 @@ interface UseChatOptions {
   effort?: string;
   /** 发送模式（输入区的「原型」开关）；重试时沿用当前模式 */
   mode?: ChatMode;
-  /** 全局规则：附加到系统提示词末尾 */
+  /** 全局规则：注入系统提示词 */
   instructions?: string;
   /** 请求失败时的回调（由上层决定如何提示用户） */
   onError?: (error: unknown) => void;

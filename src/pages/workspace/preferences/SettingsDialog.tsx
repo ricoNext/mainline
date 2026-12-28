@@ -955,7 +955,7 @@ function InstructionsSection({
   return (
     <SettingsCard
       title="全局规则"
-      hint="附加在每次对话的系统提示词末尾，对普通对话与原型生成都生效；修改后下一轮生效。"
+      hint="每次对话都会遵循的固定指令，在所有项目中作为默认规则生效；修改后下一轮生效。"
       action={
         <button
           type="button"

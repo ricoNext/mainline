@@ -103,7 +103,7 @@ export const CHOICE_DEFAULT = "default";
 
 const DEFAULT_SELECTION: AgentSelection = { model: CHOICE_DEFAULT, effort: CHOICE_DEFAULT };
 
-/** 全局规则的最大长度（与后端截断长度一致） */
+/** 全局规则的最大长度（按 UTF-16 code unit 计数，与后端截断长度一致） */
 export const CUSTOM_INSTRUCTIONS_MAX = 5000;
 
 /** 本地头像可选颜色（评论作者头像底色） */

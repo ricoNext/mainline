@@ -473,7 +473,7 @@ pub async fn chat(
     let recorded = Mutex::new(Vec::<StoredEvent>::new());
     // 稳定的系统提示词：普通对话只用 UI 协议；原型模式追加裁剪资产、模板指引与 Craft 规则；
     // 网站复刻跳过设计系统与 Craft，注入 web-clone 任务档案、技能与版权护栏；
-    // 用户设置的全局规则（来自设置弹窗）追加在末尾
+    // 用户设置的全局规则（来自设置弹窗）位于设计系统与技能/Craft 之前
     let active_design_system = {
         let conn = db.connection();
         if mode == ChatMode::Prototype && !web_clone {

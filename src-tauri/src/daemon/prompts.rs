@@ -275,16 +275,9 @@ const TEMPLATES: &[Template] = &[
     Template { id: "mobile-app", files: MOBILE_APP_FILES },
 ];
 
-/// 按发送模式组装稳定的系统提示词（每轮相同，不含随机 key，利于缓存）。
-pub fn system_prompt(mode: ChatMode) -> String {
-    match mode {
-        ChatMode::Chat => chat_protocol::SYSTEM_PROMPT.to_string(),
-        ChatMode::Prototype => prototype_system_prompt(),
-    }
-}
-
 /// 原型模式基础提示词，带 6 个 Craft 规则。
-fn prototype_system_prompt() -> String {
+/// 用户级全局规则位于核心策略与设计系统/Craft/技能资产之前。
+fn prototype_system_prompt_with_instructions(instructions: Option<&str>) -> String {
     let mut prompt = String::new();
     prompt.push_str(chat_protocol::SYSTEM_PROMPT);
     prompt.push_str("\n\n---\n\n");
@@ -295,6 +288,7 @@ fn prototype_system_prompt() -> String {
     prompt.push_str(CORE_SYSTEM_PROMPT);
     prompt.push_str("\n\n---\n\n");
     prompt.push_str(GENERAL_ORCHESTRATION);
+    prompt.push_str(&instructions_block(instructions));
     prompt.push_str("\n\n---\n\n");
     prompt.push_str(PROTOTYPE_PROFILE);
     prompt.push_str("\n\n---\n\n# Craft Rules\n\n");
@@ -313,32 +307,49 @@ fn prototype_system_prompt() -> String {
     prompt.trim_end().to_string()
 }
 
-/// 将自定义规则追加到已组装好的提示词（与 `system_prompt_with_instructions` 相同语义）。
-fn append_instructions(mut prompt: String, instructions: Option<&str>) -> String {
-    let text: String = instructions
-        .unwrap_or("")
-        .trim()
-        .chars()
-        .take(CUSTOM_INSTRUCTIONS_MAX_CHARS)
-        .collect();
-    if !text.is_empty() {
-        prompt.push_str("\n\n---\n\n# User Instructions\n\n");
-        prompt.push_str(
-            "The user configured the following global rules in Mainline settings.\
-             Follow them unless they conflict with the turn protocol and response rules above.\n\n",
-        );
-        prompt.push_str(&text);
+/// 按 UTF-16 code unit 截断，与前端 `String#slice(0, 5000)` / `maxLength` 的计数方式一致。
+fn truncate_utf16_units(input: &str, max_units: usize) -> String {
+    let mut out = String::new();
+    let mut units = 0usize;
+    for ch in input.chars() {
+        let width = ch.len_utf16();
+        if units.saturating_add(width) > max_units {
+            break;
+        }
+        out.push(ch);
+        units += width;
     }
-    prompt
+    out
 }
 
-/// 全局规则的最大字符数（与前端 `CUSTOM_INSTRUCTIONS_MAX` 一致）。
+/// 用户级全局规则块：与 OpenDesign 的用户级指令文案和优先级说明保持一致。
+/// 先按 5000 个 UTF-16 code unit 截断，再 trim，对应写入时截断、提示词组装时 trim 的顺序。
+fn instructions_block(instructions: Option<&str>) -> String {
+    let truncated = truncate_utf16_units(instructions.unwrap_or(""), CUSTOM_INSTRUCTIONS_MAX_CHARS);
+    let text = truncated.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\n## Custom instructions (user-level)\n\nThe user has set the following persistent instructions. Apply them as defaults to every project. When a project-level instruction below contradicts a point here, the project-level version wins.\n\n{text}"
+    )
+}
+
+/// 全局规则的最大字符数（与前端 `CUSTOM_INSTRUCTIONS_MAX` 一致，按 UTF-16 code unit 计数）。
 pub const CUSTOM_INSTRUCTIONS_MAX_CHARS: usize = 5000;
 
-/// 在按模式组装好的系统提示词后追加用户设置的全局规则。
-/// 规则为空或只有空白时不追加；超长内容按字符截断，避免异常输入撑大提示词。
+/// 在按模式组装好的系统提示词中注入用户设置的全局规则。
+/// 普通对话追加在协议之后；原型模式位于核心策略之后、任务档案/设计系统/Craft 之前。
+/// 规则为空或只有空白时不注入；超长内容按 UTF-16 code unit 截断，避免异常输入撑大提示词。
 pub fn system_prompt_with_instructions(mode: ChatMode, instructions: Option<&str>) -> String {
-    append_instructions(system_prompt(mode), instructions)
+    match mode {
+        ChatMode::Chat => format!(
+            "{}{}",
+            chat_protocol::SYSTEM_PROMPT,
+            instructions_block(instructions)
+        ),
+        ChatMode::Prototype => prototype_system_prompt_with_instructions(instructions),
+    }
 }
 
 /// 是否为网站复刻项目（对齐 OpenDesign `metadata.intent === 'web-clone'`）。
@@ -366,6 +377,7 @@ fn web_clone_system_prompt(
     prompt.push_str(CORE_SYSTEM_PROMPT);
     prompt.push_str("\n\n---\n\n");
     prompt.push_str(GENERAL_ORCHESTRATION);
+    prompt.push_str(&instructions_block(instructions));
     prompt.push_str("\n\n---\n\n");
     prompt.push_str(WEB_CLONE_RUN_OVERRIDE);
     prompt.push_str("\n\n---\n\n");
@@ -378,7 +390,6 @@ fn web_clone_system_prompt(
          In examples below, `scripts/<name>` means `{WEB_CLONE_SKILL_DIR}/scripts/<name>`.\n\n"
     ));
     prompt.push_str(WEB_CLONE_SKILL_MD.trim());
-    let prompt = append_instructions(prompt, instructions);
     format!("{prompt}{}", project_metadata_hint(metadata))
 }
 
@@ -513,7 +524,7 @@ pub fn system_prompt_with_project_design_system(
         return system_prompt_with_project(mode, instructions, metadata);
     };
     let block = active_design_system_block(active);
-    let grounded = prototype_system_prompt();
+    let grounded = prototype_system_prompt_with_instructions(instructions);
     let craft_marker = "\n\n---\n\n# Craft Rules\n\n";
     let mut base = match grounded.find(craft_marker) {
         Some(index) => {
@@ -522,7 +533,6 @@ pub fn system_prompt_with_project_design_system(
         }
         None => format!("{grounded}\n\n---\n\n{block}"),
     };
-    base = append_instructions(base, instructions);
     base.push_str(&project_metadata_hint(metadata));
     base
 }
@@ -551,19 +561,35 @@ mod tests {
 
     #[test]
     fn chat_mode_keeps_the_plain_chat_protocol() {
-        assert_eq!(system_prompt(ChatMode::Chat), chat_protocol::SYSTEM_PROMPT);
+        assert_eq!(
+            system_prompt_with_instructions(ChatMode::Chat, None),
+            chat_protocol::SYSTEM_PROMPT
+        );
     }
 
     #[test]
-    fn custom_instructions_are_appended_to_both_modes() {
+    fn custom_instructions_are_injected_into_both_modes() {
         let plain = system_prompt_with_instructions(ChatMode::Chat, Some("  始终用中文回答  "));
-        assert!(plain.contains("# User Instructions"));
+        assert!(plain.contains("## Custom instructions (user-level)"));
+        assert!(plain.contains("The user has set the following persistent instructions."));
+        assert!(plain.contains("Apply them as defaults to every project."));
+        assert!(plain.contains(
+            "When a project-level instruction below contradicts a point here, the project-level version wins."
+        ));
+        assert!(!plain.contains("# User Instructions"));
         assert!(plain.contains("始终用中文回答"));
         assert!(plain.starts_with(chat_protocol::SYSTEM_PROMPT));
 
         let prototype = system_prompt_with_instructions(ChatMode::Prototype, Some("不要使用紫色渐变"));
         assert!(prototype.contains("Mainline Prototype Core Strategy"));
         assert!(prototype.contains("不要使用紫色渐变"));
+        let instructions_index = prototype
+            .find("## Custom instructions (user-level)")
+            .unwrap();
+        let profile_index = prototype.find("Mainline Prototype Task Profile").unwrap();
+        let craft_index = prototype.find("# Craft Rules").unwrap();
+        assert!(instructions_index < profile_index);
+        assert!(profile_index < craft_index);
     }
 
     #[test]
@@ -573,13 +599,37 @@ mod tests {
 
         let long = "中".repeat(CUSTOM_INSTRUCTIONS_MAX_CHARS + 10);
         let prompt = system_prompt_with_instructions(ChatMode::Chat, Some(&long));
-        let block = prompt.split("# User Instructions").nth(1).unwrap();
+        let block = prompt
+            .split("## Custom instructions (user-level)")
+            .nth(1)
+            .unwrap();
         assert_eq!(block.matches('中').count(), CUSTOM_INSTRUCTIONS_MAX_CHARS);
     }
 
     #[test]
+    fn custom_instructions_truncate_by_utf16_code_units_like_js_slice() {
+        let emoji = "😀".repeat(CUSTOM_INSTRUCTIONS_MAX_CHARS);
+        let prompt = system_prompt_with_instructions(ChatMode::Chat, Some(&emoji));
+        let block = prompt
+            .split("## Custom instructions (user-level)")
+            .nth(1)
+            .unwrap();
+        assert_eq!(block.matches('😀').count(), CUSTOM_INSTRUCTIONS_MAX_CHARS / 2);
+        assert!(!block.contains('\u{FFFD}'));
+
+        // 对应 OpenDesign 写入时先 slice(0, 5000)、提示词组装时再 trim 的顺序。
+        let leading_space = format!(" {}", "a".repeat(CUSTOM_INSTRUCTIONS_MAX_CHARS));
+        let prompt = system_prompt_with_instructions(ChatMode::Chat, Some(&leading_space));
+        let content = prompt
+            .split("the project-level version wins.\n\n")
+            .nth(1)
+            .unwrap();
+        assert_eq!(content, "a".repeat(CUSTOM_INSTRUCTIONS_MAX_CHARS - 1));
+    }
+
+    #[test]
     fn prototype_prompt_contains_the_trimmed_assets_and_craft_rules() {
-        let prompt = system_prompt(ChatMode::Prototype);
+        let prompt = system_prompt_with_instructions(ChatMode::Prototype, None);
         assert!(prompt.contains("Mainline Prototype Core Strategy"));
         assert!(prompt.contains("Mainline General Orchestration"));
         assert!(prompt.contains("Mainline Prototype Task Profile"));
@@ -628,6 +678,10 @@ mod tests {
         assert!(prompt.contains("OD_DAEMON_URL"));
         assert!(prompt.contains("intent: web-clone"));
         assert!(prompt.contains("全局规则"));
+        assert!(prompt.contains("## Custom instructions (user-level)"));
+        let instructions_index = prompt.find("## Custom instructions (user-level)").unwrap();
+        let web_clone_skill_index = prompt.find("# Web Clone · 网站复刻方法论").unwrap();
+        assert!(instructions_index < web_clone_skill_index);
         assert!(!prompt.contains("# Craft Rules"));
         assert!(!prompt.contains("Mainline Prototype Task Profile"));
         assert!(!prompt.contains("Acme Design System"));
@@ -688,6 +742,7 @@ mod tests {
             Some(&active),
         );
         let order = [
+            "## Custom instructions (user-level)",
             "## How to use this design system — Acme Design System",
             "## Active design system — Acme Design System",
             "## Design system import mode — Acme Design System",
@@ -696,7 +751,6 @@ mod tests {
             "## Reference fixture",
             "## Pull-layer files available on demand",
             "# Craft Rules",
-            "# User Instructions",
         ];
         let mut last = 0usize;
         for marker in order {

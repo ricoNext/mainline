@@ -124,7 +124,7 @@ export interface ChatOptions {
   commentAttachments?: ChatCommentAttachment[];
   /** 发送模式：不传或 `chat` 为普通对话，`prototype` 走原型生成 */
   mode?: ChatMode;
-  /** 全局规则：附加到系统提示词末尾（空值不传） */
+  /** 全局规则：注入系统提示词（空值不传） */
   instructions?: string;
 }
 
