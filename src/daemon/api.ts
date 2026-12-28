@@ -805,6 +805,38 @@ export function agentCatalog(agent: AgentChannel): Promise<AgentCatalog> {
   return invoke<AgentCatalog>("agent_catalog", { agent });
 }
 
+/** 本机 CLI 连接测试结果（Rust `AgentTestResult` 的镜像） */
+export interface AgentTestResult {
+  ok: boolean;
+  kind:
+    | "success"
+    | "agent_not_installed"
+    | "agent_spawn_failed"
+    | "timeout"
+    | "unknown"
+    | string;
+  agentName: string;
+  latencyMs: number;
+  sample: string;
+  detail?: string | null;
+}
+
+/**
+ * 发送极小的测试提示词以验证本机 CLI 连接；
+ * 后端总是返回结构化结果，失败原因按 `kind` 区分。
+ */
+export function testAgent(
+  agent: AgentChannel,
+  model?: string,
+  effort?: string,
+): Promise<AgentTestResult> {
+  return invoke<AgentTestResult>("test_agent", {
+    agent,
+    model: model ?? null,
+    effort: effort ?? null,
+  });
+}
+
 /**
  * 探测本机所有内置代码代理 CLI：每个渠道完成时经 Tauri `Channel` 实时回调，
  * 整轮结束时返回按内置顺序排列的完整结果。

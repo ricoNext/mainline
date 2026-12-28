@@ -13,6 +13,7 @@
 //!   `agent`：`claude`（默认，Claude Code）| `codebuddy`（CodeBuddy Code）| `codex`（Codex CLI）| `grok-build`（Grok Build）| `opencode`（OpenCode）| `qoder`（Qoder CLI）| `trae-cli`（Trae CLI）| `pi`（Pi）| `qwen`（Qwen Code）| `kimi`（Kimi CLI）| `deepseek`（DeepSeek）| `deepseek-harness`（DeepSeek Harness）| `mimo`（MiMo Code）
 
 pub(crate) mod attachments;
+pub mod agent_test;
 pub mod browser_sessions;
 pub(crate) mod comments;
 mod catalog;

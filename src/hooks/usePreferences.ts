@@ -62,7 +62,7 @@ function applyPalette(key: PaletteKey): void {
 }
 
 /** 读取本地偏好；数据损坏或缺字段时回退到默认值 */
-function loadPrefs(): Prefs {
+export function loadPrefs(): Prefs {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) {
@@ -106,6 +106,15 @@ function loadPrefs(): Prefs {
       profile: normalizeProfile(undefined),
       notifications: normalizeNotifications(undefined),
     };
+  }
+}
+
+/** 立即把偏好写入本地存储（欢迎页完成引导后写入所选渠道/模型，供随后挂载的工作区读取） */
+export function savePrefsToStorage(prefs: Prefs): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // 存储不可用（如隐私模式）时忽略
   }
 }
 

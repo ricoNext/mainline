@@ -14,10 +14,19 @@ interface AccountEntryProps {
   agentDetection: AgentDetectionControl;
   /** 云账号登录状态与操作 */
   auth: CloudAuthControl;
+  /** 重新展示首次启动欢迎页 */
+  onResetWelcome: () => void;
 }
 
 /** 账户入口：自己管理设置弹窗的开关；设置修改即时保存后交给页面处理 */
-export function AccountEntry({ prefs, onChange, updater, agentDetection, auth }: AccountEntryProps) {
+export function AccountEntry({
+  prefs,
+  onChange,
+  updater,
+  agentDetection,
+  auth,
+  onResetWelcome,
+}: AccountEntryProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SectionId>("general");
 
@@ -101,6 +110,7 @@ export function AccountEntry({ prefs, onChange, updater, agentDetection, auth }:
         agentDetection={agentDetection}
         auth={auth}
         initialSection={settingsSection}
+        onResetWelcome={onResetWelcome}
       />
     </>
   );

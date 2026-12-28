@@ -57,6 +57,8 @@ interface SettingsDialogProps {
   auth: CloudAuthControl;
   /** 打开时定位到的分区（默认「通用」） */
   initialSection?: SectionId;
+  /** 重新展示首次启动欢迎页 */
+  onResetWelcome: () => void;
 }
 
 const fieldCls = "flex flex-col gap-[5px]";
@@ -88,6 +90,7 @@ export function SettingsDialog({
   agentDetection,
   auth,
   initialSection,
+  onResetWelcome,
 }: SettingsDialogProps) {
   const [section, setSection] = useState<SectionId>(initialSection ?? "general");
   const [savedFlash, setSavedFlash] = useState(false);
@@ -242,7 +245,9 @@ export function SettingsDialog({
 
           <div className="min-w-0 flex-1 overflow-y-auto p-5">
             {section === "account" ? <AccountSection auth={auth} /> : null}
-            {section === "general" ? <GeneralSection prefs={prefs} onChange={update} /> : null}
+            {section === "general" ? (
+              <GeneralSection prefs={prefs} onChange={update} onResetWelcome={onResetWelcome} />
+            ) : null}
             {section === "models" ? (
               <ModelsSection
                 prefs={prefs}
@@ -275,9 +280,11 @@ export function SettingsDialog({
 function GeneralSection({
   prefs,
   onChange,
+  onResetWelcome,
 }: {
   prefs: Prefs;
   onChange: (patch: Partial<Prefs>) => void;
+  onResetWelcome: () => void;
 }) {
   return (
     <>
@@ -405,6 +412,16 @@ function GeneralSection({
             );
           })}
         </div>
+      </SettingsCard>
+
+      <SettingsCard title="欢迎页" hint="首次启动时的登录 / 欢迎页面；会立即返回欢迎页，不删除项目与偏好设置。">
+        <button
+          type="button"
+          onClick={onResetWelcome}
+          className="inline-flex h-9 items-center rounded-md border border-border bg-white px-3.5 text-md font-medium text-fg2 transition-[background-color,border-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm"
+        >
+          重新显示欢迎页
+        </button>
       </SettingsCard>
     </>
   );

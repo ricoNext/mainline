@@ -21,7 +21,7 @@ import { playCompletionSound } from "../../sound";
 import type { AgentControl } from "../../components/AgentPicker";
 import { useAgentCatalog, resolveSelection } from "../../hooks/useAgentCatalog";
 import { availableAgentsOf, useAgentDetection } from "../../hooks/useAgentDetection";
-import { useAuth } from "../../hooks/useAuth";
+import type { CloudAuthControl } from "../../hooks/useAuth";
 import { useChat } from "../../hooks/useChat";
 import { COLUMN_LIMITS, defaultSidebarWidth, useColumnWidths } from "../../hooks/useColumnWidths";
 import { usePreferences } from "../../hooks/usePreferences";
@@ -70,12 +70,18 @@ const IS_MAC_TAURI = (() => {
  * - Toast（多处触发）
  * 其余状态（搜索词、输入内容、弹窗开关、视图模式等）都留在各自组件里。
  */
-export function Workspace() {
+export function Workspace({
+  auth,
+  onResetWelcome,
+}: {
+  auth: CloudAuthControl;
+  /** 重新展示首次启动欢迎页（设置 · 通用里的入口） */
+  onResetWelcome: () => void;
+}) {
   const toast = useToast();
   const projects = useProjects({ onError: () => toast.show("项目保存失败，请检查本地数据库") });
   const { prefs, savePrefs } = usePreferences();
   const updater = useUpdater();
-  const auth = useAuth();
 
   // 本地用户修改昵称 / 头像后，把历史评论里的作者快照同步成新资料
   const profile = prefs.profile;
@@ -864,6 +870,7 @@ export function Workspace() {
                     updater={updater}
                     agentDetection={agentDetection}
                     auth={auth}
+                    onResetWelcome={onResetWelcome}
                   />
                 }
               />
