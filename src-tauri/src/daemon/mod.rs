@@ -40,6 +40,8 @@ mod history;
 mod live;
 pub(crate) mod prototype;
 pub(crate) mod export;
+pub(crate) mod share;
+pub(crate) mod share_plan;
 mod lint_artifact;
 mod prompts;
 mod qwen;

@@ -3,9 +3,9 @@
 //! 前端只负责展示状态与打开浏览器；与 mainline-server 的 HTTP 交互、token 的
 //! 本地持久化都在 Rust 侧完成，避免 token 暴露在 WebView 的 localStorage 中。
 //!
-//! 服务地址由 `MAINLINE_API_URL` 配置（运行时环境变量优先，其次编译期环境变量），
-//! 默认指向线上服务 `https://mainline.riconext.cn`；本地开发可通过
-//! `MAINLINE_API_URL=http://127.0.0.1:3100` 覆盖。
+//! 服务地址优先由 `MAINLINE_API_URL` 指定（运行时环境变量优先，其次编译期环境变量）；
+//! 未配置时按构建类型选择默认值：本地开发（debug）对接 `http://127.0.0.1:3100`，
+//! 打包上线（release）对接线上服务 `https://mainline.riconext.cn`。
 
 use std::fs;
 use std::path::PathBuf;
@@ -16,7 +16,18 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 const CLIENT_ID: &str = "mainline-desktop";
-const DEFAULT_API_URL: &str = "https://mainline.riconext.cn";
+const PRODUCTION_API_URL: &str = "https://mainline.riconext.cn";
+const DEVELOPMENT_API_URL: &str = "http://127.0.0.1:3100";
+
+/// 未显式配置 `MAINLINE_API_URL` 时的默认服务地址：
+/// debug 构建（`tauri dev`）走本地服务，release 构建走线上服务。
+fn default_api_url() -> &'static str {
+    if cfg!(debug_assertions) {
+        DEVELOPMENT_API_URL
+    } else {
+        PRODUCTION_API_URL
+    }
+}
 const AUTH_FILE_NAME: &str = "auth.json";
 const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -26,7 +37,7 @@ fn server_url() -> String {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| option_env!("MAINLINE_API_URL").map(str::to_string));
-    raw.unwrap_or_else(|| DEFAULT_API_URL.to_string())
+    raw.unwrap_or_else(|| default_api_url().to_string())
         .trim()
         .trim_end_matches('/')
         .to_string()
@@ -47,6 +58,31 @@ fn http_client() -> Result<Client, String> {
         .user_agent(concat!("Mainline/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|error| format!("初始化登录客户端失败：{error}"))
+}
+
+/// 供其他云端模块复用的服务地址。
+pub(crate) fn api_base_url() -> String {
+    server_url()
+}
+
+/// 供其他云端模块复用的 HTTP 客户端（可自定义超时）。
+pub(crate) fn api_client(timeout: Duration) -> Result<Client, String> {
+    ensure_crypto_provider();
+    Client::builder()
+        .timeout(timeout)
+        .user_agent(concat!("Mainline/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|error| format!("初始化云端客户端失败：{error}"))
+}
+
+/// 当前已登录用户的 access token；未登录返回 None。
+pub(crate) fn read_access_token(app: &AppHandle) -> Result<Option<String>, String> {
+    Ok(read_stored(app)?.map(|session| session.access_token))
+}
+
+/// 当前已登录用户信息；未登录返回 None。
+pub(crate) fn read_session_user(app: &AppHandle) -> Result<Option<ApiUser>, String> {
+    Ok(read_stored(app)?.map(|session| session.user))
 }
 
 fn network_error(error: &reqwest::Error) -> String {
@@ -428,8 +464,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn server_url_defaults_to_online_service() {
-        assert_eq!(DEFAULT_API_URL, "https://mainline.riconext.cn");
+    fn server_url_default_depends_on_build_profile() {
+        if cfg!(debug_assertions) {
+            assert_eq!(default_api_url(), "http://127.0.0.1:3100");
+            assert_eq!(DEVELOPMENT_API_URL, "http://127.0.0.1:3100");
+        } else {
+            assert_eq!(default_api_url(), "https://mainline.riconext.cn");
+            assert_eq!(PRODUCTION_API_URL, "https://mainline.riconext.cn");
+        }
     }
 
     #[test]

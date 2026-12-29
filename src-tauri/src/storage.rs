@@ -179,6 +179,24 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE preview_comments ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';
     "#,
+    // 014：公开分享链接的本地记录（服务端为权威，本地缓存 slug / 版本 / 内容指纹）
+    r#"
+    CREATE TABLE public_shares (
+        project_id   TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+        file_path    TEXT NOT NULL,
+        user_id      TEXT NOT NULL DEFAULT '',
+        slug         TEXT NOT NULL DEFAULT '',
+        url          TEXT,
+        entry_path   TEXT NOT NULL DEFAULT 'index.html',
+        status       TEXT NOT NULL CHECK (status IN ('active', 'stopped')),
+        revision     TEXT NOT NULL DEFAULT '',
+        fingerprint  TEXT NOT NULL DEFAULT '',
+        version      INTEGER NOT NULL DEFAULT 0,
+        published_at INTEGER NOT NULL DEFAULT 0,
+        updated_at   INTEGER NOT NULL,
+        PRIMARY KEY (project_id, file_path)
+    );
+    "#,
 ];
 
 /// 应用当前应有的数据库版本号：等于 SQL 迁移条数。末尾的 schema 修复是幂等的，

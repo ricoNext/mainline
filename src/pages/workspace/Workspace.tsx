@@ -951,6 +951,7 @@ export function Workspace({
               onActiveFileChange={handleActiveFileChange}
               openFileRequest={openFileRequest}
               onSendCommentAttachments={handleSendCommentAttachments}
+              auth={auth}
             />
           </>
         )}

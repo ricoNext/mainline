@@ -23,6 +23,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(daemon::RunningSessions::default())
         .manage(daemon::LiveRuns::default())
+        .manage(daemon::share::ShareState::default())
         .setup(|app| {
             storage::init(app)?;
             runtime_logs::init(app)?;
@@ -70,6 +71,10 @@ pub fn run() {
             daemon::export::prototype_export_manifest,
             daemon::export::export_project_zip,
             daemon::export::export_project_html,
+            daemon::share::public_share_state,
+            daemon::share::public_share_freshness,
+            daemon::share::public_share_publish,
+            daemon::share::public_share_stop,
             daemon::file_versions::prototype_versions,
             daemon::file_versions::prototype_version,
             daemon::file_versions::prototype_version_restore,

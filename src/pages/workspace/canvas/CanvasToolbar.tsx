@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../../../icons";
+import type { CloudAuthControl } from "../../../hooks/useAuth";
 import type { CanvasMode, Device, Project } from "../../../types";
 import { DeviceSwitcher } from "./DeviceSwitcher";
 import { PresentMenu, type PresentMode } from "./PresentView";
+import { ShareEntry } from "./SharePanel";
 
 const tbGhost =
   "inline-flex h-[34px] w-[34px] flex-none items-center justify-center rounded-[10px] border-0 bg-transparent text-fg2 transition-[background-color,color] duration-[180ms] ease-out hover:bg-surface-warm";
@@ -105,13 +107,21 @@ interface CanvasFileActionsProps {
   /** 历史版本面板是否打开 */
   versionsOpen?: boolean;
   onToggleVersions?: () => void;
+  /** 当前活动 HTML 文件的相对路径：提供后展示分享入口 */
+  shareFilePath?: string | null;
+  /** 文件列表变化摘要：仅用于触发本地 freshness 重新计算 */
+  shareContentKey?: string;
+  /** 是否正在生成中（生成完成后才可分享） */
+  shareStreaming?: boolean;
+  /** 云端登录状态控制 */
+  auth?: CloudAuthControl;
 }
 
 /**
  * 文件操作区（对齐 OpenDesign 的 filePrimaryActions）：
  * 通过 WorkspaceTabs 注入到标签栏右侧，而不是单独占据下方的工具栏。
  * 仅当前活动文件是 HTML 时由 CanvasPanel 挂载。
- * 导出、分享、在编辑器中打开尚未实现，先不展示。
+ * 导出、在编辑器中打开尚未实现，先不展示。
  */
 export function CanvasFileActions({
   projectId,
@@ -120,8 +130,13 @@ export function CanvasFileActions({
   versionsAvailable = false,
   versionsOpen = false,
   onToggleVersions,
+  shareFilePath = null,
+  shareContentKey = "",
+  shareStreaming = false,
+  auth,
 }: CanvasFileActionsProps) {
-  if (!(presentAvailable && onPresent) && !versionsAvailable) return null;
+  const showShare = Boolean(shareFilePath && auth);
+  if (!(presentAvailable && onPresent) && !versionsAvailable && !showShare) return null;
   return (
     <div className="flex flex-none items-center gap-1.5">
       {presentAvailable && onPresent && (
@@ -144,6 +159,15 @@ export function CanvasFileActions({
           <Icon name="history" size={15} />
         </button>
       )}
+      {showShare && shareFilePath && auth ? (
+        <ShareEntry
+          projectId={projectId}
+          filePath={shareFilePath}
+          contentKey={shareContentKey}
+          streaming={shareStreaming}
+          auth={auth}
+        />
+      ) : null}
     </div>
   );
 }

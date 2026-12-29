@@ -3,6 +3,7 @@ import { importAttachmentPaths, prototypeFileDelete, prototypeFileRename } from 
 import type { DesignSystemRecord, PrototypeFile } from "../../../daemon/api";
 import { previewCommentToAttachment, stageCommentDraft } from "../../../comments";
 import { contextAttachmentFor, stageAttachmentFiles, stageContextAttachment } from "../../../hooks/useAttachments";
+import type { CloudAuthControl } from "../../../hooks/useAuth";
 import type {
   CanvasMode,
   ChatAttachment,
@@ -66,6 +67,8 @@ interface CanvasPanelProps {
   openFileRequest?: OpenFileRequest | null;
   /** 把评论附件作为独立任务发到对话（对齐 OpenDesign 的评论发送） */
   onSendCommentAttachments?: (comments: ChatCommentAttachment[]) => void;
+  /** 云端登录状态控制（分享面板用） */
+  auth: CloudAuthControl;
 }
 
 const WORKSPACE_TABS_PREFIX = "mainline.workspaceTabs.";
@@ -116,6 +119,7 @@ export function CanvasPanel({
   onActiveFileChange,
   openFileRequest,
   onSendCommentAttachments,
+  auth,
 }: CanvasPanelProps) {
   const [mode, setMode] = useState<CanvasMode>("preview");
   const [exportOpen, setExportOpen] = useState(false);
@@ -169,6 +173,11 @@ export function CanvasPanel({
   const files = useMemo(() => info?.files ?? [], [info]);
   const entry = info?.entry ?? null;
   const filesKey = useMemo(() => files.map((file) => file.relativePath).join("\n"), [files]);
+  // 分享面板的本地 freshness 触发键：文件大小 / 修改时间或产物版本变化时重新计算
+  const shareContentKey = useMemo(
+    () => `${revision}|${files.map((file) => `${file.relativePath}:${file.size}:${file.mtimeMs}`).join("|")}`,
+    [revision, files],
+  );
   // 入口信息：保持旧组件使用的 PrototypeArtifactInfo 形状
   const artifact: PrototypeArtifactInfo | null | undefined = useMemo(() => {
     if (info === undefined) return undefined;
@@ -804,6 +813,10 @@ export function CanvasPanel({
         }
         setVersionHistoryOpen((open) => !open);
       }}
+      shareFilePath={activeFile?.kind === "html" ? activeFile.relativePath : null}
+      shareContentKey={shareContentKey}
+      shareStreaming={running}
+      auth={auth}
     />
   ) : null;
 
