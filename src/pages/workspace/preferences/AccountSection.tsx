@@ -153,15 +153,6 @@ export function AccountSection({ auth }: { auth: CloudAuthControl }) {
           </div>
         ) : null}
       </SettingsCard>
-
-      <SettingsCard
-        title="本地用户档案"
-        hint="「通用」中的个人资料仅用于本地原型评论的作者标识，与云账号相互独立。"
-      >
-        <p className="m-0 text-sm text-muted">
-          修改昵称与头像色请前往「通用」分区。
-        </p>
-      </SettingsCard>
     </>
   );
 }

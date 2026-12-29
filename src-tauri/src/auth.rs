@@ -4,7 +4,8 @@
 //! 本地持久化都在 Rust 侧完成，避免 token 暴露在 WebView 的 localStorage 中。
 //!
 //! 服务地址由 `MAINLINE_API_URL` 配置（运行时环境变量优先，其次编译期环境变量），
-//! 默认指向本地开发服务 `http://127.0.0.1:3100`。
+//! 默认指向线上服务 `https://mainline.riconext.cn`；本地开发可通过
+//! `MAINLINE_API_URL=http://127.0.0.1:3100` 覆盖。
 
 use std::fs;
 use std::path::PathBuf;
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 const CLIENT_ID: &str = "mainline-desktop";
-const DEFAULT_API_URL: &str = "http://127.0.0.1:3100";
+const DEFAULT_API_URL: &str = "https://mainline.riconext.cn";
 const AUTH_FILE_NAME: &str = "auth.json";
 const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -427,8 +428,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn server_url_defaults_to_local_dev_server() {
-        assert!(DEFAULT_API_URL.starts_with("http://127.0.0.1"));
+    fn server_url_defaults_to_online_service() {
+        assert_eq!(DEFAULT_API_URL, "https://mainline.riconext.cn");
     }
 
     #[test]

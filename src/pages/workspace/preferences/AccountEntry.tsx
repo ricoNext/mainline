@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import type { AgentDetectionControl } from "../../../hooks/useAgentDetection";
 import type { AppUpdater } from "../../../hooks/useUpdater";
 import type { CloudAuthControl } from "../../../hooks/useAuth";
 import type { Prefs } from "../../../types";
 import { Icon } from "../../../icons";
 import { SettingsDialog, type SectionId } from "./SettingsDialog";
+
+/** 与欢迎页一致的浏览器授权页兜底提示延迟 */
+const ACTIVATION_HINT_DELAY_MS = 5000;
 
 interface AccountEntryProps {
   prefs: Prefs;
@@ -29,77 +32,188 @@ export function AccountEntry({
 }: AccountEntryProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SectionId>("general");
+  const [activationHintDue, setActivationHintDue] = useState(false);
 
   const openSettings = (section: SectionId) => {
     setSettingsSection(section);
     setSettingsOpen(true);
   };
 
-  const cloudLabel = (() => {
-    switch (auth.phase.kind) {
-      case "authenticated":
-        return auth.phase.user.email || auth.phase.user.name;
-      case "signing_in":
-      case "starting":
-        return "等待授权登录…";
-      case "loading":
-        return "检查云账号…";
-      case "unavailable":
-        return "云账号不可用";
-      default:
-        return "登录云账号";
+  const signedIn = auth.phase.kind === "authenticated";
+  const signing = auth.phase.kind === "starting" || auth.phase.kind === "signing_in";
+  const signingIn = auth.phase.kind === "signing_in" ? auth.phase : null;
+
+  useEffect(() => {
+    if (!signing) {
+      setActivationHintDue(false);
+      return;
     }
-  })();
-  const cloudBusy = auth.phase.kind === "loading" || auth.phase.kind === "starting" || auth.phase.kind === "signing_in";
+    const timer = window.setTimeout(() => setActivationHintDue(true), ACTIVATION_HINT_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [signing]);
+
+  const handleCardClick = () => {
+    if (signing) return;
+    // 浏览器预览不支持设备授权：点击后打开账号设置查看说明
+    if (auth.phase.kind === "unavailable") {
+      openSettings("account");
+      return;
+    }
+    void auth.signIn();
+  };
+
+  const handleCardKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (signing) return;
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    handleCardClick();
+  };
+
+  const settingsButton = (
+    <button
+      type="button"
+      onClick={() => openSettings("general")}
+      title="打开设置"
+      aria-label="打开设置"
+      className="flex w-full items-center gap-2 rounded-lg border-0 bg-transparent px-1 py-1.5 text-left transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm focus-visible:bg-surface-warm focus-visible:outline-none"
+    >
+      <span
+        aria-hidden="true"
+        className="flex h-7 w-7 flex-none items-center justify-center rounded-full border border-border bg-white text-fg2"
+      >
+        <Icon name="settings" size={15} />
+      </span>
+      <span className="truncate text-md font-medium text-fg2">设置</span>
+    </button>
+  );
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => openSettings("account")}
-        title="云账号"
-        aria-label="打开云账号设置"
-        className="flex w-full items-center gap-2 rounded-lg border-0 bg-transparent px-1 py-1.5 text-left transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm focus-visible:bg-surface-warm focus-visible:outline-none"
-      >
-        <span
-          aria-hidden="true"
-          className="flex h-7 w-7 flex-none items-center justify-center rounded-full border border-border bg-white text-fg2"
+      {signedIn ? (
+        <div className="flex w-full items-center gap-1">
+          <button
+            type="button"
+            onClick={() => openSettings("account")}
+            title="云账号"
+            aria-label="打开云账号设置"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border-0 bg-transparent px-1 py-1.5 text-left transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm focus-visible:bg-surface-warm focus-visible:outline-none"
+          >
+            <span
+              aria-hidden="true"
+              className="flex h-7 w-7 flex-none items-center justify-center rounded-full border border-border bg-white text-fg2"
+            >
+              <Icon name="user" size={15} />
+            </span>
+            <span className="min-w-0 truncate text-md font-medium text-fg2">
+              {auth.phase.kind === "authenticated"
+                ? auth.phase.user.name || auth.phase.user.email
+                : ""}
+            </span>
+            <span className="ml-auto flex-none text-success" aria-label="已登录">
+              <Icon name="check" size={14} />
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openSettings("general")}
+            title="打开设置"
+            aria-label="打开设置"
+            className="flex h-7 w-7 flex-none items-center justify-center rounded-full border border-border bg-white text-fg2 transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm focus-visible:bg-surface-warm focus-visible:outline-none"
+          >
+            <Icon name="settings" size={15} />
+          </button>
+        </div>
+      ) : (
+        <section
+          role="button"
+          tabIndex={signing ? -1 : 0}
+          aria-label="注册 / 登录"
+          onClick={handleCardClick}
+          onKeyDown={handleCardKeyDown}
+          className={`mx-auto grid w-[calc(100%-8px)] gap-2 rounded-xl border border-[#dbdbdb] bg-[#fafafa] p-2 text-left transition-[background-color,border-color] duration-150 focus-visible:outline-none ${
+            signing ? "cursor-default" : "cursor-pointer hover:border-[#c4c4c4] hover:bg-surface-warm"
+          }`}
         >
-          {cloudBusy ? (
-            <Icon name="refresh" size={14} className="animate-spin" />
-          ) : (
-            <Icon name="user" size={15} />
-          )}
-        </span>
-        <span className="truncate text-md font-medium text-fg2">{cloudLabel}</span>
-        {auth.phase.kind === "authenticated" ? (
-          <span className="ml-auto flex-none text-success" aria-label="已登录">
-            <Icon name="check" size={14} />
-          </span>
-        ) : auth.phase.kind === "signed_out" ? (
-          <span className="ml-auto flex-none text-xs font-semibold text-accent">登录</span>
-        ) : null}
-      </button>
+          <div className="grid gap-0.5 px-0.5 pt-0.5">
+            <strong className="flex items-center gap-1.5 text-[14px] font-semibold leading-5 text-[#272a30]">
+              <span
+                aria-hidden="true"
+                className="inline-flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full bg-[#d9f7d0] text-[#205b16]"
+              >
+                <Icon name="sparkles" size={14} />
+              </span>
+              免费邀请同事
+            </strong>
+            <p className="m-0 text-[12px] font-semibold leading-[18px] text-[#555]">
+              登录 Mainline，体验团队能力
+            </p>
+          </div>
 
-      <button
-        type="button"
-        onClick={() => openSettings("general")}
-        title="打开设置"
-        aria-label="打开设置"
-        className="flex w-full items-center gap-2 rounded-lg border-0 bg-transparent px-1 py-1.5 text-left transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm focus-visible:bg-surface-warm focus-visible:outline-none"
-      >
-        <span
-          aria-hidden="true"
-          className="flex h-7 w-7 flex-none items-center justify-center rounded-full text-xs font-semibold text-white"
-          style={{ background: prefs.profile.color }}
-        >
-          {prefs.profile.name.slice(0, 1).toUpperCase()}
-        </span>
-        <span className="truncate text-md font-medium text-fg2">{prefs.profile.name}</span>
-        <span className="ml-auto flex-none text-meta">
-          <Icon name="settings" size={15} />
-        </span>
-      </button>
+          {auth.phase.kind === "signed_out" && auth.phase.error ? (
+            <p role="alert" className="m-0 px-0.5 text-[12px] leading-[1.45] text-danger">
+              {auth.phase.error}
+            </p>
+          ) : null}
+
+          <div className="flex">
+            <span
+              role={signing ? "status" : undefined}
+              className={`inline-flex h-[34px] w-full items-center justify-center gap-1 rounded-lg px-2 text-[12px] font-bold leading-[16.8px] ${
+                signing
+                  ? "bg-surface-warm text-muted"
+                  : "bg-[#353535] text-[#00ff08] transition-[filter] duration-150 hover:brightness-95"
+              }`}
+            >
+              <Icon
+                name={signing ? "refresh" : "log-in"}
+                size={14}
+                className={signing ? "animate-spin" : undefined}
+              />
+              <span>{signing ? "登录中…" : "注册 / 登录"}</span>
+            </span>
+          </div>
+
+          {signingIn ? (
+            <>
+              <p className="m-0 text-center text-[11px] leading-[1.45] text-muted">
+                请在浏览器中完成授权
+                <span className="mx-1 text-meta">·</span>
+                设备码{" "}
+                <span className="font-mono font-semibold tracking-[0.08em] text-fg">
+                  {signingIn.login.userCode}
+                </span>
+              </p>
+              {activationHintDue ? (
+                <p className="m-0 flex flex-wrap items-center justify-center gap-x-1 gap-y-0.5 text-center text-[11px] leading-[1.45] text-muted">
+                  <span>登录页未打开？</span>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      auth.openLoginPage();
+                    }}
+                    className="border-0 bg-transparent p-0 text-[11px] font-semibold leading-[1.45] text-fg underline underline-offset-2 hover:text-fg2"
+                  >
+                    重新打开
+                  </button>
+                </p>
+              ) : null}
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  auth.cancelSignIn();
+                }}
+                className="justify-self-center border-0 bg-transparent px-1 py-0 text-[12px] leading-[1.4] text-muted transition-colors duration-150 hover:text-fg"
+              >
+                取消登录
+              </button>
+            </>
+          ) : null}
+        </section>
+      )}
+
+      {!signedIn && settingsButton}
 
       <SettingsDialog
         open={settingsOpen}
