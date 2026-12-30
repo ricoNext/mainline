@@ -179,6 +179,10 @@ pub struct ProjectRecord {
     pub device: String,
     /// 项目类型：`chat` 普通对话，`prototype` 原型
     pub mode: String,
+    /// 所属工作空间；旧项目默认归入本机个人空间
+    pub workspace_id: String,
+    /// 项目可见性：`personal` 仅自己可见（默认），`team` 共享到当前团队空间
+    pub workspace_visibility: String,
     /// 本地工作目录（经过校验的真实路径），agent 经 `--add-dir` 读取
     pub linked_dirs: Vec<String>,
     /// 与 `linked_dirs` 一一对应的来源上下文（project / local-code + label）
@@ -210,7 +214,7 @@ pub struct ProjectPatch {
     pub metadata: Option<ProjectMetadata>,
 }
 
-const COLUMNS: &str = "id, name, kind, status, device, created_at, updated_at, linked_dirs_json, mode, metadata_json, linked_dir_contexts_json";
+const COLUMNS: &str = "id, name, kind, status, device, created_at, updated_at, linked_dirs_json, mode, metadata_json, linked_dir_contexts_json, workspace_id, workspace_visibility";
 
 /// 解析 `linked_dirs_json`：空值或损坏的 JSON 都视为没有工作目录
 fn parse_linked_dirs(raw: Option<String>) -> Vec<String> {
@@ -258,6 +262,8 @@ fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<ProjectRecord> {
         linked_dirs,
         mode: row.get(8)?,
         metadata: parse_metadata(row.get(9)?),
+        workspace_id: row.get(11)?,
+        workspace_visibility: row.get(12)?,
         running: false,
     })
 }
@@ -351,11 +357,21 @@ fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<ProjectRecord>> {
     .optional()
 }
 
+#[cfg(test)]
 fn list(conn: &Connection) -> rusqlite::Result<Vec<ProjectRecord>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM projects ORDER BY created_at DESC, id ASC"
     ))?;
     let rows = stmt.query_map([], row_to_record)?;
+    rows.collect()
+}
+
+/// 按工作空间过滤项目（列表 / 引用项目等所有项目读取入口都必须走这里）
+fn list_in_workspace(conn: &Connection, workspace_id: &str) -> rusqlite::Result<Vec<ProjectRecord>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM projects WHERE workspace_id = ?1 ORDER BY created_at DESC, id ASC"
+    ))?;
+    let rows = stmt.query_map(params![workspace_id], row_to_record)?;
     rows.collect()
 }
 
@@ -388,8 +404,32 @@ fn create_with_options(
     create_with_contexts(conn, name, mode, linked_dirs, &contexts, metadata, now)
 }
 
+#[cfg(test)]
 fn create_with_contexts(
     conn: &Connection,
+    name: &str,
+    mode: Mode,
+    linked_dirs: &[String],
+    linked_dir_contexts: &[linked_dirs::LinkedDirContext],
+    metadata: &ProjectMetadata,
+    now: i64,
+) -> rusqlite::Result<ProjectRecord> {
+    create_with_contexts_in_workspace(
+        conn,
+        crate::workspace::LOCAL_WORKSPACE_ID,
+        name,
+        mode,
+        linked_dirs,
+        linked_dir_contexts,
+        metadata,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_with_contexts_in_workspace(
+    conn: &Connection,
+    workspace_id: &str,
     name: &str,
     mode: Mode,
     linked_dirs: &[String],
@@ -404,6 +444,8 @@ fn create_with_contexts(
         status: Status::Draft.as_str().to_string(),
         device: DEFAULT_DEVICE.as_str().to_string(),
         mode: mode.as_str().to_string(),
+        workspace_id: workspace_id.to_string(),
+        workspace_visibility: VISIBILITY_PERSONAL.to_string(),
         linked_dirs: linked_dirs.to_vec(),
         linked_dir_contexts: linked_dir_contexts.to_vec(),
         running: false,
@@ -416,8 +458,8 @@ fn create_with_contexts(
     let contexts_json =
         serde_json::to_string(&record.linked_dir_contexts).unwrap_or_else(|_| "[]".to_string());
     conn.execute(
-        "INSERT INTO projects (id, name, kind, status, device, mode, linked_dirs_json, metadata_json, linked_dir_contexts_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+        "INSERT INTO projects (id, name, kind, status, device, mode, workspace_id, workspace_visibility, linked_dirs_json, metadata_json, linked_dir_contexts_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
         params![
             record.id,
             record.name,
@@ -425,6 +467,8 @@ fn create_with_contexts(
             record.status,
             record.device,
             record.mode,
+            record.workspace_id,
+            record.workspace_visibility,
             linked_json,
             metadata_json,
             contexts_json,
@@ -535,6 +579,36 @@ fn normalize_name(name: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// 项目可见性：仅自己可见（默认）
+const VISIBILITY_PERSONAL: &str = "personal";
+/// 项目可见性：共享到当前团队空间
+const VISIBILITY_TEAM: &str = "team";
+
+fn normalize_visibility(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "personal" => Ok(VISIBILITY_PERSONAL),
+        "team" => Ok(VISIBILITY_TEAM),
+        other => Err(format!("不支持的可见性：{other}（可选：personal、team）")),
+    }
+}
+
+/// 写入项目可见性；项目不存在时返回 `None`
+fn set_visibility(
+    conn: &Connection,
+    id: &str,
+    visibility: &str,
+    now: i64,
+) -> rusqlite::Result<Option<ProjectRecord>> {
+    let changed = conn.execute(
+        "UPDATE projects SET workspace_visibility = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, visibility, now],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    get(conn, id)
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -547,9 +621,13 @@ pub fn list_projects(
     app: tauri::AppHandle,
     db: State<'_, Database>,
     live: State<'_, LiveRuns>,
+    workspace_id: String,
 ) -> Result<Vec<ProjectRecord>, String> {
     let conn = db.connection();
-    let mut records = list(&conn).map_err(|err| format!("读取项目失败：{err}"))?;
+    let workspace_id = workspace_id.trim().to_string();
+    crate::workspace::validate_workspace_scope(&app, &conn, &workspace_id)?;
+    let mut records =
+        list_in_workspace(&conn, &workspace_id).map_err(|err| format!("读取项目失败：{err}"))?;
     // 启动/刷新列表时把已有 baseDir 加入 asset 作用域，外部目录里的原型才能直接预览
     for record in &records {
         if let Some(base_dir) = record.metadata.base_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
@@ -581,6 +659,7 @@ pub fn create_project(
     app: tauri::AppHandle,
     db: State<'_, Database>,
     name: String,
+    workspace_id: String,
     mode: Option<Mode>,
     linked_dirs: Option<Vec<String>>,
     linked_dir_contexts: Option<Vec<linked_dirs::LinkedDirContext>>,
@@ -610,9 +689,45 @@ pub fn create_project(
         allow_asset_scope(&app, Path::new(base_dir));
     }
     let conn = db.connection();
+    let workspace_id = workspace_id.trim().to_string();
+    crate::workspace::validate_workspace_scope(&app, &conn, &workspace_id)?;
     validate_design_system_binding(&conn, &metadata)?;
-    create_with_contexts(&conn, &name, mode, &dirs, &contexts, &metadata, now_ms())
-        .map_err(|err| format!("创建项目失败：{err}"))
+    create_with_contexts_in_workspace(
+        &conn,
+        &workspace_id,
+        &name,
+        mode,
+        &dirs,
+        &contexts,
+        &metadata,
+        now_ms(),
+    )
+    .map_err(|err| format!("创建项目失败：{err}"))
+}
+
+/// 设置项目可见性（个人项目 / 团队项目）。仅允许当前工作空间内的项目。
+#[tauri::command]
+pub fn set_project_visibility(
+    app: tauri::AppHandle,
+    db: State<'_, Database>,
+    id: String,
+    workspace_id: String,
+    visibility: String,
+) -> Result<ProjectRecord, String> {
+    let conn = db.connection();
+    let workspace_id = workspace_id.trim().to_string();
+    crate::workspace::validate_workspace_scope(&app, &conn, &workspace_id)?;
+    let visibility = normalize_visibility(&visibility)?;
+    if visibility == VISIBILITY_TEAM && workspace_id == crate::workspace::LOCAL_WORKSPACE_ID {
+        return Err("本机个人空间不支持团队项目，请先切换到团队工作空间".to_string());
+    }
+    get(&conn, &id)
+        .map_err(|err| format!("读取项目失败：{err}"))?
+        .filter(|record| record.workspace_id == workspace_id)
+        .ok_or_else(|| format!("项目不存在：{id}"))?;
+    set_visibility(&conn, &id, visibility, now_ms())
+        .map_err(|err| format!("更新项目可见性失败：{err}"))?
+        .ok_or_else(|| format!("项目不存在：{id}"))
 }
 
 /// 读取项目元数据（对话构建系统提示词时使用）
@@ -668,6 +783,7 @@ pub fn update_project(
     app: tauri::AppHandle,
     db: State<'_, Database>,
     id: String,
+    workspace_id: String,
     mut patch: ProjectPatch,
 ) -> Result<ProjectRecord, String> {
     if let Some(name) = patch.name.take() {
@@ -688,6 +804,12 @@ pub fn update_project(
         patch.metadata = Some(metadata);
     }
     let conn = db.connection();
+    let workspace_id = workspace_id.trim().to_string();
+    crate::workspace::validate_workspace_scope(&app, &conn, &workspace_id)?;
+    let _existing = get(&conn, &id)
+        .map_err(|err| format!("读取项目失败：{err}"))?
+        .filter(|record| record.workspace_id == workspace_id)
+        .ok_or_else(|| format!("项目不存在：{id}"))?;
     if let Some(metadata) = patch.metadata.as_ref() {
         validate_design_system_binding(&conn, metadata)?;
     }
@@ -725,10 +847,14 @@ pub struct ReferenceProject {
 pub fn list_reference_projects(
     app: tauri::AppHandle,
     db: State<'_, Database>,
+    workspace_id: String,
     current_project_id: Option<String>,
 ) -> Result<Vec<ReferenceProject>, String> {
     let conn = db.connection();
-    let records = list(&conn).map_err(|err| format!("读取项目失败：{err}"))?;
+    let workspace_id = workspace_id.trim().to_string();
+    crate::workspace::validate_workspace_scope(&app, &conn, &workspace_id)?;
+    let records =
+        list_in_workspace(&conn, &workspace_id).map_err(|err| format!("读取项目失败：{err}"))?;
     let current_id = current_project_id.unwrap_or_default();
     let current_dir = records
         .iter()
@@ -803,6 +929,8 @@ fn insert_copy(
         status: source.status.clone(),
         device: source.device.clone(),
         mode: source.mode.clone(),
+        workspace_id: source.workspace_id.clone(),
+        workspace_visibility: source.workspace_visibility.clone(),
         linked_dirs: source.linked_dirs.clone(),
         linked_dir_contexts: source.linked_dir_contexts.clone(),
         running: false,
@@ -815,8 +943,8 @@ fn insert_copy(
     let contexts_json =
         serde_json::to_string(&record.linked_dir_contexts).unwrap_or_else(|_| "[]".to_string());
     conn.execute(
-        "INSERT INTO projects (id, name, kind, status, device, mode, linked_dirs_json, metadata_json, linked_dir_contexts_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+        "INSERT INTO projects (id, name, kind, status, device, mode, workspace_id, workspace_visibility, linked_dirs_json, metadata_json, linked_dir_contexts_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
         params![
             record.id,
             record.name,
@@ -824,6 +952,8 @@ fn insert_copy(
             record.status,
             record.device,
             record.mode,
+            record.workspace_id,
+            record.workspace_visibility,
             linked_json,
             metadata_json,
             contexts_json,
@@ -856,11 +986,15 @@ pub fn duplicate_project(
     app: AppHandle,
     db: State<'_, Database>,
     id: String,
+    workspace_id: String,
     name: Option<String>,
 ) -> Result<ProjectRecord, String> {
     let conn = db.connection();
+    let workspace_id = workspace_id.trim().to_string();
+    crate::workspace::validate_workspace_scope(&app, &conn, &workspace_id)?;
     let source = get(&conn, &id)
         .map_err(|err| format!("读取项目失败：{err}"))?
+        .filter(|record| record.workspace_id == workspace_id)
         .ok_or_else(|| format!("项目不存在：{id}"))?;
     let name = match name.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()) {
         Some(explicit) => normalize_name(&explicit)?.chars().take(NAME_MAX_CHARS).collect(),
@@ -899,13 +1033,17 @@ pub fn delete_project(
     db: State<'_, Database>,
     running: State<'_, RunningSessions>,
     id: String,
+    workspace_id: String,
 ) -> Result<(), String> {
     let (removed, external_base) = {
         let conn = db.connection();
-        let base_dir = get(&conn, &id)
-            .ok()
-            .flatten()
-            .and_then(|record| record.metadata.base_dir);
+        let workspace_id = workspace_id.trim().to_string();
+        crate::workspace::validate_workspace_scope(&app, &conn, &workspace_id)?;
+        let record = get(&conn, &id)
+            .map_err(|err| format!("读取项目失败：{err}"))?
+            .filter(|record| record.workspace_id == workspace_id)
+            .ok_or_else(|| format!("项目不存在：{id}"))?;
+        let base_dir = record.metadata.base_dir;
         // 正在生成的对话先停止：避免项目删除后 CLI 继续写入已删除的目录/记录
         let ids: Vec<String> = conn
             .prepare("SELECT id FROM conversations WHERE project_id = ?1")
@@ -1101,6 +1239,53 @@ mod tests {
         let second = create(&conn, "second", Mode::Chat, 2).unwrap();
         let ids: Vec<String> = list(&conn).unwrap().into_iter().map(|p| p.id).collect();
         assert_eq!(ids, vec![second.id, first.id]);
+    }
+
+    #[test]
+    fn projects_are_scoped_by_workspace_and_copies_keep_workspace() {
+        let db = Database::open_in_memory();
+        let conn = db.connection();
+        let local = create(&conn, "本机项目", Mode::Chat, 1).unwrap();
+        assert_eq!(local.workspace_id, crate::workspace::LOCAL_WORKSPACE_ID);
+        let team = create_with_contexts_in_workspace(
+            &conn,
+            "ws_team",
+            "团队项目",
+            Mode::Prototype,
+            &[],
+            &[],
+            &ProjectMetadata::default(),
+            2,
+        )
+        .unwrap();
+        assert_eq!(team.workspace_id, "ws_team");
+
+        // 各自只返回所属工作空间的项目，不会互相泄漏
+        let local_list = list_in_workspace(&conn, crate::workspace::LOCAL_WORKSPACE_ID).unwrap();
+        assert_eq!(local_list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec![local.id.as_str()]);
+        let team_list = list_in_workspace(&conn, "ws_team").unwrap();
+        assert_eq!(team_list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec![team.id.as_str()]);
+        assert!(list_in_workspace(&conn, "ws_unknown").unwrap().is_empty());
+
+        // 新建项目默认是个人项目
+        assert_eq!(local.workspace_visibility, VISIBILITY_PERSONAL);
+        assert_eq!(team.workspace_visibility, VISIBILITY_PERSONAL);
+
+        // 复制品沿用源项目的工作空间与可见性
+        let shared = set_visibility(&conn, &team.id, VISIBILITY_TEAM, 3).unwrap().unwrap();
+        assert_eq!(shared.workspace_visibility, VISIBILITY_TEAM);
+        let copy = insert_copy(&conn, &shared, "copy_team", "团队项目 Copy", 4).unwrap();
+        assert_eq!(copy.workspace_id, "ws_team");
+        assert_eq!(copy.workspace_visibility, VISIBILITY_TEAM);
+        assert_eq!(list_in_workspace(&conn, "ws_team").unwrap().len(), 2);
+        assert_eq!(list_in_workspace(&conn, crate::workspace::LOCAL_WORKSPACE_ID).unwrap().len(), 1);
+
+        // 可以再移回个人项目；未知可见性被拒绝
+        let personal = set_visibility(&conn, &team.id, VISIBILITY_PERSONAL, 5).unwrap().unwrap();
+        assert_eq!(personal.workspace_visibility, VISIBILITY_PERSONAL);
+        assert_eq!(set_visibility(&conn, "missing", VISIBILITY_TEAM, 6).unwrap(), None);
+        assert!(normalize_visibility("team").is_ok());
+        assert!(normalize_visibility("public").is_err());
     }
 
     #[test]

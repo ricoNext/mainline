@@ -132,3 +132,108 @@ export function DeleteProjectDialog({ project, onClose, onConfirm }: DeleteProje
     </DialogShell>
   );
 }
+
+
+/** 「不再提示」的本地偏好：勾选后转入 / 移出团队空间直接执行 */
+const MOVE_SKIP_KEY = "mainline.projects.moveConfirmSkip";
+
+export function shouldSkipMoveConfirm(): boolean {
+  try {
+    return window.localStorage.getItem(MOVE_SKIP_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function rememberSkipMoveConfirm() {
+  try {
+    window.localStorage.setItem(MOVE_SKIP_KEY, "1");
+  } catch {
+    // 存储不可用时只在本次运行内记住（下次仍会提示）
+  }
+}
+
+export type MoveVisibilityAction = "to-team" | "to-personal";
+
+interface MoveToTeamConfirmDialogProps {
+  /** 目标项目；为 null 时关闭 */
+  project: Project | null;
+  action: MoveVisibilityAction;
+  onClose: () => void;
+  onConfirm: () => void;
+}
+
+/**
+ * 转入 / 移出团队空间的确认弹窗（对齐 OpenDesign）：
+ * 转入后团队全体成员可查看和评论，移出后回到只有自己可见的私人项目。
+ */
+export function MoveToTeamConfirmDialog({
+  project,
+  action,
+  onClose,
+  onConfirm,
+}: MoveToTeamConfirmDialogProps) {
+  const [dontRemind, setDontRemind] = useState(false);
+
+  useEffect(() => {
+    if (project) setDontRemind(false);
+  }, [project, action]);
+
+  const toTeam = action === "to-team";
+  const title = toTeam ? "转入团队空间" : "移出团队空间";
+
+  return (
+    <DialogShell open={project !== null} onClose={onClose} labelledBy="moveToTeamTitle">
+      <div className={dlgHead}>
+        <h2 id="moveToTeamTitle" className={dlgTitle}>
+          {title}
+        </h2>
+        <button type="button" className={dlgClose} onClick={onClose} aria-label="关闭">
+          <Icon name="x" size={14} />
+        </button>
+      </div>
+      <div className={dlgBody}>
+        <p className="m-0 text-md leading-[1.6] text-fg2">
+          {toTeam ? (
+            <>
+              转入团队空间后，
+              <strong className="font-semibold text-fg">团队全体成员都可以查看和评论</strong>
+              ，只有创建者可以编辑。该操作可在「团队项目」中找到。
+            </>
+          ) : (
+            <>
+              移出团队空间后，将回到私人项目，
+              <strong className="font-semibold text-fg">只有你可以查看和编辑</strong>。
+            </>
+          )}
+        </p>
+      </div>
+      <div className={`${dlgFoot} justify-between`}>
+        <label className="inline-flex cursor-pointer items-center gap-2 whitespace-nowrap text-md text-muted">
+          <input
+            type="checkbox"
+            checked={dontRemind}
+            onChange={(event) => setDontRemind(event.target.checked)}
+            className="h-3.5 w-3.5 cursor-pointer accent-accent"
+          />
+          不再提示
+        </label>
+        <div className="flex items-center gap-2">
+          <button type="button" className={btnSecondary} onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="button"
+            className={btnPrimaryLocal}
+            onClick={() => {
+              if (dontRemind) rememberSkipMoveConfirm();
+              onConfirm();
+            }}
+          >
+            {toTeam ? "确认转入" : "确认移出"}
+          </button>
+        </div>
+      </div>
+    </DialogShell>
+  );
+}

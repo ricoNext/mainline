@@ -32,6 +32,13 @@
   --color-danger: #d92d20;
   --color-danger-bg: #fef2f2;
 
+  /* 左侧导航栏（对齐 OpenDesign 的 entry-nav-rail）：未选中墨色、选中墨色、
+     选中/悬停底色与分组分隔线 */
+  --color-rail-ink: #5c5c5c;
+  --color-rail-ink-strong: #121212;
+  --color-rail-fill: color-mix(in srgb, #202020 10%, transparent);
+  --color-rail-separator: rgba(73, 73, 73, 0.18);
+
   --text-2xs: 10px;
   --text-xs: 11px;
   --text-sm: 12px;

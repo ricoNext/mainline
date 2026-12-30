@@ -8,6 +8,7 @@ mod projects;
 mod runtime_logs;
 mod storage;
 mod webview_capture;
+mod workspace;
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -37,6 +38,9 @@ pub fn run() {
             auth::auth_start_login,
             auth::auth_poll_login,
             auth::auth_logout,
+            workspace::workspace_directory,
+            workspace::workspace_context,
+            workspace::workspace_set_active,
             webview_capture::capture_webview,
             daemon::health,
             runtime_logs::log_frontend,
@@ -87,6 +91,7 @@ pub fn run() {
             projects::update_project,
             projects::duplicate_project,
             projects::delete_project,
+            projects::set_project_visibility,
             projects::list_recent_linked_dirs,
             design_systems::list_design_systems,
             design_systems::get_design_system,

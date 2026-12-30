@@ -75,42 +75,39 @@ export function AccountEntry({
       onClick={() => openSettings("general")}
       title="打开设置"
       aria-label="打开设置"
-      className="flex w-full items-center gap-2 rounded-lg border-0 bg-transparent px-1 py-1.5 text-left transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm focus-visible:bg-surface-warm focus-visible:outline-none"
+      className="flex w-full items-center justify-start gap-[9px] rounded-[12px] border-0 bg-transparent py-2.5 pr-2.5 pl-4 text-left text-md font-semibold text-rail-ink transition-[background-color,color] duration-[120ms] ease-out hover:bg-rail-fill hover:text-fg focus-visible:bg-rail-fill focus-visible:text-fg focus-visible:outline-none"
     >
-      <span
-        aria-hidden="true"
-        className="flex h-7 w-7 flex-none items-center justify-center rounded-full border border-border bg-white text-fg2"
-      >
-        <Icon name="settings" size={15} />
+      <span aria-hidden className="inline-flex flex-none items-center justify-center">
+        <Icon name="settings" size={18} />
       </span>
-      <span className="truncate text-md font-medium text-fg2">设置</span>
+      <span className="truncate">设置</span>
     </button>
   );
+
+  const accountName =
+    auth.phase.kind === "authenticated" ? auth.phase.user.name || auth.phase.user.email : "";
+  const accountInitial = accountName.trim().charAt(0).toUpperCase() || "·";
 
   return (
     <>
       {signedIn ? (
-        <div className="flex w-full items-center gap-1">
+        <div className="flex w-full items-center gap-2">
           <button
             type="button"
             onClick={() => openSettings("account")}
             title="云账号"
             aria-label="打开云账号设置"
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border-0 bg-transparent px-1 py-1.5 text-left transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm focus-visible:bg-surface-warm focus-visible:outline-none"
+            data-testid="entry-nav-account"
+            className="flex min-h-[34px] min-w-0 flex-1 items-center gap-2 rounded-lg border-0 bg-transparent px-1.5 py-1 text-left transition-[background-color] duration-[120ms] ease-out hover:bg-black/[0.05] focus-visible:bg-black/[0.05] focus-visible:outline-none"
           >
             <span
               aria-hidden="true"
-              className="flex h-7 w-7 flex-none items-center justify-center rounded-full border border-border bg-white text-fg2"
+              className="flex h-[25px] w-[25px] flex-none items-center justify-center rounded-lg bg-[linear-gradient(135deg,#4d9bf0,#1a73e8)] text-xs font-bold text-white"
             >
-              <Icon name="user" size={15} />
+              {accountInitial}
             </span>
-            <span className="min-w-0 truncate text-md font-medium text-fg2">
-              {auth.phase.kind === "authenticated"
-                ? auth.phase.user.name || auth.phase.user.email
-                : ""}
-            </span>
-            <span className="ml-auto flex-none text-success" aria-label="已登录">
-              <Icon name="check" size={14} />
+            <span className="min-w-0 flex-1 truncate text-md font-semibold text-fg">
+              {accountName}
             </span>
           </button>
           <button
@@ -118,9 +115,9 @@ export function AccountEntry({
             onClick={() => openSettings("general")}
             title="打开设置"
             aria-label="打开设置"
-            className="flex h-7 w-7 flex-none items-center justify-center rounded-full border border-border bg-white text-fg2 transition-[background-color] duration-[180ms] ease-out hover:bg-surface-warm focus-visible:bg-surface-warm focus-visible:outline-none"
+            className="flex h-7 w-7 flex-none items-center justify-center rounded-lg border-0 bg-transparent text-muted transition-[background-color,color] duration-[120ms] ease-out hover:bg-black/[0.05] hover:text-fg focus-visible:bg-black/[0.05] focus-visible:text-fg focus-visible:outline-none"
           >
-            <Icon name="settings" size={15} />
+            <Icon name="settings" size={16} />
           </button>
         </div>
       ) : (

@@ -13,6 +13,7 @@ import {
 import { listReferenceProjects } from "../../../daemon/api";
 import { Icon } from "../../../icons";
 import type { LinkedDirContext, ReferenceProject } from "../../../types";
+import { useWorkspaceScope } from "../../../workspaceScope";
 
 interface ProjectReferenceModalProps {
   /** 当前项目 ID：引用列表会排除当前项目及其同目录项 */
@@ -41,6 +42,7 @@ export function ProjectReferenceModal({
   onClose,
   onSelect,
 }: ProjectReferenceModalProps) {
+  const workspaceId = useWorkspaceScope();
   const [projects, setProjects] = useState<ReferenceProject[] | null>(null);
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -54,7 +56,12 @@ export function ProjectReferenceModal({
     setSelectedIds([]);
     setLoadError(false);
     setError(null);
-    listReferenceProjects(currentProjectId)
+    if (!workspaceId) {
+      setProjects([]);
+      setLoadError(true);
+      return;
+    }
+    listReferenceProjects(workspaceId, currentProjectId)
       .then((rows) => {
         if (cancelled) return;
         const existing = new Set(existingDirs);
@@ -74,7 +81,7 @@ export function ProjectReferenceModal({
     };
     // existingDirs 由父组件每次渲染重建数组；弹窗挂载时读取一次即可
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentProjectId]);
+  }, [currentProjectId, workspaceId]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

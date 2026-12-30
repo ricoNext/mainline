@@ -347,12 +347,24 @@ fn get_record(conn: &Connection, id: &str) -> Result<Option<DesignSystemRecord>,
     .map_err(|err| format!("读取设计系统失败：{err}"))
 }
 
-fn list_records(conn: &Connection) -> Result<Vec<DesignSystemRecord>, String> {
+fn list_records(conn: &Connection, workspace_id: &str) -> Result<Vec<DesignSystemRecord>, String> {
+    // 设计系统通过所属项目归属工作空间；列表严格按 workspace 过滤
+    let columns = DESIGN_SYSTEM_COLUMNS
+        .split(", ")
+        .map(|column| format!("ds.{column}"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let mut stmt = conn
-        .prepare(&format!("SELECT {DESIGN_SYSTEM_COLUMNS} FROM design_systems ORDER BY updated_at DESC, id ASC"))
+        .prepare(&format!(
+            "SELECT {columns}
+               FROM design_systems ds
+               JOIN projects p ON p.id = ds.project_id
+              WHERE p.workspace_id = ?1
+              ORDER BY ds.updated_at DESC, ds.id ASC"
+        ))
         .map_err(|err| format!("读取设计系统失败：{err}"))?;
     let rows = stmt
-        .query_map([], row_to_record)
+        .query_map(params![workspace_id], row_to_record)
         .map_err(|err| format!("读取设计系统失败：{err}"))?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|err| format!("读取设计系统失败：{err}"))
@@ -1953,9 +1965,15 @@ pub fn audit_design_system_package(project_path: &Path) -> Result<DesignSystemAu
 // ───────────────────────── Tauri 命令 ─────────────────────────
 
 #[tauri::command]
-pub fn list_design_systems(db: State<'_, Database>) -> Result<Vec<DesignSystemRecord>, String> {
+pub fn list_design_systems(
+    app: AppHandle,
+    db: State<'_, Database>,
+    workspace_id: String,
+) -> Result<Vec<DesignSystemRecord>, String> {
     let conn = db.connection();
-    list_records(&conn)
+    let workspace_id = workspace_id.trim().to_string();
+    crate::workspace::validate_workspace_scope(&app, &conn, &workspace_id)?;
+    list_records(&conn, &workspace_id)
 }
 
 #[tauri::command]

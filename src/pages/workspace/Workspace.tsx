@@ -28,6 +28,8 @@ import { usePreferences } from "../../hooks/usePreferences";
 import { useUpdater } from "../../hooks/useUpdater";
 import { useProjects } from "../../hooks/useProjects";
 import { useToast } from "../../hooks/useToast";
+import { useWorkspace } from "../../hooks/useWorkspace";
+import { WorkspaceScopeContext } from "../../workspaceScope";
 import type {
   ChatAttachment,
   ChatCommentAttachment,
@@ -45,7 +47,15 @@ import { ColumnDivider } from "./ColumnDivider";
 import { ChatPane } from "./chat/ChatPane";
 import type { WorkingDirControl } from "./chat/WorkingDirPicker";
 import { AccountEntry } from "./preferences/AccountEntry";
+import { AllProjectsPage } from "./projects/AllProjectsPage";
+import {
+  MoveToTeamConfirmDialog,
+  shouldSkipMoveConfirm,
+  type MoveVisibilityAction,
+} from "./projects/ProjectDialogs";
 import { ProjectSidebar } from "./projects/ProjectSidebar";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { LOCAL_WORKSPACE_ID } from "../../workspace";
 
 /**
  * 窗口宽度不超过该值时自动隐藏左侧项目栏（对齐 OpenDesign 的 1080px 自动收起策略），
@@ -79,9 +89,43 @@ export function Workspace({
   onResetWelcome: () => void;
 }) {
   const toast = useToast();
-  const projects = useProjects({ onError: () => toast.show("项目保存失败，请检查本地数据库") });
+  // 工作空间：目录 + 当前空间上下文；未就绪时 useProjects 会失败关闭（不读任何项目）
+  const workspace = useWorkspace(auth);
+  const projects = useProjects({
+    workspaceId: workspace.readyWorkspaceId,
+    onError: () => toast.show("项目保存失败，请检查本地数据库"),
+  });
   const { prefs, savePrefs } = usePreferences();
   const updater = useUpdater();
+
+  // 「全部项目」页与转入 / 移出团队空间确认弹窗
+  const [showAllProjects, setShowAllProjects] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<{
+    project: Project;
+    action: MoveVisibilityAction;
+  } | null>(null);
+  // 本机空间没有云端工作空间身份：不显示团队项目 tab 与共享操作（对齐 OpenDesign）
+  const workspaceHasCloudIdentity =
+    !!workspace.context && workspace.context.workspaceId !== LOCAL_WORKSPACE_ID;
+  const canShareToTeam = workspaceHasCloudIdentity && workspace.permissions.canShareProjects;
+  const applyVisibilityChange = async (id: string, action: MoveVisibilityAction) => {
+    try {
+      await projects.setVisibility(id, action === "to-team" ? "team" : "personal");
+      toast.show(action === "to-team" ? "已转入团队空间" : "已移出团队空间");
+    } catch (err) {
+      console.error("[projects] 更新可见性失败：", err);
+      toast.show(
+        typeof err === "string" ? err : "操作失败，请稍后重试",
+      );
+    }
+  };
+  const handleRequestVisibilityChange = (project: Project, action: MoveVisibilityAction) => {
+    if (shouldSkipMoveConfirm()) {
+      void applyVisibilityChange(project.id, action);
+      return;
+    }
+    setMoveTarget({ project, action });
+  };
 
   // 本地用户修改昵称 / 头像后，把历史评论里的作者快照同步成新资料
   const profile = prefs.profile;
@@ -305,15 +349,24 @@ export function Workspace({
     }
   };
 
-  // 设计系统列表：供项目菜单绑定与创建弹窗刷新；不自动继承到关联项目
+  // 设计系统列表：按当前工作空间过滤；失效工作空间的结果一律丢弃
   const [designSystems, setDesignSystems] = useState<DesignSystemRecord[]>([]);
+  const designSystemsWorkspaceRef = useRef<string | null>(null);
   const refreshDesignSystems = useCallback(async () => {
+    const workspaceId = workspace.readyWorkspaceId;
+    designSystemsWorkspaceRef.current = workspaceId;
+    if (!workspaceId) {
+      setDesignSystems([]);
+      return;
+    }
     try {
-      setDesignSystems(await listDesignSystems());
+      const systems = await listDesignSystems(workspaceId);
+      if (designSystemsWorkspaceRef.current !== workspaceId) return;
+      setDesignSystems(systems);
     } catch (err) {
       console.error("[design-systems] 读取设计系统列表失败：", err);
     }
-  }, []);
+  }, [workspace.readyWorkspaceId]);
   useEffect(() => {
     void refreshDesignSystems();
   }, [refreshDesignSystems]);
@@ -400,8 +453,8 @@ export function Workspace({
   const sidebarWidth = sidebarFixed
     ? (columns.widths.sidebar ?? COLUMN_LIMITS.sidebarMin)
     : defaultSidebarWidth(rowWidth);
-  // 普通对话只展示对话区；原型模式才展示右侧画布与设计文件工作区
-  const showCanvas = current !== null && chatMode === "prototype";
+  // 普通对话只展示对话区；原型模式才展示右侧画布与设计文件工作区；「全部项目」页占满主区
+  const showCanvas = !showAllProjects && current !== null && chatMode === "prototype";
 
   // 窗口过窄或剩余空间不足时自动隐藏；拖窄到收起阈值或点顶部按钮时手动隐藏
   // 普通对话模式没有画布栏，不要求给画布留出最小宽度
@@ -440,6 +493,7 @@ export function Workspace({
   const handleSelect = (id: string) => {
     projects.select(id);
     setPendingLinkedContexts([]);
+    setShowAllProjects(false);
     if (sidebarOverlay) setSidebarForcedOpen(false);
   };
 
@@ -447,6 +501,7 @@ export function Workspace({
   const handleCreate = () => {
     projects.startNew();
     setPendingLinkedContexts([]);
+    setShowAllProjects(false);
   };
 
   // 项目更多操作：生成中不再禁用（删除正在生成的项目时后端会先取消其运行）
@@ -789,6 +844,7 @@ export function Workspace({
   };
 
   return (
+    <WorkspaceScopeContext.Provider value={workspace.readyWorkspaceId}>
     <div
       role="application"
       aria-label="Mainline：AI 设计工作台"
@@ -863,6 +919,11 @@ export function Workspace({
                 onRename={handleRename}
                 onDuplicate={handleDuplicate}
                 onDelete={handleDelete}
+                workspaceSwitcher={<WorkspaceSwitcher workspace={workspace} />}
+                onOpenAllProjects={() => setShowAllProjects(true)}
+                allProjectsActive={showAllProjects}
+                canShareToTeam={canShareToTeam}
+                onRequestVisibilityChange={handleRequestVisibilityChange}
                 footer={
                   <AccountEntry
                     prefs={prefs}
@@ -890,6 +951,19 @@ export function Workspace({
           style={showCanvas ? chatColumnStyle : undefined}
           className={chatFixed && showCanvas ? "flex min-w-0 flex-none" : "flex min-w-0 flex-[1_1_0px]"}
         >
+          {showAllProjects ? (
+            <AllProjectsPage
+              projects={projects.projects}
+              teamCollectionAvailable={workspaceHasCloudIdentity}
+              canShareToTeam={canShareToTeam}
+              creatorName={profile.name}
+              onOpen={handleSelect}
+              onRename={handleRename}
+              onDuplicate={handleDuplicate}
+              onDelete={handleDelete}
+              onRequestVisibilityChange={handleRequestVisibilityChange}
+            />
+          ) : (
           <ChatPane
             projectId={current?.id ?? null}
             messages={chat.messages}
@@ -925,6 +999,7 @@ export function Workspace({
             onResendFailed={handleResendFailed}
             onFeedback={chat.setFeedback}
             />
+          )}
           </div>
         {showCanvas && (
           <>
@@ -956,6 +1031,16 @@ export function Workspace({
           </>
         )}
       </div>
+      <MoveToTeamConfirmDialog
+        project={moveTarget?.project ?? null}
+        action={moveTarget?.action ?? "to-team"}
+        onClose={() => setMoveTarget(null)}
+        onConfirm={() => {
+          const target = moveTarget;
+          setMoveTarget(null);
+          if (target) void applyVisibilityChange(target.project.id, target.action);
+        }}
+      />
       <DesignSystemCreateDialog
         open={designSystemCreateProject !== null}
         sourceProjectName={designSystemCreateProject?.name ?? ""}
@@ -980,5 +1065,6 @@ export function Workspace({
         onDismiss={updater.dismiss}
       />
     </div>
+    </WorkspaceScopeContext.Provider>
   );
 }

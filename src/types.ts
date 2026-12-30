@@ -206,6 +206,8 @@ export interface ReferenceProject {
   updatedAt: number;
 }
 
+export type ProjectVisibility = "personal" | "team";
+
 export interface Project {
   id: string;
   name: string;
@@ -214,6 +216,10 @@ export interface Project {
   device: Device;
   /** 项目类型：普通对话或原型项目；首轮发送时按发送模式确定，之后不随发送模式改变 */
   mode: ChatMode;
+  /** 所属工作空间（旧项目为 local-personal 本机空间） */
+  workspaceId: string;
+  /** 项目可见性：personal 仅自己可见（默认），team 共享到当前团队空间 */
+  workspaceVisibility: ProjectVisibility;
   /** 最后更新时间（毫秒时间戳），展示时再换算为相对时间 */
   updatedAt: number;
   draft?: boolean;

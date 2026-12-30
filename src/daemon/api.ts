@@ -16,6 +16,7 @@ import type {
   PreviewCommentStatus,
   ProjectKind,
   ProjectMetadata,
+  ProjectVisibility,
   ReferenceProject,
 } from "../types";
 import { pinPlan, settleNarration } from "../narration";
@@ -34,6 +35,10 @@ export interface ProjectRecord {
   device: Device;
   /** 项目类型：普通对话或原型项目 */
   mode: ChatMode;
+  /** 所属工作空间 */
+  workspaceId: string;
+  /** 项目可见性：personal 仅自己可见，team 共享到当前团队空间 */
+  workspaceVisibility: ProjectVisibility;
   /** 本地工作目录（后端校验后的真实路径） */
   linkedDirs: string[];
   /** 工作目录的来源上下文（project / local-code + label） */
@@ -295,13 +300,14 @@ export function setPreviewCommentStatus(
   return invoke<boolean>("set_preview_comment_status", { projectId, id, status });
 }
 
-/** 读取全部项目（按创建时间倒序） */
-export function listProjects(): Promise<ProjectRecord[]> {
-  return invoke<ProjectRecord[]>("list_projects");
+/** 读取指定工作空间的项目（按创建时间倒序） */
+export function listProjects(workspaceId: string): Promise<ProjectRecord[]> {
+  return invoke<ProjectRecord[]>("list_projects", { workspaceId });
 }
 
 /** 新建草稿项目，ID 由后端生成；`mode` 决定项目类型，`linkedDirs` 可一并保存欢迎区选好的工作目录 */
 export function createProject(
+  workspaceId: string,
   name: string,
   mode: ChatMode = "chat",
   linkedDirs: string[] = [],
@@ -309,6 +315,7 @@ export function createProject(
   linkedDirContexts: LinkedDirContext[] = [],
 ): Promise<ProjectRecord> {
   return invoke<ProjectRecord>("create_project", {
+    workspaceId,
     name,
     mode,
     linkedDirs,
@@ -327,26 +334,47 @@ export function validateLinkedContexts(contexts: LinkedDirContext[]): Promise<Li
   return invoke<LinkedDirContext[]>("validate_linked_contexts", { contexts });
 }
 
-/** 列出可引用的其它项目及其真实工作目录（物化托管目录、隐藏失效目录、排除当前项目） */
-export function listReferenceProjects(currentProjectId?: string | null): Promise<ReferenceProject[]> {
+/** 列出指定工作空间内可引用的其它项目及其真实工作目录（物化托管目录、隐藏失效目录、排除当前项目） */
+export function listReferenceProjects(
+  workspaceId: string,
+  currentProjectId?: string | null,
+): Promise<ReferenceProject[]> {
   return invoke<ReferenceProject[]>("list_reference_projects", {
+    workspaceId,
     currentProjectId: currentProjectId ?? null,
   });
 }
 
-/** 更新项目的部分字段，`updatedAt` 由后端刷新 */
-export function updateProject(id: string, patch: ProjectPatch): Promise<ProjectRecord> {
-  return invoke<ProjectRecord>("update_project", { id, patch });
+/** 更新项目的部分字段，`updatedAt` 由后端刷新；项目必须属于指定工作空间 */
+export function updateProject(
+  workspaceId: string,
+  id: string,
+  patch: ProjectPatch,
+): Promise<ProjectRecord> {
+  return invoke<ProjectRecord>("update_project", { workspaceId, id, patch });
 }
 
 /** 复制项目（工作目录文件一并复制，不含对话）；不传名称时后端生成「原名 Copy」 */
-export function duplicateProject(id: string, name?: string): Promise<ProjectRecord> {
-  return invoke<ProjectRecord>("duplicate_project", { id, name: name ?? null });
+export function duplicateProject(
+  workspaceId: string,
+  id: string,
+  name?: string,
+): Promise<ProjectRecord> {
+  return invoke<ProjectRecord>("duplicate_project", { workspaceId, id, name: name ?? null });
 }
 
-/** 删除项目：对话与工作目录一并删除，不可恢复 */
-export function deleteProject(id: string): Promise<void> {
-  return invoke<void>("delete_project", { id });
+/** 设置项目可见性（个人项目 / 团队项目）；项目必须属于指定工作空间 */
+export function setProjectVisibility(
+  workspaceId: string,
+  id: string,
+  visibility: ProjectVisibility,
+): Promise<ProjectRecord> {
+  return invoke<ProjectRecord>("set_project_visibility", { workspaceId, id, visibility });
+}
+
+/** 删除项目：对话与工作目录一并删除，不可恢复；项目必须属于指定工作空间 */
+export function deleteProject(workspaceId: string, id: string): Promise<void> {
+  return invoke<void>("delete_project", { workspaceId, id });
 }
 
 /** 最近使用过的工作目录（跨项目，最近的在前，最多 5 条） */
@@ -928,8 +956,8 @@ export interface DesignSystemAudit {
   warnings: DesignSystemAuditIssue[];
 }
 
-export function listDesignSystems(): Promise<DesignSystemRecord[]> {
-  return invoke<DesignSystemRecord[]>("list_design_systems");
+export function listDesignSystems(workspaceId: string): Promise<DesignSystemRecord[]> {
+  return invoke<DesignSystemRecord[]>("list_design_systems", { workspaceId });
 }
 
 export function getDesignSystem(id: string): Promise<DesignSystemRecord | null> {

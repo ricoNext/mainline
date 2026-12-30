@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from "react";
-import { KIND_META } from "../../../data";
-import { Icon } from "../../../icons";
-import { formatRelativeTime } from "../../../time";
-import type { Project } from "../../../types";
+import { Icon, type IconName } from "../../../icons";
+import type { Project, ProjectVisibility } from "../../../types";
 import { folderName } from "../chat/WorkingDirPicker";
-import { DeleteProjectDialog, RenameProjectDialog } from "./ProjectDialogs";
+import {
+  DeleteProjectDialog,
+  RenameProjectDialog,
+  type MoveVisibilityAction,
+} from "./ProjectDialogs";
 import { ProjectItemMenu } from "./ProjectItemMenu";
 
 type SectionKey = "prototype" | "chat";
@@ -72,13 +74,109 @@ interface ProjectSidebarProps {
   onRename: (id: string, name: string) => void;
   onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
+  /** 侧栏顶部插槽（由页面注入工作空间切换器） */
+  workspaceSwitcher?: ReactNode;
+  /** 打开「全部项目」页 */
+  onOpenAllProjects: () => void;
+  /** 「全部项目」页当前是否激活 */
+  allProjectsActive: boolean;
+  /** 当前工作空间是否允许共享到团队 */
+  canShareToTeam: boolean;
+  /** 请求转入 / 移出团队空间 */
+  onRequestVisibilityChange: (project: Project, action: MoveVisibilityAction) => void;
   /** 侧栏底部插槽（由页面注入账户入口），避免为它传递一堆 props */
   footer?: ReactNode;
 }
 
+/** 侧栏导航行（对齐 OpenDesign 的 `.entry-nav-rail__btn`）：38px 高、12px 圆角、18px 图标 */
+const NAV_ROW_BASE =
+  "flex w-full items-center justify-start gap-[9px] rounded-[12px] border-0 py-2.5 pr-2.5 pl-4 text-left text-md font-semibold transition-[background-color,color] duration-[120ms] ease-out";
+
+function RailNavButton({
+  icon,
+  label,
+  active = false,
+  testId,
+  onClick,
+}: {
+  icon: IconName;
+  label: string;
+  active?: boolean;
+  testId?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? "page" : undefined}
+      data-testid={testId}
+      className={`${NAV_ROW_BASE} ${
+        active
+          ? "bg-rail-fill text-rail-ink-strong"
+          : "bg-transparent text-rail-ink hover:bg-rail-fill hover:text-fg"
+      }`}
+    >
+      <span aria-hidden className="inline-flex flex-none items-center justify-center">
+        <Icon name={icon} size={18} />
+      </span>
+      <span className="truncate">{label}</span>
+    </button>
+  );
+}
+
 /**
- * 项目侧栏：自己持有搜索词与弹窗状态（只有侧栏内部用到），
- * 项目数据与操作全部通过 props 传入。
+ * 侧栏分组（对齐 OpenDesign 的最近项目折叠头）：标题在左、箭头在右，
+ * 13px/500 未选中墨色，悬停/展开使用 10% 墨色底。
+ */
+function RailSection({
+  id,
+  title,
+  open,
+  testId,
+  onToggle,
+  children,
+}: {
+  id: string;
+  title: string;
+  open: boolean;
+  testId: string;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="mt-[14px] flex flex-col">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-controls={id}
+        data-testid={testId}
+        className="flex min-h-[38px] w-full items-center justify-between gap-[9px] rounded-[12px] border-0 bg-transparent py-2 pr-2.5 pl-4 text-left text-rail-ink transition-[background-color,color] duration-[120ms] ease-out hover:bg-rail-fill hover:text-fg"
+      >
+        <span className="truncate text-md font-medium">{title}</span>
+        <span aria-hidden className="flex w-3.5 flex-none items-center justify-center">
+          <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
+        </span>
+      </button>
+      <div
+        className={`grid transition-[grid-template-rows] duration-200 ease-out ${
+          open ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
+        }`}
+      >
+        <div id={id} className="min-h-0 overflow-hidden" inert={open ? undefined : true}>
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 项目侧栏：对齐 OpenDesign 的 entry-nav-rail 结构
+ * （工作空间切换器 → 首页 → 分隔线 → 全部项目 → 搜索 → 最近项目（原型）/ 对话 → 底部账户入口）。
+ * 「首页」即 OpenDesign 的 home 入口：点击进入欢迎区（新建项目）。
+ * 自己持有搜索词、分组折叠与弹窗状态，项目数据与操作全部通过 props 传入。
  */
 export function ProjectSidebar({
   projects,
@@ -89,12 +187,16 @@ export function ProjectSidebar({
   onRename,
   onDuplicate,
   onDelete,
+  workspaceSwitcher,
+  onOpenAllProjects,
+  allProjectsActive,
+  canShareToTeam,
+  onRequestVisibilityChange,
   footer,
 }: ProjectSidebarProps) {
   const [query, setQuery] = useState("");
   const [renaming, setRenaming] = useState<Project | null>(null);
   const [deleting, setDeleting] = useState<Project | null>(null);
-  // 分组展开状态：默认都展开；点分组标题可折叠，折叠状态随侧栏一起保存在本机
   const [collapsed, setCollapsed] = useState<Record<SectionKey, boolean>>(readCollapsed);
   const toggleSection = (key: SectionKey) => {
     setCollapsed((prev) => {
@@ -103,7 +205,9 @@ export function ProjectSidebar({
       return next;
     });
   };
-  const [chatProjectCollapsed, setChatProjectCollapsed] = useState<Record<string, boolean>>(readChatProjectCollapsed);
+  const [chatProjectCollapsed, setChatProjectCollapsed] = useState<Record<string, boolean>>(
+    readChatProjectCollapsed,
+  );
   const toggleChatProject = (path: string) => {
     setChatProjectCollapsed((prev) => {
       const next = { ...prev, [path]: !prev[path] };
@@ -111,30 +215,24 @@ export function ProjectSidebar({
       return next;
     });
   };
+
   const q = query.trim().toLowerCase();
-  const modeLabel = (project: Project) =>
-    project.metadata.intent === "web-clone"
-      ? "网站复刻"
-      : project.mode === "prototype"
-        ? "原型"
-        : "对话";
-  const list = projects.filter((p) => {
-    const meta = KIND_META[p.kind] || KIND_META.landing;
-    return (
+  const list = projects.filter(
+    (p) =>
       !q ||
       p.name.toLowerCase().includes(q) ||
-      meta.label.toLowerCase().includes(q) ||
-      modeLabel(p).includes(q) ||
       p.linkedDirs.some(
         (dir) => dir.toLowerCase().includes(q) || folderName(dir).toLowerCase().includes(q),
-      )
-    );
-  });
-  // 原型项目在前（项目列表里通常更受关注），各自保持创建时间倒序
-  const prototypeList = list.filter((p) => p.mode === "prototype");
-  const chatList = list.filter((p) => p.mode !== "prototype");
+      ),
+  );
+  // 原型项目在前（最近项目），各自保持更新时间倒序
+  const prototypeList = list
+    .filter((p) => p.mode === "prototype")
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const chatList = list
+    .filter((p) => p.mode !== "prototype")
+    .sort((a, b) => b.updatedAt - a.updatedAt);
   // 普通对话中，有工作目录的按第一个工作目录聚合到关联项目下；没有的单独列出。
-  // 按项目在对话列表中首次出现的位置排序，分组内保持原有时间顺序。
   const chatEntries: ChatEntry[] = [];
   const linkedGroups = new Map<string, Extract<ChatEntry, { type: "linked" }>>();
   for (const p of chatList) {
@@ -151,13 +249,9 @@ export function ProjectSidebar({
     }
     group.items.push(p);
   }
-  const allSections: { key: SectionKey; title: string; items: Project[] }[] = [
-    { key: "prototype", title: "原型", items: prototypeList },
-    { key: "chat", title: "对话", items: chatList },
-  ];
-  const sections = allSections.filter((section) => section.items.length > 0 || q === "");
-  const renderProjectItem = (p: Project) => (
-    <ProjectItem
+
+  const renderRow = (p: Project) => (
+    <ProjectRow
       key={p.id}
       project={p}
       selected={p.id === activeId}
@@ -166,131 +260,146 @@ export function ProjectSidebar({
       onRename={() => setRenaming(p)}
       onDuplicate={() => onDuplicate(p.id)}
       onDelete={() => setDeleting(p)}
+      canShareToTeam={canShareToTeam}
+      onRequestVisibilityChange={onRequestVisibilityChange}
     />
   );
 
   return (
     <aside
       aria-label="项目导航"
-      className="flex w-full min-w-0 flex-none flex-col gap-2 overflow-y-auto bg-white px-4 pb-3 pt-4"
+      className="flex w-full min-w-0 flex-none flex-col overflow-y-auto bg-white px-3 pb-2 pt-2.5"
     >
-      <button
-        id="newProjectBtn"
-        type="button"
-        onClick={onCreate}
-        className="flex h-9 w-full items-center justify-center gap-1.5 rounded-md border border-border bg-white text-md font-medium text-fg transition-[border-color,background-color] duration-[180ms] ease-out hover:border-border-strong hover:bg-surface-warm active:border-accent-border active:bg-accent-soft"
-      >
-        <Icon name="plus" size={15} />
-        新建项目
-      </button>
-
-      <div className="relative">
-        <label htmlFor="projectSearch" className="absolute h-px w-px overflow-hidden [clip:rect(0_0_0_0)]">
-          搜索项目
-        </label>
-        <input
-          id="projectSearch"
-          type="search"
-          placeholder="搜索项目"
-          autoComplete="off"
-          spellCheck={false}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          className="h-[34px] w-full rounded-md border border-border bg-white px-3 text-sm text-fg placeholder:text-meta focus:border-accent focus:shadow-[0_0_0_3px_rgba(26,115,232,.22)] focus:outline-none"
+      <div className="flex min-h-0 flex-1 flex-col gap-0.5">
+        {workspaceSwitcher}
+        <RailNavButton
+          icon="home"
+          label="首页"
+          active={!allProjectsActive && activeId === null}
+          testId="entry-nav-home"
+          onClick={onCreate}
         />
-      </div>
 
-      <div
-        id="projectList"
-        role="listbox"
-        aria-label="项目列表"
-        className="flex flex-col gap-0.5"
-      >
-        {list.length === 0 ? (
-          <p className="m-0 px-1 py-2 text-sm text-muted">
-            {q ? `没有匹配「${query}」的项目` : "还没有项目，点击上方新建"}
-          </p>
-        ) : (
-          sections.map((section) => {
-            const open = q.length > 0 || !collapsed[section.key];
-            const sectionId = `project-group-${section.key}`;
-            return (
-              <div key={section.key} className="flex flex-col gap-0.5">
-                <button
-                  type="button"
-                  aria-expanded={open}
-                  aria-controls={sectionId}
-                  data-testid={`project-group-${section.key}`}
-                  onClick={() => toggleSection(section.key)}
-                  className="mb-0.5 flex w-full items-center justify-between rounded-md px-0.5 py-1 text-sm font-semibold text-fg2 transition-colors duration-[180ms] ease-out hover:text-fg"
+        <div className="mt-2.5 flex flex-col gap-0.5 border-t border-rail-separator pt-2.5">
+          <RailNavButton
+            icon="file"
+            label="全部项目"
+            active={allProjectsActive}
+            testId="all-projects-entry"
+            onClick={onOpenAllProjects}
+          />
+
+          <div className="relative mt-1 flex h-[34px] items-center gap-[7px] rounded-lg px-2.5 text-muted transition-[background-color,color] duration-[120ms] ease-out hover:bg-rail-fill focus-within:bg-rail-fill">
+            <Icon name="search" size={16} className="flex-none" />
+            <input
+              id="projectSearch"
+              type="search"
+              placeholder="搜索项目"
+              aria-label="搜索项目"
+              autoComplete="off"
+              spellCheck={false}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="h-full min-w-0 flex-1 border-0 bg-transparent text-md text-fg placeholder:text-meta focus:outline-none"
+            />
+          </div>
+
+          {projects.length === 0 ? (
+            <p className="m-0 px-4 py-2 text-sm text-muted">还没有项目，点击「首页」开始</p>
+          ) : list.length === 0 ? (
+            <p className="m-0 px-4 py-2 text-sm text-muted">没有匹配「{query}」的项目</p>
+          ) : (
+            <>
+              {prototypeList.length > 0 && (
+                <RailSection
+                  id="project-group-prototype-list"
+                  title="最近项目"
+                  open={q.length > 0 || !collapsed.prototype}
+                  testId="project-group-prototype"
+                  onToggle={() => toggleSection("prototype")}
                 >
-                  <span className="flex items-center gap-1">
-                    <Icon
-                      name="chevron-down"
-                      size={13}
-                      className={`transition-transform duration-[180ms] ease-out ${open ? "" : "-rotate-90"}`}
-                    />
-                    {section.title}
-                  </span>
-                  <span className="text-sm font-medium text-muted">{section.items.length}</span>
-                </button>
-                {open && (
-                  <div id={sectionId} className="flex flex-col gap-0.5">
-                    {section.items.length === 0 ? (
-                      <p className="m-0 px-1 py-2 text-xs text-muted">暂无</p>
-                    ) : section.key === "prototype" ? (
-                      section.items.map(renderProjectItem)
-                    ) : (
-                      chatEntries.map((entry, index) => {
-                        if (entry.type === "chat") return renderProjectItem(entry.project);
-                        const groupOpen = q.length > 0 || !chatProjectCollapsed[entry.path];
-                        const groupId = `chat-linked-project-${index}`;
-                        return (
-                          <div key={`linked:${entry.path}`} className="flex flex-col gap-0.5">
-                            <button
-                              type="button"
-                              aria-expanded={groupOpen}
-                              aria-controls={groupId}
-                              title={entry.path}
-                              data-testid={`chat-linked-project-group-${index}`}
-                              data-linked-dir={entry.path}
-                              onClick={() => toggleChatProject(entry.path)}
-                              className="mb-0.5 flex w-full min-w-0 items-center justify-between gap-1 rounded-md px-0.5 py-1 text-sm font-semibold text-fg2 transition-colors duration-[180ms] ease-out hover:text-fg"
+                  <ul
+                    role="listbox"
+                    aria-label="最近项目"
+                    className="m-0 flex max-h-[440px] list-none flex-col gap-0.5 overflow-y-auto overscroll-contain p-0 pt-0.5"
+                  >
+                    {prototypeList.map((p) => (
+                      <li key={p.id} role="none" className="min-w-0">
+                        {renderRow(p)}
+                      </li>
+                    ))}
+                  </ul>
+                </RailSection>
+              )}
+
+              {chatList.length > 0 && (
+                <RailSection
+                  id="project-group-chat-list"
+                  title="对话"
+                  open={q.length > 0 || !collapsed.chat}
+                  testId="project-group-chat"
+                  onToggle={() => toggleSection("chat")}
+                >
+                  <div className="flex flex-col gap-0.5 pt-0.5">
+                    {chatEntries.map((entry, index) => {
+                      if (entry.type === "chat") return renderRow(entry.project);
+                      const groupOpen = q.length > 0 || !chatProjectCollapsed[entry.path];
+                      const groupId = `chat-linked-project-${index}`;
+                      return (
+                        <div key={`linked:${entry.path}`} className="flex flex-col gap-0.5">
+                          <button
+                            type="button"
+                            aria-expanded={groupOpen}
+                            aria-controls={groupId}
+                            title={entry.path}
+                            data-testid={`chat-linked-project-group-${index}`}
+                            data-linked-dir={entry.path}
+                            onClick={() => toggleChatProject(entry.path)}
+                            className="flex min-h-[38px] w-full min-w-0 items-center gap-[9px] rounded-[12px] border-0 bg-transparent py-2 pr-2.5 pl-4 text-left text-md font-medium text-rail-ink transition-[background-color,color] duration-[120ms] ease-out hover:bg-rail-fill hover:text-fg"
+                          >
+                            <span aria-hidden className="flex w-[18px] flex-none items-center justify-center">
+                              <Icon name="folder" size={16} />
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                            <span aria-hidden className="flex w-3.5 flex-none items-center justify-center">
+                              <Icon name={groupOpen ? "chevron-down" : "chevron-right"} size={14} />
+                            </span>
+                          </button>
+                          <div
+                            className={`grid transition-[grid-template-rows] duration-200 ease-out ${
+                              groupOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
+                            }`}
+                          >
+                            <div
+                              id={groupId}
+                              className="min-h-0 overflow-hidden"
+                              inert={groupOpen ? undefined : true}
                             >
-                              <span className="flex min-w-0 items-center gap-1">
-                                <Icon
-                                  name="chevron-down"
-                                  size={13}
-                                  className={`flex-none transition-transform duration-[180ms] ease-out ${groupOpen ? "" : "-rotate-90"}`}
-                                />
-                                <Icon name="folder" size={14} className="flex-none text-muted" />
-                                <span className="truncate">{entry.name}</span>
-                              </span>
-                              <span className="flex-none text-sm font-medium text-muted">{entry.items.length}</span>
-                            </button>
-                            {groupOpen && (
-                              <div
-                                id={groupId}
-                                className="ml-1.5 flex flex-col gap-0.5 border-l border-border-soft pl-2"
+                              <ul
+                                role="listbox"
+                                aria-label={entry.name}
+                                className="m-0 ml-3 flex list-none flex-col gap-0.5 border-l border-border-soft p-0 pl-1"
                               >
-                                {entry.items.map(renderProjectItem)}
-                              </div>
-                            )}
+                                {entry.items.map((p) => (
+                                  <li key={p.id} role="none" className="min-w-0">
+                                    {renderRow(p)}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
                           </div>
-                        );
-                      })
-                    )}
+                        </div>
+                      );
+                    })}
                   </div>
-                )}
-              </div>
-            );
-          })
-        )}
+                </RailSection>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
-      <div className="min-h-2 flex-auto" />
-
-      {footer}
+      <div className="mt-auto flex flex-col gap-0.5 pt-2">{footer}</div>
 
       <RenameProjectDialog
         project={renaming}
@@ -312,23 +421,25 @@ export function ProjectSidebar({
   );
 }
 
-interface ProjectItemProps {
+interface ProjectRowProps {
   project: Project;
   selected: boolean;
-  /** 该项目有进行中的回合（后台生成时也显示「生成中」） */
+  /** 该项目有进行中的回合（后台生成时也显示加载条） */
   running: boolean;
   onSelect: (id: string) => void;
   onRename: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
+  canShareToTeam: boolean;
+  onRequestVisibilityChange: (project: Project, action: MoveVisibilityAction) => void;
 }
 
 /**
- * 侧栏中的单个项目条目（仅在本文件内使用）。
- * 选择按钮与 ⋮ 菜单是并列的两个按钮（按钮不能嵌套），外层 group 负责悬停显示 ⋮。
- * 生成中不禁用切换与菜单：运行在后端继续，切回来会恢复进行中的状态。
+ * 侧栏项目行中的单个项目条目（对齐 OpenDesign 的 RailRecentRow）：
+ * 左侧 18px 图标槽（文件夹或生成中加载条）+ 单行名称；悬停/聚焦时右侧 ⋮ 出现，
+ * 同时名称区让出右侧空间；菜单开在行的右侧。
  */
-function ProjectItem({
+function ProjectRow({
   project,
   selected,
   running,
@@ -336,9 +447,11 @@ function ProjectItem({
   onRename,
   onDuplicate,
   onDelete,
-}: ProjectItemProps) {
+  canShareToTeam,
+  onRequestVisibilityChange,
+}: ProjectRowProps) {
   return (
-    <div role="none" className="group relative">
+    <div className="group relative flex items-center">
       <button
         type="button"
         role="option"
@@ -346,29 +459,30 @@ function ProjectItem({
         data-project-id={project.id}
         data-running={running ? "true" : undefined}
         onClick={() => onSelect(project.id)}
-        className={`project flex w-full items-center gap-2 rounded-md border p-2.5 text-left text-fg transition-[background-color,border-color] duration-[180ms] ease-out ${
+        className={`flex w-full items-center justify-start gap-[9px] rounded-[12px] border-0 bg-transparent py-2.5 pr-2.5 pl-4 text-left text-md font-medium leading-[18px] transition-[background-color,color,padding] duration-[120ms] ease-out group-hover:pr-9 group-focus-within:pr-9 group-has-[[aria-expanded=true]]:pr-9 ${
           selected
-            ? "border-transparent bg-surface-warm"
-            : "border-transparent bg-transparent hover:bg-surface-warm/70"
+            ? "bg-rail-fill text-rail-ink-strong"
+            : "text-rail-ink hover:bg-rail-fill hover:text-fg"
         }`}
       >
-        {/* 名称占满整行；悬停或菜单打开时才为 ⋮ 按钮让出右侧位置，平时尽量多显示名称 */}
-        <span className="min-w-0 flex-1 transition-[padding] duration-[180ms] ease-out group-focus-within:pr-7 group-hover:pr-7 group-has-[[aria-expanded=true]]:pr-7">
-          <span className="flex items-center gap-1.5">
-            <span className="block min-w-0 flex-1 truncate text-base font-semibold leading-[1.35] text-fg">
-              {project.name}
-            </span>
-            {running && <LoadingBars />}
-          </span>
-          <span className="mt-0.5 block truncate text-xs text-meta">
-            {formatRelativeTime(project.updatedAt)}
-          </span>
+        <span aria-hidden className="flex w-[18px] flex-none items-center justify-center">
+          {running ? <LoadingBars /> : <Icon name="folder" size={16} />}
         </span>
+        <span className="min-w-0 flex-1 truncate">{project.name}</span>
       </button>
       <div className="absolute right-1.5 top-1/2 -translate-y-1/2">
         <ProjectItemMenu
+          variant="sidebar"
           projectName={project.name}
           disabled={false}
+          visibility={project.workspaceVisibility}
+          canShareToTeam={canShareToTeam}
+          onSetVisibility={(visibility: ProjectVisibility) =>
+            onRequestVisibilityChange(
+              project,
+              visibility === "team" ? "to-team" : "to-personal",
+            )
+          }
           onRename={onRename}
           onDuplicate={onDuplicate}
           onDelete={onDelete}
@@ -378,7 +492,7 @@ function ProjectItem({
   );
 }
 
-/** 生成中的加载效果：三根高低起伏的小竖条（位于项目名称后面） */
+/** 生成中的加载效果：三根高低起伏的小竖条（位于项目行的图标槽内） */
 function LoadingBars() {
   return (
     <span

@@ -180,8 +180,10 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE preview_comments ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';
     "#,
     // 014：公开分享链接的本地记录（服务端为权威，本地缓存 slug / 版本 / 内容指纹）
+    // 使用 IF NOT EXISTS 保持幂等：旧版本启动时会把 user_version 回写为更小的值，
+    // 但不会删除已存在的表，升级后重跑本迁移不能因「表已存在」而失败。
     r#"
-    CREATE TABLE public_shares (
+    CREATE TABLE IF NOT EXISTS public_shares (
         project_id   TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
         file_path    TEXT NOT NULL,
         user_id      TEXT NOT NULL DEFAULT '',
@@ -196,6 +198,38 @@ const MIGRATIONS: &[&str] = &[
         updated_at   INTEGER NOT NULL,
         PRIMARY KEY (project_id, file_path)
     );
+    "#,
+    // 015：工作空间归属。项目按 workspace_id 隔离；旧项目归入本机个人空间 local-personal。
+    // 服务端目录 / 上下文按账号缓存，离线可读；激活状态按账号保存。
+    r#"
+    ALTER TABLE projects ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'local-personal';
+    CREATE INDEX IF NOT EXISTS idx_projects_workspace
+        ON projects (workspace_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS workspace_directory_cache (
+        account_key    TEXT PRIMARY KEY,
+        directory_json TEXT NOT NULL,
+        synced_at      INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS workspace_context_cache (
+        account_key  TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        context_json TEXT NOT NULL,
+        synced_at    INTEGER NOT NULL,
+        PRIMARY KEY (account_key, workspace_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS workspace_active_state (
+        account_key  TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        updated_at   INTEGER NOT NULL
+    );
+    "#,
+    // 016：项目可见性。personal（仅自己可见，默认）/ team（共享到当前团队空间）。
+    // 旧项目默认归入个人项目。
+    r#"
+    ALTER TABLE projects ADD COLUMN workspace_visibility TEXT NOT NULL DEFAULT 'personal';
     "#,
 ];
 
@@ -427,6 +461,70 @@ fn ensure_preview_comments_schema(conn: &Connection) -> Result<(), Box<dyn Error
     Ok(())
 }
 
+/// 补齐公开分享表：兼容旧版本回写 user_version 导致最新迁移被跳过、
+/// 或迁移 DDL 已执行但版本号未落盘的情况。
+fn ensure_public_shares_schema(conn: &Connection) -> Result<(), Box<dyn Error>> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS public_shares (
+            project_id   TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+            file_path    TEXT NOT NULL,
+            user_id      TEXT NOT NULL DEFAULT '',
+            slug         TEXT NOT NULL DEFAULT '',
+            url          TEXT,
+            entry_path   TEXT NOT NULL DEFAULT 'index.html',
+            status       TEXT NOT NULL CHECK (status IN ('active', 'stopped')),
+            revision     TEXT NOT NULL DEFAULT '',
+            fingerprint  TEXT NOT NULL DEFAULT '',
+            version      INTEGER NOT NULL DEFAULT 0,
+            published_at INTEGER NOT NULL DEFAULT 0,
+            updated_at   INTEGER NOT NULL,
+            PRIMARY KEY (project_id, file_path)
+        );
+        "#,
+    )?;
+    Ok(())
+}
+
+/// 补齐 015：项目 workspace_id 列、工作空间缓存表。
+/// 兼容旧版本回写 user_version 导致 015 被跳过的情况；所有操作幂等。
+fn ensure_workspace_schema(conn: &Connection) -> Result<(), Box<dyn Error>> {
+    ensure_column(
+        conn,
+        "projects",
+        "workspace_id",
+        "TEXT NOT NULL DEFAULT 'local-personal'",
+    )?;
+    ensure_column(
+        conn,
+        "projects",
+        "workspace_visibility",
+        "TEXT NOT NULL DEFAULT 'personal'",
+    )?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_projects_workspace
+            ON projects (workspace_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS workspace_directory_cache (
+            account_key    TEXT PRIMARY KEY,
+            directory_json TEXT NOT NULL,
+            synced_at      INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS workspace_context_cache (
+            account_key  TEXT NOT NULL,
+            workspace_id TEXT NOT NULL,
+            context_json TEXT NOT NULL,
+            synced_at    INTEGER NOT NULL,
+            PRIMARY KEY (account_key, workspace_id)
+        );
+        CREATE TABLE IF NOT EXISTS workspace_active_state (
+            account_key  TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            updated_at   INTEGER NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
 fn apply_repair(conn: &mut Connection, version: usize) -> Result<(), Box<dyn Error>> {
     let tx = conn.transaction()?;
     ensure_project_mode(&tx)?;
@@ -434,6 +532,8 @@ fn apply_repair(conn: &mut Connection, version: usize) -> Result<(), Box<dyn Err
     ensure_linked_context_schema(&tx)?;
     ensure_messages_schema(&tx)?;
     ensure_preview_comments_schema(&tx)?;
+    ensure_public_shares_schema(&tx)?;
+    ensure_workspace_schema(&tx)?;
     let has_violation = {
         let mut stmt = tx.prepare("PRAGMA foreign_key_check")?;
         stmt.exists([])?
@@ -663,6 +763,70 @@ mod tests {
             )
             .unwrap();
         assert_eq!(comment_tables, 1);
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version as usize, LATEST_VERSION);
+        // 015 / 016 也要真正落库：workspace_id 列、缓存表与 workspace_visibility 列
+        let columns = table_columns(&conn, "projects").unwrap();
+        assert!(columns.iter().any(|name| name == "workspace_id"));
+        assert!(columns.iter().any(|name| name == "workspace_visibility"));
+    }
+
+    #[test]
+    fn already_created_share_table_survives_legacy_version_downgrade() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // 模拟：014 已执行建表，但旧版本应用启动后把 user_version 回写成了 13
+        for sql in &MIGRATIONS[..MIGRATIONS.len() - 2] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", (MIGRATIONS.len() - 3) as i64).unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version as usize, LATEST_VERSION);
+        let shares: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'public_shares'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(shares, 1);
+    }
+
+    #[test]
+    fn repair_creates_share_table_when_version_is_ahead() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        // 模拟：版本号已是最新（曾被修复步骤抬高），但 014 的表、015 与 016 的列都不存在
+        for sql in &MIGRATIONS[..MIGRATIONS.len() - 3] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", LATEST_VERSION as i64).unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let shares: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'public_shares'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(shares, 1);
+        assert!(table_columns(&conn, "projects")
+            .unwrap()
+            .iter()
+            .any(|name| name == "workspace_id"));
+        assert!(table_columns(&conn, "projects")
+            .unwrap()
+            .iter()
+            .any(|name| name == "workspace_visibility"));
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();

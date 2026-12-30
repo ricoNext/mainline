@@ -51,11 +51,29 @@ fn ensure_crypto_provider() {
     }
 }
 
-fn http_client() -> Result<Client, String> {
+/// 本机回环地址（开发模式默认 `http://127.0.0.1:3100` 或自建本地服务）。
+/// 这类请求必须直连，不能交给系统代理，否则代理转发本地端口失败时会返回 502。
+fn is_loopback_url(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]"))
+}
+
+fn client_builder(timeout: Duration) -> reqwest::ClientBuilder {
     ensure_crypto_provider();
-    Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .user_agent(concat!("Mainline/", env!("CARGO_PKG_VERSION")))
+    let builder = Client::builder()
+        .timeout(timeout)
+        .user_agent(concat!("Mainline/", env!("CARGO_PKG_VERSION")));
+    if is_loopback_url(&server_url()) {
+        builder.no_proxy()
+    } else {
+        builder
+    }
+}
+
+fn http_client() -> Result<Client, String> {
+    client_builder(REQUEST_TIMEOUT)
         .build()
         .map_err(|error| format!("初始化登录客户端失败：{error}"))
 }
@@ -67,10 +85,7 @@ pub(crate) fn api_base_url() -> String {
 
 /// 供其他云端模块复用的 HTTP 客户端（可自定义超时）。
 pub(crate) fn api_client(timeout: Duration) -> Result<Client, String> {
-    ensure_crypto_provider();
-    Client::builder()
-        .timeout(timeout)
-        .user_agent(concat!("Mainline/", env!("CARGO_PKG_VERSION")))
+    client_builder(timeout)
         .build()
         .map_err(|error| format!("初始化云端客户端失败：{error}"))
 }
@@ -472,6 +487,16 @@ mod tests {
             assert_eq!(default_api_url(), "https://mainline.riconext.cn");
             assert_eq!(PRODUCTION_API_URL, "https://mainline.riconext.cn");
         }
+    }
+
+    #[test]
+    fn loopback_urls_bypass_system_proxy() {
+        assert!(is_loopback_url("http://127.0.0.1:3100"));
+        assert!(is_loopback_url("http://localhost:3100/api"));
+        assert!(is_loopback_url("http://[::1]:3100"));
+        assert!(!is_loopback_url("https://mainline.riconext.cn"));
+        assert!(!is_loopback_url("http://127.0.0.1.example.com"));
+        assert!(!is_loopback_url("not-a-url"));
     }
 
     #[test]
